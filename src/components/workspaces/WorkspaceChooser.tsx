@@ -214,7 +214,7 @@ export default function WorkspaceChooser({ identity, narrow, shortcutEnabled }: 
           setOpen(true)
         }}
       >
-        <span aria-hidden="true" className="text-xs">×</span>
+        <span aria-hidden="true" className="workspace-times text-xs">×</span>
         {needsRole
           ? <WorkspaceBadge view="all" identity={identity} personalColor={personalColor} />
           : <WorkspaceBadge view={view} identity={identity} personalColor={personalColor} animateKey={view} />}
@@ -230,7 +230,7 @@ export default function WorkspaceChooser({ identity, narrow, shortcutEnabled }: 
           ref={panelRef}
           id={panelId}
           onKeyDown={handlePanelKeyDown}
-          className={`absolute left-1/2 top-full z-50 mt-1 -translate-x-1/2 rounded-2xl border border-[var(--theme-border)] bg-[var(--theme-surface-elevated)] p-1.5 shadow-[var(--theme-float-shadow)] ${needsRole ? 'w-80' : 'w-64'}`}
+          className={`absolute left-1/2 top-full z-50 mt-1 -translate-x-1/2 rounded-2xl border border-[var(--theme-border)] bg-[var(--theme-surface-elevated)] p-1.5 shadow-[var(--theme-float-shadow)] ${needsRole ? 'w-80' : 'w-72'}`}
         >
           {content}
         </div>

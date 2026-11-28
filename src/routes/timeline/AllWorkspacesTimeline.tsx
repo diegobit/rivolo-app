@@ -19,17 +19,10 @@ import { useSettingsStore } from '../../store/useSettingsStore'
 import { WorkspaceTag } from '../../components/workspaces/WorkspaceBadge'
 import { requestWorkspaceDay, WORKSPACE_LABELS } from '../../lib/workspacePresentation'
 import { renderSyntaxLine } from './syntaxHighlight'
+import { compareSourceDays, mergeWorkspacePages, type SourceCursor, type SourceDay } from './allWorkspacesPages'
 
 const PAGE_SIZE = 20
 const ROLES: WorkspaceRole[] = ['personal', 'team']
-
-type SourceDay = { role: WorkspaceRole; day: Day }
-
-type SourceCursor = { oldest: string | null; done: boolean }
-
-// Personal before Team on a shared date, newest date first.
-const compareSourceDays = (left: SourceDay, right: SourceDay) =>
-  right.day.dayId.localeCompare(left.day.dayId) || ROLES.indexOf(left.role) - ROLES.indexOf(right.role)
 
 const dayHeading = (dayId: string, todayId: string) => {
   const diff = Math.round((parseDayId(dayId).getTime() - parseDayId(todayId).getTime()) / 86_400_000)
@@ -85,23 +78,7 @@ export default function AllWorkspacesTimeline() {
           : await days.listDays(PAGE_SIZE)
         return { role, days: fetched }
       }))
-      // Show only dates both notebooks have covered, so a later page can never
-      // insert a day above one that is already on screen.
-      const boundaries = pages
-        .filter(({ role, days }) => !current[role].done && days.length === PAGE_SIZE)
-        .map(({ days }) => days[days.length - 1].dayId)
-      const floor = boundaries.length ? boundaries.reduce((a, b) => (a > b ? a : b)) : null
-      const accepted: SourceDay[] = []
-      const next = { ...current }
-      for (const { role, days } of pages) {
-        const kept = floor ? days.filter((day) => day.dayId >= floor) : days
-        accepted.push(...kept.map((day) => ({ role, day })))
-        const oldest = kept.at(-1)?.dayId ?? current[role].oldest
-        next[role] = {
-          oldest,
-          done: current[role].done || (days.length < PAGE_SIZE && kept.length === days.length),
-        }
-      }
+      const { accepted, next } = mergeWorkspacePages(pages, current, PAGE_SIZE)
       setEntries((previous) => [...previous, ...accepted].sort(compareSourceDays))
       setCursors(next)
     } catch (loadError) {

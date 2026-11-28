@@ -2516,3 +2516,6 @@ html[data-theme='dark'] .workspace-badge[data-artwork='ait'] .ait-brain { filter
 .workspace-sheet {
   padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
 }
+
+/* The empty-state hero shows the full wordmark; the header keeps only the badge. */
+body[data-empty-state='true'] .workspace-times { display: none; }

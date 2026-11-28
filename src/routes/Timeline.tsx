@@ -1382,7 +1382,7 @@ export default function Timeline() {
         await loadDay(dayId)
       }
       pinDayForEditorMount(dayId, 'citation')
-      revealDay(dayId, undefined, 'start', false, 'auto')
+      revealDay(dayId, undefined, 'center', false, 'auto')
     })()
   }, [days, daysLoaded, loadDay, loading, pinDayForEditorMount, revealDay, workspace])
 

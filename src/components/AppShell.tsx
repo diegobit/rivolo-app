@@ -70,6 +70,7 @@ export default function AppShell() {
   const tabSync = useTabSyncState()
   useDatabaseLifecycle()
   const workspaceStatus = useWorkspaceStore((state) => state.status)
+  const workspaceView = useWorkspaceStore((state) => state.view)
   const initializeWorkspaces = useWorkspaceStore((state) => state.initialize)
   useEffect(() => {
     void initializeWorkspaces()
@@ -109,7 +110,9 @@ export default function AppShell() {
   const isDesktopHome = isHome && !isNarrowViewportMode
   const isDesktopChatMode = isDesktopHome && mode === 'chat'
   const isDesktopSearchCardOpen = isDesktopHome && mode === 'search'
-  const showTrayRow = isHome
+  // All is a read-only view: Search and Ask Rivolo belong to one notebook.
+  const isAllView = workspaceStatus === 'ready' && workspaceView === 'all'
+  const showTrayRow = isHome && !(isAllView && !isNarrowViewportMode)
   const isMobileHome = isHome && isNarrowViewportMode
   const isMobileChatOverlayUp = isMobileHome && mode === 'chat' && chatPanelOpen
   // The full-screen mobile chat renders its own brand bar, so the shell's logo
@@ -422,7 +425,7 @@ export default function AppShell() {
       }
 
       if (hasPrimaryModifier && !event.altKey && !event.shiftKey && (key === 'k' || key === 'f')) {
-        if (!isHome) return
+        if (!isHome || isAllView) return
         event.preventDefault()
 
         const nextMode = key === 'k' ? 'chat' : 'search'
@@ -460,7 +463,7 @@ export default function AppShell() {
 
     window.addEventListener('keydown', handleKeydown, true)
     return () => window.removeEventListener('keydown', handleKeydown, true)
-  }, [isDesktopHome, isHome, mode, setMode])
+  }, [isAllView, isDesktopHome, isHome, mode, setMode])
 
   useEffect(() => {
     if (!isDesktopHome) return
