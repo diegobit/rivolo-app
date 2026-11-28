@@ -1,17 +1,10 @@
 const PRIMARY_LEASE_KEY = 'rivolo.sync.primary-tab'
-const DATABASE_REVISION_KEY = 'rivolo.db.persisted-revision'
-const DATABASE_CHANNEL_NAME = 'rivolo-db'
 const PRIMARY_HEARTBEAT_MS = 5_000
 const PRIMARY_LEASE_TTL_MS = 20_000
 
 type PrimaryLease = {
   ownerId: string
   expiresAt: number
-}
-
-type DatabasePersistedMessage = {
-  sourceTabId: string
-  revision: number
 }
 
 export type TabSyncSnapshot = {
@@ -29,12 +22,7 @@ const TAB_ID =
     ? crypto.randomUUID()
     : `tab-${Date.now()}-${Math.random().toString(36).slice(2)}`
 
-let databaseSnapshotLoaded = false
-let databaseStale = false
-let databaseRevision = 0
-let eventsStarted = false
 let coordinatorStarted = false
-let databaseChannel: BroadcastChannel | null = null
 
 const listeners = new Set<() => void>()
 const isBrowser = () => typeof window !== 'undefined' && typeof document !== 'undefined'
@@ -69,11 +57,11 @@ export const isPrimaryTab = () => {
 
 let snapshot: TabSyncSnapshot = {
   isPrimary: isPrimaryTab(),
-  databaseStale,
+  databaseStale: false,
 }
 
 const refreshSnapshot = () => {
-  const next = { isPrimary: isPrimaryTab(), databaseStale }
+  const next = { isPrimary: isPrimaryTab(), databaseStale: legacyDatabaseRevision.isStale() }
   if (
     next.isPrimary === snapshot.isPrimary &&
     next.databaseStale === snapshot.databaseStale
@@ -84,51 +72,78 @@ const refreshSnapshot = () => {
   listeners.forEach((listener) => listener())
 }
 
-const markDatabaseStale = (message: DatabasePersistedMessage) => {
-  if (
-    message.sourceTabId === TAB_ID ||
-    typeof message.revision !== 'number' ||
-    !databaseSnapshotLoaded ||
-    databaseStale
-  ) {
-    return
+export const createDatabaseRevisionScope = (databaseKey?: string, onStale?: () => void) => {
+  // Use the original names for the legacy snapshot so an already-open app
+  // still hears its writes. Other snapshots never publish to the legacy scope.
+  const suffix = databaseKey ? `:${databaseKey}` : ''
+  const revisionKey = `rivolo.db.persisted-revision${suffix}`
+  const channelName = `rivolo-db${suffix}`
+  let loaded = false
+  let stale = false
+  let revision = 0
+  let listening = false
+  let channel: BroadcastChannel | null = null
+
+  const receive = (value: unknown) => {
+    if (!loaded || stale || !value || typeof value !== 'object') return
+    const message = value as { sourceTabId?: unknown; revision?: unknown }
+    if (typeof message.sourceTabId !== 'string' || message.sourceTabId === TAB_ID ||
+        typeof message.revision !== 'number') return
+    stale = true
+    onStale?.()
   }
-  databaseStale = true
-  refreshSnapshot()
+
+  const start = () => {
+    if (!isBrowser() || listening) return
+    listening = true
+    window.addEventListener('storage', (event) => {
+      if (event.key !== revisionKey || !event.newValue) return
+      try {
+        receive(JSON.parse(event.newValue))
+      } catch {
+        // Ignore malformed cross-tab state.
+      }
+    })
+    if (typeof BroadcastChannel === 'undefined') return
+    try {
+      channel = new BroadcastChannel(channelName)
+      channel.onmessage = (event: MessageEvent<unknown>) => receive(event.data)
+    } catch {
+      channel = null
+    }
+  }
+
+  return {
+    isStale: () => stale,
+    beginDatabaseSnapshotLoad: () => {
+      loaded = true
+      start()
+    },
+    broadcastDatabasePersisted: () => {
+      const message = { sourceTabId: TAB_ID, revision: ++revision }
+      start()
+      try {
+        channel?.postMessage(message)
+      } catch {
+        // localStorage below remains the fallback path.
+      }
+      try {
+        getStorage()?.setItem(revisionKey, JSON.stringify(message))
+      } catch {
+        // BroadcastChannel already handled capable browsers.
+      }
+    },
+    assertDatabaseWritable: () => {
+      if (stale) throw new Error(DATABASE_STALE_RELOAD_MESSAGE)
+    },
+  }
 }
 
-const parseDatabaseMessage = (value: unknown) => {
-  if (!value || typeof value !== 'object') return
-  const message = value as Partial<DatabasePersistedMessage>
-  if (typeof message.sourceTabId === 'string' && typeof message.revision === 'number') {
-    markDatabaseStale(message as DatabasePersistedMessage)
-  }
-}
-
-const handleStorage = (event: StorageEvent) => {
-  if (event.key === PRIMARY_LEASE_KEY) {
-    refreshSnapshot()
-    return
-  }
-  if (event.key !== DATABASE_REVISION_KEY || !event.newValue) return
-  try {
-    parseDatabaseMessage(JSON.parse(event.newValue))
-  } catch {
-    // Ignore malformed cross-tab state.
-  }
-}
-
+const legacyDatabaseRevision = createDatabaseRevisionScope(undefined, refreshSnapshot)
 const startCrossTabEvents = () => {
-  if (!isBrowser() || eventsStarted) return
-  eventsStarted = true
-  window.addEventListener('storage', handleStorage)
-  if (typeof BroadcastChannel === 'undefined') return
-  try {
-    databaseChannel = new BroadcastChannel(DATABASE_CHANNEL_NAME)
-    databaseChannel.onmessage = (event: MessageEvent<unknown>) => parseDatabaseMessage(event.data)
-  } catch {
-    databaseChannel = null
-  }
+  window.addEventListener('storage', (event) => {
+    if (event.key === PRIMARY_LEASE_KEY) refreshSnapshot()
+  })
 }
 
 export const claimPrimaryTab = () => {
@@ -193,35 +208,17 @@ export const subscribeTabSync = (listener: () => void) => {
 export const getTabSyncSnapshot = () => snapshot
 
 export const getTabSyncBlockReason = () => {
-  if (databaseStale) return DATABASE_STALE_RELOAD_MESSAGE
+  if (legacyDatabaseRevision.isStale()) return DATABASE_STALE_RELOAD_MESSAGE
   return isPrimaryTab() ? null : SYNC_PAUSED_SECONDARY_MESSAGE
 }
 
 export const claimPrimaryTabForSync = () => {
-  if (databaseStale) return DATABASE_STALE_RELOAD_MESSAGE
+  if (legacyDatabaseRevision.isStale()) return DATABASE_STALE_RELOAD_MESSAGE
   return claimPrimaryTab() ? null : SYNC_PAUSED_SECONDARY_MESSAGE
 }
 
-export const beginDatabaseSnapshotLoad = () => {
-  databaseSnapshotLoaded = true
-  startCrossTabEvents()
-}
-
-export const broadcastDatabasePersisted = () => {
-  const message = { sourceTabId: TAB_ID, revision: ++databaseRevision }
-  startCrossTabEvents()
-  try {
-    databaseChannel?.postMessage(message)
-  } catch {
-    // localStorage below remains the fallback path.
-  }
-  try {
-    getStorage()?.setItem(DATABASE_REVISION_KEY, JSON.stringify(message))
-  } catch {
-    // BroadcastChannel already handled capable browsers.
-  }
-}
-
-export const assertDatabaseWritable = () => {
-  if (databaseStale) throw new Error(DATABASE_STALE_RELOAD_MESSAGE)
-}
+export const {
+  beginDatabaseSnapshotLoad,
+  broadcastDatabasePersisted,
+  assertDatabaseWritable,
+} = legacyDatabaseRevision
