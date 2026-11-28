@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { getPendingAuthWorkspaceId } from '../lib/workspaceProviders'
-import { getWorkspaceProviders, isActiveWorkspace, openWorkspaceForCallback } from '../lib/workspaceRuntime'
+import { cancelProviderSignIn, finishProviderSignIn, getWorkspaceProviders, isActiveWorkspace, openWorkspaceForCallback } from '../lib/workspaceRuntime'
 import { useDropboxStore } from '../store/useDropboxStore'
 import { useSyncStore } from '../store/useSyncStore'
 
@@ -27,7 +27,8 @@ export default function DropboxCallback() {
     void (async () => {
       try {
         await openWorkspaceForCallback(workspaceId)
-        await getWorkspaceProviders(workspaceId).dropboxAuth.completeDropboxAuth(code, state)
+        const verifiedAccount = await getWorkspaceProviders(workspaceId).dropboxAuth.completeDropboxAuth(code, state)
+        finishProviderSignIn('dropbox', verifiedAccount)
         await getWorkspaceProviders(workspaceId).sync.setActiveProviderId('dropbox')
         if (isActiveWorkspace(workspaceId)) {
           await loadDropboxState()
@@ -36,6 +37,7 @@ export default function DropboxCallback() {
         setStatus('Dropbox connected. Redirecting...')
         navigate('/settings', { replace: true })
       } catch (err) {
+        cancelProviderSignIn('dropbox')
         setError(err instanceof Error ? err.message : 'Dropbox connect failed.')
       }
     })()

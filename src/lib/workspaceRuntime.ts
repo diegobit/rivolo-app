@@ -347,35 +347,129 @@ export const assertDistinctNotebook = async (workspaceId: string) => {
 }
 
 // A provider has one sign-in per device until separate sign-ins ship
-// (milestone C). Letting it serve both workspaces could send one notebook's
-// requests to the other's account or files, so each provider syncs at most
-// one workspace at a time.
+// (milestone C). Two workspaces may share it only while both are bound to
+// the verified account behind that sign-in; otherwise one notebook's
+// requests could reach the other's account or files.
 const PROVIDER_LABELS: Record<SyncProviderId, string> = { onedrive: 'OneDrive', dropbox: 'Dropbox', 'google-drive': 'Google Drive' }
+const connectionKey = (provider: SyncProviderId) => `rivolo.connection-account.${provider}`
+const UNVERIFIED_ACCOUNT = 'unverified'
+// An abandoned redirect must not pause sync for ever.
+const PENDING_SIGN_IN_MS = 10 * 60_000
 
-const isProviderConnected = async (workspaceId: string, provider: SyncProviderId) => {
-  const providers = getWorkspaceProviders(workspaceId)
-  if (provider === 'onedrive') return (await providers.oneDriveState.getOneDriveState()).connected
-  if (provider === 'dropbox') return (await providers.dropboxState.getDropboxState()).connected
-  return (await providers.googleDriveState.getGoogleDriveState()).connected
+type ConnectionRecord =
+  | { state: 'verified'; account: string }
+  | { state: 'unverified' }
+  | { state: 'pending'; since: number; previous: string | null }
+  | { state: 'none' }
+
+const readRawConnection = (provider: SyncProviderId) => {
+  try {
+    return window.localStorage.getItem(connectionKey(provider))
+  } catch {
+    return null
+  }
 }
 
-// The other workspace's name when it already uses this provider, else null.
-export const findProviderUsedElsewhere = async (workspaceId: string, provider: SyncProviderId) => {
+const writeRawConnection = (provider: SyncProviderId, value: string | null) => {
+  try {
+    if (value === null) window.localStorage.removeItem(connectionKey(provider))
+    else window.localStorage.setItem(connectionKey(provider), value)
+  } catch {
+    // Without storage, shared sign-ins stay unverified and are not shared.
+  }
+}
+
+const parseConnection = (raw: string | null): ConnectionRecord => {
+  if (!raw) return { state: 'none' }
+  if (raw === UNVERIFIED_ACCOUNT) return { state: 'unverified' }
+  if (raw.startsWith('{')) {
+    try {
+      const value = JSON.parse(raw) as { pending?: unknown; since?: unknown; previous?: unknown }
+      if (value.pending === true && typeof value.since === 'number') {
+        const previous = typeof value.previous === 'string' ? value.previous : null
+        if (Date.now() - value.since < PENDING_SIGN_IN_MS) return { state: 'pending', since: value.since, previous }
+        return parseConnection(previous)
+      }
+    } catch {
+      return { state: 'unverified' }
+    }
+    return { state: 'unverified' }
+  }
+  return { state: 'verified', account: raw }
+}
+
+const readConnection = (provider: SyncProviderId) => parseConnection(readRawConnection(provider))
+
+const pendingPrevious = (provider: SyncProviderId) => {
+  const raw = readRawConnection(provider)
+  const record = parseConnection(raw)
+  return record.state === 'pending' ? record.previous : raw
+}
+
+// Before a provider sign-in: sync on that provider pauses in every workspace
+// that shares it until the new account is confirmed.
+export const beginProviderSignIn = (provider: SyncProviderId) => {
+  if (!fixedWorkspacesEnabled()) return
+  writeRawConnection(provider, JSON.stringify({ pending: true, since: Date.now(), previous: pendingPrevious(provider) }))
+}
+
+export const finishProviderSignIn = (provider: SyncProviderId, verifiedAccountId: string | null) => {
+  if (!fixedWorkspacesEnabled()) return
+  writeRawConnection(provider, verifiedAccountId ?? UNVERIFIED_ACCOUNT)
+}
+
+export const cancelProviderSignIn = (provider: SyncProviderId) => {
+  if (!fixedWorkspacesEnabled()) return
+  const record = parseConnection(readRawConnection(provider))
+  if (record.state === 'pending') writeRawConnection(provider, record.previous)
+}
+
+const readProviderBinding = async (workspaceId: string, provider: SyncProviderId) => {
+  const providers = getWorkspaceProviders(workspaceId)
+  const state = provider === 'onedrive' ? await providers.oneDriveState.getOneDriveState()
+    : provider === 'dropbox' ? await providers.dropboxState.getDropboxState()
+      : await providers.googleDriveState.getGoogleDriveState()
+  const active = (await providers.sync.getActiveProviderId()) === provider
+  return { uses: active || state.connected, account: state.accountId }
+}
+
+const roleName = (workspaceId: string) => {
+  const role = workspaceRoleOf(useWorkspaceStore.getState().registry, workspaceId)
+  return role === 'team' ? 'Team' : role === 'personal' ? 'Personal' : 'this notebook'
+}
+
+const otherRoleIds = (workspaceId: string) => {
   const { registry } = useWorkspaceStore.getState()
-  if (!registry) return null
-  for (const role of ['personal', 'team'] as const) {
-    const otherId = workspaceIdForRole(registry, role)
-    if (otherId === workspaceId) continue
-    const sync = getWorkspaceProviders(otherId).sync
-    if ((await sync.getActiveProviderId()) === provider || await isProviderConnected(otherId, provider)) {
-      return role === 'team' ? 'Team' : 'Personal'
+  if (!registry) return []
+  return (['personal', 'team'] as const)
+    .map((role) => workspaceIdForRole(registry, role))
+    .filter((id) => id !== workspaceId)
+}
+
+// Why this workspace may not use the provider right now, or null.
+export const findProviderSharingProblem = async (workspaceId: string, provider: SyncProviderId) => {
+  if (!fixedWorkspacesEnabled()) return null
+  const label = PROVIDER_LABELS[provider]
+  const record = readConnection(provider)
+  const own = await readProviderBinding(workspaceId, provider)
+  for (const otherId of otherRoleIds(workspaceId)) {
+    const other = await readProviderBinding(otherId, provider)
+    if (!other.uses) continue
+    if (record.state === 'pending') return `Finish signing in to ${label} to keep syncing.`
+    if (record.state !== 'verified') {
+      return `Rivolo could not confirm which ${label} account is signed in. Reconnect ${label} in ${roleName(workspaceId)} to keep syncing.`
+    }
+    if (own.account !== record.account) {
+      return `${label} is signed in with the account ${roleName(otherId)} uses. Reconnect ${roleName(workspaceId)} with that account to keep syncing.`
+    }
+    if (other.account !== record.account) {
+      return `${label} is signed in with another account than ${roleName(otherId)} uses. Both workspaces sync with one ${label} account for now.`
     }
   }
+  // A sign-in in progress for another workspace could hand this one a new token.
+  if (record.state === 'pending' && own.uses) return `Finish signing in to ${label} to keep syncing.`
   return null
 }
-
-export const providerUsedElsewhereMessage = (provider: SyncProviderId, other: string) =>
-  `${other} already syncs with ${PROVIDER_LABELS[provider]}. For now each provider can sync one workspace at a time: disconnect it in ${other}, or choose another provider here.`
 
 // Every sync run and live-update subscription checks that its workspaces are
 // open, that its provider is not shared with the other workspace, and that
@@ -387,7 +481,7 @@ export const assertWorkspaceCanSync = async (workspaceId: string) => {
   }
   const provider = await getWorkspaceProviders(workspaceId).sync.getActiveProviderId()
   if (!provider) return
-  const other = await findProviderUsedElsewhere(workspaceId, provider)
-  if (other) throw new Error(providerUsedElsewhereMessage(provider, other))
+  const problem = await findProviderSharingProblem(workspaceId, provider)
+  if (problem) throw new Error(problem)
   await assertDistinctNotebook(workspaceId)
 }

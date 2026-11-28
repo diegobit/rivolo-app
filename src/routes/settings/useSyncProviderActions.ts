@@ -1,7 +1,15 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { isImportSafetyError } from '../../lib/importExport'
 import type { SyncProviderId } from '../../lib/sync'
-import { findProviderUsedElsewhere, getActiveWorkspaceId, getWorkspaceProviders, isActiveWorkspace, isProviderUsedByOtherWorkspace, providerUsedElsewhereMessage } from '../../lib/workspaceRuntime'
+import {
+  beginProviderSignIn,
+  cancelProviderSignIn,
+  finishProviderSignIn,
+  getActiveWorkspaceId,
+  getWorkspaceProviders,
+  isActiveWorkspace,
+  isProviderUsedByOtherWorkspace,
+} from '../../lib/workspaceRuntime'
 import { prepareGoogleDriveAuth } from '../../lib/googleDriveAuth'
 import { SYNC_PROVIDER_LABELS } from '../../lib/syncState'
 import { claimPrimaryTabForSync } from '../../lib/tabSyncCoordinator'
@@ -36,14 +44,6 @@ export const useSyncProviderActions = ({
 }: UseSyncProviderActionsParams) => {
   const label = SYNC_PROVIDER_LABELS[provider]
   const isActive = activeProvider === provider
-  const [usedElsewhere, setUsedElsewhere] = useState<string | null>(null)
-  useEffect(() => {
-    let cancelled = false
-    void findProviderUsedElsewhere(getActiveWorkspaceId(), provider).then((other) => {
-      if (!cancelled) setUsedElsewhere(other)
-    }, () => undefined)
-    return () => { cancelled = true }
-  }, [provider])
 
   // Real reveal state for the Advanced force buttons: each flag records that
   // the last manual attempt was refused/blocked, and clears once a later sync
@@ -79,33 +79,35 @@ export const useSyncProviderActions = ({
       return
     }
     if (!requireSafeSyncTab()) return
-    // One provider sign-in can serve only one workspace for now. The check
-    // is read ahead of the click so Google's popup still opens synchronously.
-    if (usedElsewhere) {
-      setStatus(providerUsedElsewhereMessage(provider, usedElsewhere))
-      return
-    }
     // Sign-in completes into the notebook shown now, even after a redirect.
+    // Until it confirms the account, sync on this provider pauses wherever
+    // the sign-in is shared.
     const workspaceId = getActiveWorkspaceId()
     const { oneDriveAuth, dropboxAuth, googleDriveAuth, sync } = getWorkspaceProviders(workspaceId)
 
     if (provider === 'onedrive') {
+      beginProviderSignIn('onedrive')
       void oneDriveAuth.startOneDriveAuth().catch((error) => {
+        cancelProviderSignIn('onedrive')
         setStatus(error instanceof Error ? error.message : 'OneDrive connect failed.')
       })
       return
     }
 
     if (provider === 'dropbox') {
+      beginProviderSignIn('dropbox')
       void dropboxAuth.startDropboxAuth().catch((error) => {
+        cancelProviderSignIn('dropbox')
         setStatus(error instanceof Error ? error.message : 'Dropbox connect failed.')
       })
       return
     }
 
     try {
+      beginProviderSignIn('google-drive')
       void googleDriveAuth.startGoogleDriveAuth()
-        .then(async () => {
+        .then(async (verifiedAccount) => {
+          finishProviderSignIn('google-drive', verifiedAccount)
           await sync.setActiveProviderId('google-drive')
           if (!isActiveWorkspace(workspaceId)) return
           await loadProviderStates()
@@ -114,9 +116,11 @@ export const useSyncProviderActions = ({
           await onConnected?.()
         })
         .catch((error) => {
+          cancelProviderSignIn('google-drive')
           setStatus(error instanceof Error ? error.message : 'Google Drive connect failed.')
         })
     } catch (error) {
+      cancelProviderSignIn('google-drive')
       setStatus(error instanceof Error ? error.message : 'Google Drive connect failed.')
       void prepareGoogleDriveAuth().catch(() => undefined)
     }
