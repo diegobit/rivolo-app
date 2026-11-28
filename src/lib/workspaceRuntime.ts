@@ -394,8 +394,8 @@ const assertProviderAccount = async (workspaceId: string, provider: SyncProvider
   }
 }
 
-// Every sync run checks that its notebook is still reachable with the
-// device's provider sign-in.
+// Every sync run checks that its notebook is its own and still reachable
+// with the device's provider sign-in.
 export const assertWorkspaceCanSync = async (workspaceId: string) => {
   const status = useWorkspaceStore.getState().status
   if (status === 'loading' || status === 'error') {
@@ -404,6 +404,5 @@ export const assertWorkspaceCanSync = async (workspaceId: string) => {
   const provider = await getWorkspaceProviders(workspaceId).sync.getActiveProviderId()
   if (!provider) return
   await assertProviderAccount(workspaceId, provider)
-}
   await assertDistinctNotebook(workspaceId)
 }
