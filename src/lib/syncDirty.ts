@@ -16,8 +16,8 @@ export const markSyncLocalDirty = async (_dayIds?: string[], options: { excludeP
 
 // Runs inside the note write's transaction, so the dirty flag cannot be lost
 // if the tab closes between the note write and a separate settings write.
-export const markSyncLocalDirtyInDatabase = (db: RivoloDatabase) => {
-  markOneDriveLocalDirtyInDatabase(db)
-  markDropboxLocalDirtyInDatabase(db)
-  markGoogleDriveLocalDirtyInDatabase(db)
+export const markSyncLocalDirtyInDatabase = (db: RivoloDatabase, excludeProvider?: SyncProviderId) => {
+  if (excludeProvider !== 'onedrive') markOneDriveLocalDirtyInDatabase(db)
+  if (excludeProvider !== 'dropbox') markDropboxLocalDirtyInDatabase(db)
+  if (excludeProvider !== 'google-drive') markGoogleDriveLocalDirtyInDatabase(db)
 }

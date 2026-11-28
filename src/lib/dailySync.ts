@@ -8,7 +8,7 @@ import { markSyncLocalDirty } from './syncDirty'
 import { hashSyncContent } from './syncHash'
 import { SYNC_PROVIDER_LABELS, type SyncProviderId } from './syncState'
 import { getDailyState, getDayChange, listDirtyDays, listDailyStateIds, listDailyErrors, commitDailyCheckpoint,
-  getNotebookProgress, setNotebookProgress, targetKey, applyDailyDocument, writeDailyState, type DailyEvent, type DailyState, type NotebookTarget, type TargetGuard } from './dailySyncState'
+  getNotebookProgress, setNotebookProgress, targetKey, applyDailyDocument, writeDailyState, type createDailySyncState, type DailyEvent, type DailyState, type NotebookTarget, type TargetGuard } from './dailySyncState'
 import type { SyncPullOptions, SyncPushResult } from './sync'
 
 const emptyBase = (id: string, title?: string) => encodeNotebookDay({ dayId: id, humanTitle: title ?? '', contentMd: '' })
@@ -39,7 +39,42 @@ export type DailySyncDriver<File extends DailyRemoteFile> = {
   isConflict(error: unknown): boolean
 }
 
-export const createDailySync = <File extends DailyRemoteFile>(driver: DailySyncDriver<File>) => {
+export type DailySyncStorage = Pick<ReturnType<typeof createDailySyncState>,
+  | 'getDailyState' | 'getDayChange' | 'listDirtyDays' | 'listDailyStateIds'
+  | 'listDailyErrors' | 'commitDailyCheckpoint' | 'getNotebookProgress'
+  | 'setNotebookProgress' | 'applyDailyDocument' | 'writeDailyState'
+> & {
+  getDay: typeof getDay
+  listAllDays: typeof listAllDays
+  saveRollbackBackup: typeof saveRollbackBackup
+  exportMarkdownFromDb: typeof exportMarkdownFromDb
+  getPendingEditorDayIds: typeof getPendingEditorDayIds
+}
+
+const legacyDailySyncStorage = (provider: SyncProviderId): DailySyncStorage => ({
+  getDay: (dayId) => getDay(dayId),
+  listAllDays: () => listAllDays(),
+  saveRollbackBackup: (markdown) => saveRollbackBackup(markdown),
+  exportMarkdownFromDb: () => exportMarkdownFromDb(),
+  getPendingEditorDayIds: () => getPendingEditorDayIds(),
+  getDailyState, getDayChange, listDirtyDays, listDailyStateIds, listDailyErrors, commitDailyCheckpoint,
+  getNotebookProgress, setNotebookProgress, writeDailyState,
+  applyDailyDocument: async (...args) => {
+    const revision = await applyDailyDocument(...args)
+    await markSyncLocalDirty([args[2]], { excludeProvider: provider })
+    return revision
+  },
+})
+
+export const createDailySync = <File extends DailyRemoteFile>(
+  driver: DailySyncDriver<File>,
+  storage: DailySyncStorage = legacyDailySyncStorage(driver.provider),
+) => {
+  const {
+    getDay, listAllDays, saveRollbackBackup, exportMarkdownFromDb, getPendingEditorDayIds,
+    getDailyState, getDayChange, listDirtyDays, listDailyStateIds, listDailyErrors, commitDailyCheckpoint,
+    getNotebookProgress, setNotebookProgress, applyDailyDocument, writeDailyState,
+  } = storage
   const label = SYNC_PROVIDER_LABELS[driver.provider]
   const assertTarget = driver.assertTarget
   const deferredByTarget = new Map<string, Set<string>>()
@@ -68,9 +103,7 @@ export const createDailySync = <File extends DailyRemoteFile>(driver: DailySyncD
     const current = await getDay(id)
     if (current) await backup()
     await assertDayUnchanged(target, id, revision)
-    const nextRevision = await applyDailyDocument(target, driver.assertTargetInDatabase, id, content, revision, state)
-    await markSyncLocalDirty([id], { excludeProvider: driver.provider })
-    return nextRevision
+    return applyDailyDocument(target, driver.assertTargetInDatabase, id, content, revision, state)
   }
   const readRemote = async (item: File, id: string) => {
     const text = await driver.download(item, id)
@@ -238,7 +271,7 @@ export const createDailySync = <File extends DailyRemoteFile>(driver: DailySyncD
             ...(stored.pending?.applied ? { applied: stored.pending.applied } : {}) },
         }
         if (driver.durablePending) await commitDailyCheckpoint(target, driver.assertTargetInDatabase, pendingState)
-        else await writeDailyState(target, pendingState)
+        else await writeDailyState(target, pendingState, driver.assertTargetInDatabase)
         let result: File & { content?: string }
         const rememberUpload = driver.recoverRace ? async (file: File, previous: string, submitted: string) => {
           await commitDailyCheckpoint(target, driver.assertTargetInDatabase, {
