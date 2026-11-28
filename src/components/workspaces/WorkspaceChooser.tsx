@@ -267,11 +267,13 @@ export default function WorkspaceChooser({ identity, narrow, shortcutEnabled, on
 
   return (
     <>
-      <span aria-hidden="true" className="workspace-times relative z-10 px-0.5 text-xs text-[var(--theme-text-subtle)]">×</span>
+      {/* The empty-state hero keeps its own wordmark; the chooser fades in
+          with the rest of the header once the first note exists. */}
+      <span aria-hidden="true" className="workspace-times hero-ui-fade-up relative z-10 px-0.5 text-xs text-[var(--theme-text-subtle)]">×</span>
       <button
         ref={triggerRef}
         type="button"
-        className="workspace-trigger relative z-10 inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-xl px-1.5 motion-reduce:transition-none text-[var(--theme-text-subtle)] transition hover:text-[var(--theme-text-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)]"
+        className="workspace-trigger hero-ui-fade-up relative z-10 inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-xl px-1.5 motion-reduce:transition-none text-[var(--theme-text-subtle)] transition hover:text-[var(--theme-text-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)]"
         aria-haspopup={needsRole ? 'dialog' : 'menu'}
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}

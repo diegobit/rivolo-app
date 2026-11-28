@@ -555,7 +555,7 @@ export default function AppShell() {
       <WorkspaceChooser
         identity={appIdentity}
         narrow={isNarrowViewportMode}
-        shortcutEnabled={isHome}
+        shortcutEnabled={isHome && !isWelcomeVisible}
         onSheetOpenChange={setWorkspaceSheetOpen}
         existingNotebook={activeProvider
           ? [SYNC_PROVIDER_LABELS[activeProvider], syncStatus.targetName].filter(Boolean).join(' · ')
@@ -653,7 +653,7 @@ export default function AppShell() {
             {showSettingsButton && (
               <NavLink
                 to="/settings"
-                className={`${topIconButton} hero-ui-fade-up ${showWorkspaceChooser ? 'workspace-hero-visible' : ''}`}
+                className={`${topIconButton} hero-ui-fade-up`}
                 aria-label="Settings"
                 onClick={() => {
                   sessionStorage.setItem('timeline-scroll', String(window.scrollY))
@@ -680,21 +680,7 @@ export default function AppShell() {
             />
           </div>
           {titleControl}
-          {showWorkspaceChooser && isTimelineEmpty ? (
-            // An empty workspace hides the tray menu, so Settings stays here.
-            <div className="relative z-10 flex items-center justify-end">
-              <NavLink
-                to="/settings"
-                className={`${topIconButton} hero-ui-fade-up workspace-hero-visible`}
-                aria-label="Settings"
-                onClick={() => {
-                  sessionStorage.setItem('timeline-scroll', String(window.scrollY))
-                }}
-              >
-                <img src="/gear.svg" alt="" className="h-5 w-5" />
-              </NavLink>
-            </div>
-          ) : <span />}
+          <span />
         </header>
       )}
 

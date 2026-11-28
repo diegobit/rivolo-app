@@ -2520,14 +2520,3 @@ html[data-theme='dark'] .workspace-badge[data-artwork='ait'] .ait-brain { filter
   padding-bottom: calc(env(safe-area-inset-bottom) + 0.75rem);
 }
 
-/* The empty-state hero shows the full wordmark; the header keeps only the badge. */
-body[data-empty-state='true'] .workspace-times { display: none; }
-
-/* With workspaces, the empty-state header shows only the centred badge, and
-   Settings stays reachable so an empty Team can be connected. */
-body[data-empty-state='true'] .workspace-title .app-logo-link { display: none; }
-body[data-hero-ui='true'] .workspace-hero-visible.hero-ui-fade-up {
-  opacity: 1;
-  pointer-events: auto;
-  visibility: visible;
-}
