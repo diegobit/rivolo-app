@@ -1,5 +1,6 @@
 import { getJsonSetting, updateJsonSetting } from './settingsRepository'
 import { executeSql, queryFirstRow, type RivoloDatabase } from './sqliteRuntime'
+import { lazy } from './lazy'
 
 export const DEFAULT_GOOGLE_DRIVE_FILE_NAME = 'inbox.md'
 export const DEFAULT_GOOGLE_DRIVE_FOLDER_NAME = 'rivolo'
@@ -65,109 +66,126 @@ export const markGoogleDriveLocalDirtyInDatabase = (db: RivoloDatabase) => {
   ])
 }
 
-let writeQueue: Promise<void> = Promise.resolve()
+export type GoogleDriveStateStorage = Pick<typeof import('./settingsRepository'), 'getJsonSetting' | 'updateJsonSetting'>
 
-const readGoogleDriveState = async () => {
-  const stored = await getJsonSetting<GoogleDriveState>('google-drive.state')
-  return { ...DEFAULT_STATE, ...stored }
-}
+export const createGoogleDriveState = ({ getJsonSetting, updateJsonSetting }: GoogleDriveStateStorage) => {
+  let writeQueue: Promise<void> = Promise.resolve()
 
-const enqueueGoogleDriveStateWrite = async <T>(
-  mutator: (current: GoogleDriveState) => { next: GoogleDriveState; result: T },
-) => {
-  const run = async () => {
-    let result!: T
-    await updateJsonSetting<unknown>('google-drive.state', (stored) => {
-      const current = { ...DEFAULT_STATE, ...(stored && typeof stored === 'object' ? stored : {}) } as GoogleDriveState
-      const next = mutator(current)
-      result = next.result
-      return next.next
-    })
-    return result
+  const readGoogleDriveState = async () => {
+    const stored = await getJsonSetting<GoogleDriveState>('google-drive.state')
+    return { ...DEFAULT_STATE, ...stored }
   }
 
-  const queuedRun = writeQueue.then(run, run)
-  writeQueue = queuedRun.then(
-    () => undefined,
-    () => undefined,
-  )
-  return queuedRun
+  const enqueueGoogleDriveStateWrite = async <T>(
+    mutator: (current: GoogleDriveState) => { next: GoogleDriveState; result: T },
+  ) => {
+    const run = async () => {
+      let result!: T
+      await updateJsonSetting<unknown>('google-drive.state', (stored) => {
+        const current = { ...DEFAULT_STATE, ...(stored && typeof stored === 'object' ? stored : {}) } as GoogleDriveState
+        const next = mutator(current)
+        result = next.result
+        return next.next
+      })
+      return result
+    }
+
+    const queuedRun = writeQueue.then(run, run)
+    writeQueue = queuedRun.then(
+      () => undefined,
+      () => undefined,
+    )
+    return queuedRun
+  }
+
+  const getGoogleDriveState = async () => {
+    await writeQueue
+    return readGoogleDriveState()
+  }
+
+  const updateGoogleDriveState = async (updates: Partial<GoogleDriveState>) =>
+    enqueueGoogleDriveStateWrite((current) => {
+      const next = { ...current, ...updates }
+      return { next, result: next }
+    })
+
+  const updateGoogleDriveFileName = async (fileName: string) =>
+    enqueueGoogleDriveStateWrite((current) => {
+      const nextName = fileName.trim() || DEFAULT_GOOGLE_DRIVE_FILE_NAME
+      const changed = nextName !== current.fileName
+      const next = {
+        ...current,
+        fileName: nextName,
+        fileId: changed ? null : current.fileId,
+        lastRemoteVersion: changed ? null : current.lastRemoteVersion,
+        lastPushedHash: changed ? null : current.lastPushedHash,
+        lastSyncAt: changed ? null : current.lastSyncAt,
+        lastPullAt: changed ? null : current.lastPullAt,
+        lastPushAt: changed ? null : current.lastPushAt,
+        localDirty: changed ? true : current.localDirty,
+        localRevision: changed ? current.localRevision + 1 : current.localRevision,
+      }
+      return { next, result: next }
+    })
+
+  const markGoogleDriveLocalDirty = async () => {
+    await enqueueGoogleDriveStateWrite((current) => {
+      const next = {
+        ...current,
+        localDirty: true,
+        localRevision: current.localRevision + 1,
+      }
+      return { next, result: next }
+    })
+  }
+
+  // A pull leaves local notes equal to the remote copy, so they are clean again,
+  // unless a note was saved while the pull was running. `expectedRevision` is the
+  // revision the pull itself leaves behind; a different one means such a save,
+  // which must stay dirty or it would never be pushed.
+  const finalizeGoogleDrivePullState = async (
+    expectedRevision: number,
+    updates: Partial<GoogleDriveState>,
+  ) =>
+    enqueueGoogleDriveStateWrite((current) => {
+      const next = {
+        ...current,
+        ...updates,
+        localDirty: current.localRevision !== expectedRevision,
+      }
+      return { next, result: next }
+    })
+
+  const finalizeGoogleDrivePushState = async (
+    fileId: string,
+    remoteVersion: string,
+    sourceRevision: number,
+    pushedHash?: string | null,
+  ) => {
+    await enqueueGoogleDriveStateWrite((current) => {
+      const next = {
+        ...current,
+        fileId,
+        lastRemoteVersion: remoteVersion,
+        lastPushedHash: pushedHash === undefined ? current.lastPushedHash : pushedHash,
+        lastSyncAt: Date.now(),
+        lastPushAt: Date.now(),
+        localDirty: current.localRevision === sourceRevision ? false : current.localDirty,
+      }
+      return { next, result: next }
+    })
+  }
+
+  return {
+    getGoogleDriveState, updateGoogleDriveState, updateGoogleDriveFileName, markGoogleDriveLocalDirty,
+    finalizeGoogleDrivePullState, finalizeGoogleDrivePushState,
+  }
 }
 
-export const getGoogleDriveState = async () => {
-  await writeQueue
-  return readGoogleDriveState()
-}
-
-export const updateGoogleDriveState = async (updates: Partial<GoogleDriveState>) =>
-  enqueueGoogleDriveStateWrite((current) => {
-    const next = { ...current, ...updates }
-    return { next, result: next }
-  })
-
-export const updateGoogleDriveFileName = async (fileName: string) =>
-  enqueueGoogleDriveStateWrite((current) => {
-    const nextName = fileName.trim() || DEFAULT_GOOGLE_DRIVE_FILE_NAME
-    const changed = nextName !== current.fileName
-    const next = {
-      ...current,
-      fileName: nextName,
-      fileId: changed ? null : current.fileId,
-      lastRemoteVersion: changed ? null : current.lastRemoteVersion,
-      lastPushedHash: changed ? null : current.lastPushedHash,
-      lastSyncAt: changed ? null : current.lastSyncAt,
-      lastPullAt: changed ? null : current.lastPullAt,
-      lastPushAt: changed ? null : current.lastPushAt,
-      localDirty: changed ? true : current.localDirty,
-      localRevision: changed ? current.localRevision + 1 : current.localRevision,
-    }
-    return { next, result: next }
-  })
-
-export const markGoogleDriveLocalDirty = async () => {
-  await enqueueGoogleDriveStateWrite((current) => {
-    const next = {
-      ...current,
-      localDirty: true,
-      localRevision: current.localRevision + 1,
-    }
-    return { next, result: next }
-  })
-}
-
-// A pull leaves local notes equal to the remote copy, so they are clean again,
-// unless a note was saved while the pull was running. `expectedRevision` is the
-// revision the pull itself leaves behind; a different one means such a save,
-// which must stay dirty or it would never be pushed.
-export const finalizeGoogleDrivePullState = async (
-  expectedRevision: number,
-  updates: Partial<GoogleDriveState>,
-) =>
-  enqueueGoogleDriveStateWrite((current) => {
-    const next = {
-      ...current,
-      ...updates,
-      localDirty: current.localRevision !== expectedRevision,
-    }
-    return { next, result: next }
-  })
-
-export const finalizeGoogleDrivePushState = async (
-  fileId: string,
-  remoteVersion: string,
-  sourceRevision: number,
-  pushedHash?: string | null,
-) => {
-  await enqueueGoogleDriveStateWrite((current) => {
-    const next = {
-      ...current,
-      fileId,
-      lastRemoteVersion: remoteVersion,
-      lastPushedHash: pushedHash === undefined ? current.lastPushedHash : pushedHash,
-      lastSyncAt: Date.now(),
-      lastPushAt: Date.now(),
-      localDirty: current.localRevision === sourceRevision ? false : current.localDirty,
-    }
-    return { next, result: next }
-  })
-}
+export const {
+  getGoogleDriveState, updateGoogleDriveState, updateGoogleDriveFileName, markGoogleDriveLocalDirty,
+  finalizeGoogleDrivePullState, finalizeGoogleDrivePushState,
+} = createGoogleDriveState({
+  getJsonSetting: lazy(() => getJsonSetting),
+  updateJsonSetting: lazy(() => updateJsonSetting),
+})

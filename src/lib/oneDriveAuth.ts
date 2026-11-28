@@ -1,5 +1,7 @@
 import { getOneDriveState, updateOneDriveState } from './oneDriveState'
 import { createAuthorizedFetch, parseApiError } from './syncAuth'
+import { lazy } from './lazy'
+import { LEGACY_WORKSPACE_ID } from './workspaceIds'
 
 const ONEDRIVE_AUTH = 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize'
 const ONEDRIVE_API = 'https://graph.microsoft.com/v1.0'
@@ -16,6 +18,8 @@ type OneDriveOAuthSession = {
   codeVerifier: string
   state: string
   createdAt: number
+  // The workspace that started sign-in. The callback completes into it.
+  workspaceId?: string
 }
 
 type OneDriveAccount = {
@@ -90,12 +94,12 @@ const fetchOneDriveAccount = async (accessToken: string) => {
   return (await response.json()) as OneDriveAccount
 }
 
-export const startOneDriveAuth = async () => {
+const startAuth = async (workspaceId?: string) => {
   const clientId = await getOneDriveClientId()
   const codeVerifier = createCodeVerifier()
   const codeChallenge = await createCodeChallenge(codeVerifier)
   const state = createRandomToken()
-  saveOAuthSession({ codeVerifier, state, createdAt: Date.now() })
+  saveOAuthSession({ codeVerifier, state, createdAt: Date.now(), ...(workspaceId ? { workspaceId } : {}) })
 
   const params = new URLSearchParams({
     response_type: 'code',
@@ -126,52 +130,15 @@ const exchangeAuthorizationCode = async (code: string, codeVerifier: string) => 
   return memoryToken
 }
 
-const completeAuth = async (code: string, returnedState: string | null) => {
-  const oauthSession = loadOAuthSession()
-  if (!oauthSession || typeof oauthSession.createdAt !== 'number' ||
-      typeof oauthSession.codeVerifier !== 'string' || !oauthSession.state ||
-      Date.now() - oauthSession.createdAt > 10 * 60_000) {
-    throw new Error('OneDrive login expired. Please try again.')
-  }
-  if (returnedState !== oauthSession.state) {
-    throw new Error('OneDrive auth state mismatch.')
-  }
-  clearOAuthSession()
+// The workspace that started the sign-in waiting for this tab's callback.
+export const getPendingOneDriveAuthWorkspaceId = () => loadOAuthSession()?.workspaceId ?? LEGACY_WORKSPACE_ID
 
-  const token = await exchangeAuthorizationCode(code, oauthSession.codeVerifier)
-  const previous = await getOneDriveState()
-  await updateOneDriveState({ connected: true })
-  try {
-    const account = await fetchOneDriveAccount(token.accessToken)
-    await updateOneDriveState({
-      accountId: account.id,
-      accountEmail: account.mail ?? account.userPrincipalName,
-      accountName: account.displayName,
-      ...(previous?.accountId !== account.id ? { folderId: null, migrationSource: null, migrationStatus: 'pending' as const,
-        migrationMessage: null, lastRemoteRev: null, lastPushedHash: null, mergeBaseContent: null, lastSyncAt: null } : {}),
-    })
-  } catch {
-    // Resolve account identity before using account-scoped daily baselines.
-    await updateOneDriveState({ accountId: null, folderId: null, migrationStatus: 'pending', migrationMessage: 'Reconnect OneDrive to verify the Microsoft account before syncing.' })
-  }
-}
-
+// The access token belongs to the provider connection (its refresh cookie),
+// so every workspace shares one cache and one refresh at a time.
 let tokenRefresh: Promise<string> | null = null
-export const getOneDriveAccessToken = async (forceRefresh = false) => {
-  if (
-    !forceRefresh &&
-    memoryToken &&
-    Date.now() < memoryToken.expiresAt - ACCESS_TOKEN_REFRESH_BUFFER
-  ) {
-    return memoryToken.accessToken
-  }
-  // Requests that start together share one refresh instead of each rotating
-  // the refresh cookie.
-  tokenRefresh ??= refreshOneDriveAccessToken().finally(() => { tokenRefresh = null })
-  return tokenRefresh
-}
+let completion: { code: string; state: string | null; promise: Promise<void> } | null = null
 
-const refreshOneDriveAccessToken = async () => {
+const refreshOneDriveAccessToken = async (onUnauthorized: () => Promise<unknown>) => {
   const response = await fetch('/api/onedrive/token', {
     method: 'POST',
     credentials: 'include',
@@ -180,15 +147,13 @@ const refreshOneDriveAccessToken = async () => {
   if (!response.ok) {
     if (response.status === 401) {
       memoryToken = null
-      await updateOneDriveState({ connected: false })
+      await onUnauthorized()
     }
     throw await parseApiError(response, 'OneDrive authorization failed.')
   }
   memoryToken = (await response.json()) as TokenPayload
   return memoryToken.accessToken
 }
-
-export const authorizedOneDriveFetch = createAuthorizedFetch(getOneDriveAccessToken)
 
 export const disconnectOneDriveAuth = async () => {
   try {
@@ -202,15 +167,82 @@ export const disconnectOneDriveAuth = async () => {
   }
 }
 
-export const isOneDriveConnected = async () => {
-  const state = await getOneDriveState()
-  return state.connected
+export type OneDriveAuthState = {
+  getOneDriveState: typeof getOneDriveState
+  updateOneDriveState: typeof updateOneDriveState
 }
 
-let completion: { code: string; state: string | null; promise: Promise<void> } | null = null
-export const completeOneDriveAuth = (code: string, state: string | null) => {
-  if (completion?.code === code && completion.state === state) return completion.promise
-  const promise = completeAuth(code, state)
-  completion = { code, state, promise }
-  return promise
+export const createOneDriveAuth = ({ getOneDriveState, updateOneDriveState }: OneDriveAuthState, workspaceId?: string) => {
+  const completeAuth = async (code: string, returnedState: string | null) => {
+    const oauthSession = loadOAuthSession()
+    if (!oauthSession || typeof oauthSession.createdAt !== 'number' ||
+        typeof oauthSession.codeVerifier !== 'string' || !oauthSession.state ||
+        Date.now() - oauthSession.createdAt > 10 * 60_000) {
+      throw new Error('OneDrive login expired. Please try again.')
+    }
+    if (returnedState !== oauthSession.state) {
+      throw new Error('OneDrive auth state mismatch.')
+    }
+    clearOAuthSession()
+
+    const token = await exchangeAuthorizationCode(code, oauthSession.codeVerifier)
+    const previous = await getOneDriveState()
+    await updateOneDriveState({ connected: true })
+    try {
+      const account = await fetchOneDriveAccount(token.accessToken)
+      await updateOneDriveState({
+        accountId: account.id,
+        accountEmail: account.mail ?? account.userPrincipalName,
+        accountName: account.displayName,
+        ...(previous?.accountId !== account.id ? { folderId: null, migrationSource: null, migrationStatus: 'pending' as const,
+          migrationMessage: null, lastRemoteRev: null, lastPushedHash: null, mergeBaseContent: null, lastSyncAt: null } : {}),
+      })
+    } catch {
+      // Resolve account identity before using account-scoped daily baselines.
+      await updateOneDriveState({ accountId: null, folderId: null, migrationStatus: 'pending', migrationMessage: 'Reconnect OneDrive to verify the Microsoft account before syncing.' })
+    }
+  }
+
+  const getOneDriveAccessToken = async (forceRefresh = false) => {
+    if (
+      !forceRefresh &&
+      memoryToken &&
+      Date.now() < memoryToken.expiresAt - ACCESS_TOKEN_REFRESH_BUFFER
+    ) {
+      return memoryToken.accessToken
+    }
+    // Requests that start together share one refresh instead of each rotating
+    // the refresh cookie.
+    tokenRefresh ??= refreshOneDriveAccessToken(() => updateOneDriveState({ connected: false }))
+      .finally(() => { tokenRefresh = null })
+    return tokenRefresh
+  }
+
+  const isOneDriveConnected = async () => {
+    const state = await getOneDriveState()
+    return state.connected
+  }
+
+  const completeOneDriveAuth = (code: string, state: string | null) => {
+    if (completion?.code === code && completion.state === state) return completion.promise
+    const promise = completeAuth(code, state)
+    completion = { code, state, promise }
+    return promise
+  }
+
+  return {
+    startOneDriveAuth: () => startAuth(workspaceId),
+    getOneDriveAccessToken,
+    authorizedOneDriveFetch: createAuthorizedFetch(getOneDriveAccessToken),
+    disconnectOneDriveAuth,
+    isOneDriveConnected,
+    completeOneDriveAuth,
+  }
 }
+
+export const {
+  startOneDriveAuth, getOneDriveAccessToken, authorizedOneDriveFetch, isOneDriveConnected, completeOneDriveAuth,
+} = createOneDriveAuth({
+  getOneDriveState: lazy(() => getOneDriveState),
+  updateOneDriveState: lazy(() => updateOneDriveState),
+})

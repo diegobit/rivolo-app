@@ -4,6 +4,7 @@ import {
   updateGoogleDriveState,
 } from './googleDriveState'
 import { createAuthorizedFetch, parseApiError } from './syncAuth'
+import { lazy } from './lazy'
 
 const GOOGLE_IDENTITY_SCRIPT = 'https://accounts.google.com/gsi/client'
 const ACCESS_TOKEN_REFRESH_BUFFER = 60_000
@@ -118,91 +119,111 @@ const fetchGoogleDriveUser = async (accessToken: string) => {
   return payload.user ?? {}
 }
 
-export const startGoogleDriveAuth = () => {
-  if (!googleClientId || !window.google?.accounts.oauth2) {
-    throw new Error('Google sign-in is still loading. Try again.')
-  }
-
-  return new Promise<void>((resolve, reject) => {
-    const client = window.google!.accounts.oauth2.initCodeClient({
-      client_id: googleClientId!,
-      scope: 'https://www.googleapis.com/auth/drive.file',
-      ux_mode: 'popup',
-      prompt: 'consent',
-      callback: (response) => {
-        if (!response.code) {
-          reject(new Error(response.error_description || response.error || 'Google authorization was cancelled.'))
-          return
-        }
-        void exchangeAuthorizationCode(response.code)
-          .then(async (token) => {
-            const current = await getGoogleDriveState()
-            await updateGoogleDriveState({ connected: true })
-            try {
-              const user = await fetchGoogleDriveUser(token.accessToken)
-              await updateGoogleDriveState({
-                accountId: user.permissionId ?? null,
-                accountEmail: user.emailAddress ?? null,
-                accountName: user.displayName ?? null,
-              })
-            } catch {
-              // Account metadata is optional; the Drive grant itself is enough to sync.
-            }
-            if (!current.lastRemoteVersion) {
-              await markGoogleDriveLocalDirty()
-            }
-          })
-          .then(resolve, reject)
-      },
-      error_callback: (error) => {
-        reject(
-          new Error(
-            error.type === 'popup_closed'
-              ? 'Google authorization was cancelled.'
-              : 'Google authorization popup could not open.',
-          ),
-        )
-      },
-    })
-    client.requestCode()
-  })
+export type GoogleDriveAuthState = {
+  getGoogleDriveState: typeof getGoogleDriveState
+  updateGoogleDriveState: typeof updateGoogleDriveState
+  markGoogleDriveLocalDirty: typeof markGoogleDriveLocalDirty
 }
 
-export const getGoogleDriveAccessToken = async (forceRefresh = false) => {
-  if (
-    !forceRefresh &&
-    memoryToken &&
-    Date.now() < memoryToken.expiresAt - ACCESS_TOKEN_REFRESH_BUFFER
-  ) {
-    return memoryToken.accessToken
-  }
-
-  const response = await fetch('/api/google-drive/token', {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'X-Requested-With': 'XmlHttpRequest' },
-  })
-  if (!response.ok) {
-    if (response.status === 401) {
-      memoryToken = null
-      await updateGoogleDriveState({ connected: false })
+// Google sign-in completes in a popup inside the calling workspace. The token
+// cache belongs to the provider connection and is shared by every workspace.
+export const createGoogleDriveAuth = ({ getGoogleDriveState, updateGoogleDriveState, markGoogleDriveLocalDirty }: GoogleDriveAuthState) => {
+  const startGoogleDriveAuth = () => {
+    if (!googleClientId || !window.google?.accounts.oauth2) {
+      throw new Error('Google sign-in is still loading. Try again.')
     }
-    throw await parseApiError(response, 'Google Drive authorization failed.')
+
+    return new Promise<void>((resolve, reject) => {
+      const client = window.google!.accounts.oauth2.initCodeClient({
+        client_id: googleClientId!,
+        scope: 'https://www.googleapis.com/auth/drive.file',
+        ux_mode: 'popup',
+        prompt: 'consent',
+        callback: (response) => {
+          if (!response.code) {
+            reject(new Error(response.error_description || response.error || 'Google authorization was cancelled.'))
+            return
+          }
+          void exchangeAuthorizationCode(response.code)
+            .then(async (token) => {
+              const current = await getGoogleDriveState()
+              await updateGoogleDriveState({ connected: true })
+              try {
+                const user = await fetchGoogleDriveUser(token.accessToken)
+                await updateGoogleDriveState({
+                  accountId: user.permissionId ?? null,
+                  accountEmail: user.emailAddress ?? null,
+                  accountName: user.displayName ?? null,
+                })
+              } catch {
+                // Account metadata is optional; the Drive grant itself is enough to sync.
+              }
+              if (!current.lastRemoteVersion) {
+                await markGoogleDriveLocalDirty()
+              }
+            })
+            .then(resolve, reject)
+        },
+        error_callback: (error) => {
+          reject(
+            new Error(
+              error.type === 'popup_closed'
+                ? 'Google authorization was cancelled.'
+                : 'Google authorization popup could not open.',
+            ),
+          )
+        },
+      })
+      client.requestCode()
+    })
   }
-  memoryToken = (await response.json()) as TokenPayload
-  return memoryToken.accessToken
-}
 
-export const authorizedGoogleDriveFetch = createAuthorizedFetch(getGoogleDriveAccessToken)
+  const getGoogleDriveAccessToken = async (forceRefresh = false) => {
+    if (
+      !forceRefresh &&
+      memoryToken &&
+      Date.now() < memoryToken.expiresAt - ACCESS_TOKEN_REFRESH_BUFFER
+    ) {
+      return memoryToken.accessToken
+    }
 
-export const disconnectGoogleDriveAuth = async () => {
-  try {
-    await fetch('/api/google-drive/disconnect', {
+    const response = await fetch('/api/google-drive/token', {
       method: 'POST',
       credentials: 'include',
       headers: { 'X-Requested-With': 'XmlHttpRequest' },
-    }).catch(() => undefined)
-  } finally {
-    memoryToken = null
+    })
+    if (!response.ok) {
+      if (response.status === 401) {
+        memoryToken = null
+        await updateGoogleDriveState({ connected: false })
+      }
+      throw await parseApiError(response, 'Google Drive authorization failed.')
+    }
+    memoryToken = (await response.json()) as TokenPayload
+    return memoryToken.accessToken
   }
+
+  const authorizedGoogleDriveFetch = createAuthorizedFetch(getGoogleDriveAccessToken)
+
+  const disconnectGoogleDriveAuth = async () => {
+    try {
+      await fetch('/api/google-drive/disconnect', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'X-Requested-With': 'XmlHttpRequest' },
+      }).catch(() => undefined)
+    } finally {
+      memoryToken = null
+    }
+  }
+
+  return { startGoogleDriveAuth, getGoogleDriveAccessToken, authorizedGoogleDriveFetch, disconnectGoogleDriveAuth }
 }
+
+export const {
+  startGoogleDriveAuth, getGoogleDriveAccessToken, authorizedGoogleDriveFetch, disconnectGoogleDriveAuth,
+} = createGoogleDriveAuth({
+  getGoogleDriveState: lazy(() => getGoogleDriveState),
+  updateGoogleDriveState: lazy(() => updateGoogleDriveState),
+  markGoogleDriveLocalDirty: lazy(() => markGoogleDriveLocalDirty),
+})

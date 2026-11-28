@@ -1,11 +1,6 @@
 import { listDays } from './dayRepository'
 import type { Day } from './dayRepository'
-
-export const buildContextDays = async (query: string) => {
-  void query
-  const allDays = await listDays(10000) // Get all days
-  return allDays
-}
+import { lazy } from './lazy'
 
 export const formatContext = (days: Day[]) => {
   return days
@@ -15,3 +10,14 @@ export const formatContext = (days: Day[]) => {
     })
     .join('\n\n')
 }
+
+export const createLlmContext = (days: { listDays: typeof listDays }) => {
+  const buildContextDays = async (query: string) => {
+    void query
+    const allDays = await days.listDays(10000) // Get all days
+    return allDays
+  }
+  return { buildContextDays, formatContext }
+}
+
+export const { buildContextDays } = createLlmContext({ listDays: lazy(() => listDays) })
