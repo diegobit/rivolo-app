@@ -13,7 +13,7 @@ import LlmSection from '../components/settings/LlmSection'
 import AttentionBanner from '../components/settings/AttentionBanner'
 import McpOAuthPendingBanner from '../components/settings/McpOAuthPendingBanner'
 import SyncSection from '../components/settings/SyncSection'
-import { getActiveWorkspaceStorage } from '../lib/workspaceRuntime'
+import { getActiveWorkspaceStorage, isActiveWorkspace } from '../lib/workspaceRuntime'
 import { getBodyFontChoice, getFontPreset } from '../lib/fonts'
 import { shareOrDownload } from '../lib/share'
 import { DEFAULT_DROPBOX_PATH } from '../lib/dropbox'
@@ -300,6 +300,8 @@ export default function Settings() {
   const handleImport = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
     if (!file) return
+    // The file goes to the notebook shown when it was chosen.
+    const workspace = getActiveWorkspaceStorage()
     const blockedReason = claimPrimaryTabForSync()
     if (blockedReason) {
       setImportStatus(blockedReason)
@@ -309,7 +311,8 @@ export default function Settings() {
 
     const content = await file.text()
     try {
-      const result = await getActiveWorkspaceStorage().importer.importMarkdownToDb(content)
+      const result = await workspace.importer.importMarkdownToDb(content)
+      if (!isActiveWorkspace(workspace.id)) return
       await loadTimeline()
       const warningText = result.warnings.length ? ` Warnings: ${result.warnings.join(' ')}` : ''
       setImportStatus(`Imported ${result.imported} day(s).${warningText}`)

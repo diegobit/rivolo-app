@@ -27,7 +27,7 @@ import { addDays, formatHumanDate, getTodayId, parseDayId } from '../lib/dates'
 import { SEARCH_FILTER_LABELS } from '../lib/searchFilters'
 import { debugLog, startDebugTimer } from '../lib/debugLogs'
 import type { Day, DaySearchResult, SearchFilter } from '../lib/dayRepository'
-import { getActiveWorkspaceStorage, useWorkspaceStore, workspaceRoleOf } from '../lib/workspaceRuntime'
+import { getActiveWorkspaceStorage, getWorkspaceProviders, useWorkspaceStore, workspaceRoleOf } from '../lib/workspaceRuntime'
 import { takeWorkspaceDayRequest } from '../lib/workspacePresentation'
 import { searchDaysInMemory } from '../lib/notesCore'
 import { useSearchAuthors } from './timeline/useSearchAuthors'
@@ -529,6 +529,7 @@ export default function Timeline() {
   // Each Timeline instance edits only the notebook it was mounted for; the
   // route remounts it when another workspace is shown.
   const [workspace] = useState(getActiveWorkspaceStorage)
+  const workspaceContextDays = getWorkspaceProviders(workspace.id).llmContext.buildContextDays
   const updateWorkspaceDayContent = useCallback(
     (dayId: string, content: string, generation?: number) =>
       updateDayContent(dayId, content, generation, workspace.id),
@@ -1078,6 +1079,7 @@ export default function Timeline() {
     chatPanelOpen,
     setChatPanelOpen,
     onInsertNote: handleChatInsertNote,
+    buildContextDays: workspaceContextDays,
   })
 
   useEffect(() => {
