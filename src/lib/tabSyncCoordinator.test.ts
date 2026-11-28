@@ -101,3 +101,28 @@ describe('tab sync coordinator', () => {
     expect(() => tabB.assertDatabaseWritable()).toThrow(tabB.DATABASE_STALE_RELOAD_MESSAGE)
   })
 })
+
+it('keeps a workspace revision separate from the legacy notebook', async () => {
+  vi.stubGlobal('BroadcastChannel', undefined)
+  try {
+    const tabA = await loadTab('workspace-tab-a')
+    const tabB = await loadTab('workspace-tab-b')
+    const primary = tabB.createDatabaseRevisionScope('workspace-db-1')
+    const sibling = tabB.createDatabaseRevisionScope('workspace-db-2')
+    const sender = tabA.createDatabaseRevisionScope('workspace-db-1')
+    tabB.beginDatabaseSnapshotLoad()
+    primary.beginDatabaseSnapshotLoad()
+    sibling.beginDatabaseSnapshotLoad()
+
+    sender.broadcastDatabasePersisted()
+    const key = `${DATABASE_REVISION_KEY}:workspace-db-1`
+    window.dispatchEvent(new StorageEvent('storage', { key, newValue: localStorage.getItem(key) }))
+
+    expect(() => primary.assertDatabaseWritable()).toThrow(tabB.DATABASE_STALE_RELOAD_MESSAGE)
+    expect(() => sibling.assertDatabaseWritable()).not.toThrow()
+    expect(tabB.getTabSyncSnapshot().databaseStale).toBe(false)
+  } finally {
+    localStorage.clear()
+    vi.unstubAllGlobals()
+  }
+})
