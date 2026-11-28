@@ -84,10 +84,17 @@ export const createDailySyncState = (
     return rows.map((row) => JSON.parse(row.value) as DailyState)
   }
   const writeDailyState = async (target: NotebookTarget, state: DailyState, guard?: TargetGuard) => {
-    await runAtomicDatabaseMutation((db) => {
-      guard?.(db, target)
+    const rejected = await runAtomicDatabaseMutation((db) => {
+      try {
+        guard?.(db, target)
+      } catch (error) {
+        // A rebind rejects the sync write without indicating a storage failure.
+        return { error }
+      }
       writeDailyStateInDatabase(db, target, state)
-    })
+      return null
+    }, { shouldMarkChanged: (result) => result === null })
+    if (rejected) throw rejected.error
   }
   const listDailyErrors = async (target: NotebookTarget) =>
     (await queryAll<{ error: string }>('SELECT error FROM onedrive_daily_state WHERE target = ? AND error IS NOT NULL', [targetKey(target)])).map((row) => row.error)

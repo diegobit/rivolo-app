@@ -142,4 +142,5 @@ it('keeps the new generation’s pending upload when an old sync pass resumes', 
 
   await expect(sync.pushDailyNotebook(target)).rejects.toThrow('Target changed')
   expect(await team.state.getDailyState(newTarget, dayId)).toEqual(newState)
+  expect(team.database.getDatabasePersistFailureSnapshot()).toBeNull()
 })
