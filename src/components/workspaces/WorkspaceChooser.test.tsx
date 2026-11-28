@@ -39,7 +39,7 @@ it('opens from the shortcut on the current workspace and chooses by number', asy
   fireEvent.keyDown(personal, { key: '2' })
   await waitFor(() => expect(selectView).toHaveBeenCalledWith('team'))
   expect(screen.queryByRole('menu')).toBeNull()
-  expect(trigger).toHaveFocus()
+  await waitFor(() => expect(trigger).toHaveFocus())
   expect(await screen.findByRole('button', { name: 'Change workspace · Team' })).toBe(trigger)
 })
 
@@ -59,7 +59,7 @@ it('moves with arrows, closes on Escape without switching, and ignores repeats a
 
   fireEvent.keyDown(screen.getByRole('menuitemradio', { name: /All/ }), { key: 'Escape' })
   expect(screen.queryByRole('menu')).toBeNull()
-  expect(trigger).toHaveFocus()
+  await waitFor(() => expect(trigger).toHaveFocus())
   expect(selectView).not.toHaveBeenCalled()
 
   // The menu is a single Tab stop: Tab moves on and closes it.
