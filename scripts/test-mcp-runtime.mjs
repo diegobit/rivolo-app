@@ -66,7 +66,14 @@ try {
   assert.equal(metadata.resource, 'https://mcp.rivolo.app/mcp')
   const initialized = await call('initialize')
   assert.equal(initialized.status, 200)
-  assert.equal((await initialized.json()).result.serverInfo.name, 'rivolo-notes')
+  const { serverInfo, instructions } = (await initialized.json()).result
+  assert.deepEqual(serverInfo, {
+    name: 'rivolo',
+    title: 'Rivolo',
+    version: '0.2.1',
+    description: 'Rivolo is the no-notes notes app, a daily stream for thoughts, ideas, notes, and todos.',
+  })
+  assert.equal(instructions, 'Use Rivolo to find notes, ideas, and open todos in the connected daily notebook. When the user asks to save something, append it to the relevant day.')
   const listed = await call('tools/list')
   assert.equal(listed.status, 200)
   const names = (await listed.json()).result.tools.map(tool => tool.name)
