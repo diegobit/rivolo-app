@@ -19,6 +19,8 @@ export type SyncProviderSummary = {
 }
 
 type SyncSectionProps = {
+  // Inside a workspace row, the provider list renders without its own card.
+  embedded?: boolean
   activeProvider: SyncProviderId | null
   provider: SyncProviderId
   summaries: Record<SyncProviderId, SyncProviderSummary>
@@ -63,6 +65,7 @@ const inputClass =
   'min-h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2 text-base outline-none transition focus:border-slate-400'
 
 export default function SyncSection({
+  embedded = false,
   activeProvider,
   provider,
   summaries,
@@ -395,6 +398,14 @@ export default function SyncSection({
   )
 
   return (
+    embedded ? (
+      <div className="space-y-2">
+        <p className="text-xs text-slate-500">
+          Only the active provider syncs this notebook. Connected providers remain available when you switch.
+        </p>
+        {renderProviderRows()}
+      </div>
+    ) : (
     <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
       <div>
         <h2 className="text-lg font-bold text-slate-700">Cloud sync</h2>
@@ -405,5 +416,6 @@ export default function SyncSection({
 
       <div className="mt-4">{renderProviderRows()}</div>
     </section>
+    )
   )
 }

@@ -16,6 +16,7 @@ import type { SyncProviderId } from './syncState'
 import {
   initializeWorkspaceRegistry,
   loadWorkspaceRegistry,
+  savePersonalColor,
   workspaceIdForRole,
   type PersonalColor,
   type WorkspaceRegistry,
@@ -109,6 +110,7 @@ type WorkspaceState = {
   initialize: () => Promise<void>
   assignLegacyRole: (role: WorkspaceRole) => Promise<void>
   selectView: (view: WorkspaceView) => Promise<boolean>
+  updatePersonalColor: (color: PersonalColor) => Promise<void>
 }
 
 const isLegacyNotebookBlank = async () => {
@@ -180,6 +182,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       const view: WorkspaceView = registry.legacyRole
       writeTabView(view)
       set({ status: 'ready', registry, view, activeId: LEGACY_WORKSPACE_ID, error: null })
+    },
+
+    updatePersonalColor: async (color) => {
+      if (get().status !== 'ready') return
+      const registry = await savePersonalColor(color)
+      set({ registry })
     },
 
     selectView: async (view) => {
