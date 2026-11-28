@@ -39,10 +39,19 @@ export default function WorkspaceChooser({ identity, narrow, shortcutEnabled, on
   const panelId = useId()
   const needsRole = status === 'needs-role'
 
+  const restoreFocusRef = useRef(false)
   const close = useCallback((restoreFocus: boolean) => {
+    restoreFocusRef.current = restoreFocus
     setOpen(false)
-    if (restoreFocus) triggerRef.current?.focus({ preventScroll: true })
   }, [])
+
+  // Focus returns once the panel is gone and the shell is no longer inert.
+  useEffect(() => {
+    if (open || !restoreFocusRef.current) return
+    restoreFocusRef.current = false
+    const frame = requestAnimationFrame(() => triggerRef.current?.focus({ preventScroll: true }))
+    return () => cancelAnimationFrame(frame)
+  }, [open])
 
   const choose = useCallback(async (next: WorkspaceView) => {
     close(true)
@@ -103,7 +112,7 @@ export default function WorkspaceChooser({ identity, narrow, shortcutEnabled, on
 
   // Focus the current workspace when the chooser opens.
   useEffect(() => {
-    if (!open) return
+    if (!open || assigning) return
     const frame = requestAnimationFrame(() => {
       if (needsRole) {
         panelRef.current?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true })
@@ -112,7 +121,7 @@ export default function WorkspaceChooser({ identity, narrow, shortcutEnabled, on
       optionRefs.current.get(view)?.focus({ preventScroll: true })
     })
     return () => cancelAnimationFrame(frame)
-  }, [needsRole, open, view])
+  }, [assigning, needsRole, open, view])
 
   // The desktop menu closes on an outside press; the phone sheet uses its scrim.
   useEffect(() => {

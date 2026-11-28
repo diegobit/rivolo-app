@@ -296,7 +296,7 @@ export const findProviderUsedElsewhere = async (workspaceId: string, provider: S
 }
 
 export const providerUsedElsewhereMessage = (provider: SyncProviderId, other: string) =>
-  `${other} already syncs with ${PROVIDER_LABELS[provider]}. For now each provider can sync one workspace at a time: disconnect it in ${other}, or choose another provider here.`
+  `${other} already syncs with ${PROVIDER_LABELS[provider]}. For now each provider can sync one workspace at a time: switch to ${other} to disconnect it, or choose another provider here.`
 
 // Every sync run and live-update subscription checks that its workspaces are
 // open and that its provider is not shared with the other workspace.

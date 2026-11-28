@@ -1444,7 +1444,10 @@ export default function Timeline() {
         return
       }
       pinDayForEditorMount(dayId, 'citation')
-      revealDay(dayId, undefined, 'center', false, 'auto')
+      // Let the editors above the day finish laying out before centring it.
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (!timelineUnmounted.current) revealDay(dayId, undefined, 'center', false, 'auto')
+      }))
     })()
   }, [days, daysLoaded, loadDay, loading, pinDayForEditorMount, revealDay, workspace])
 
