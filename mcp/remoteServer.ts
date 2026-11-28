@@ -44,7 +44,7 @@ import {
   type McpOAuthMetadataConfig,
 } from '../src/lib/mcpOAuthMetadata.js'
 
-const SERVER_VERSION = '0.2.0'
+const SERVER_VERSION = '0.2.1'
 const JSON_HEADERS = {
   'Cache-Control': 'no-store',
   'Content-Type': 'application/json',
@@ -394,10 +394,17 @@ export const handleRemoteMcpRequest = async (
 
   try {
     const runtime = createNotesRuntime(principal, env, dependencies)
-    const server = new McpServer({
-      name: 'rivolo-notes',
-      version: SERVER_VERSION,
-    })
+    const server = new McpServer(
+      {
+        name: 'rivolo',
+        title: 'Rivolo',
+        version: SERVER_VERSION,
+        description: 'Rivolo is the no-notes notes app, a daily stream for thoughts, ideas, notes, and todos.',
+      },
+      {
+        instructions: 'Use Rivolo to find notes, ideas, and open todos in the connected daily notebook. When the user asks to save something, append it to the relevant day.',
+      },
+    )
 
     if (canRead) registerReadTools(server, runtime.loadNotes)
     if (canWrite) {
