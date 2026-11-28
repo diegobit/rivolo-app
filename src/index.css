@@ -2512,6 +2512,9 @@ html[data-theme='dark'] .workspace-badge[data-artwork='ait'] .ait-brain { filter
 @keyframes workspace-badge-enter { from { opacity: 0.55; transform: scale(0.85); } }
 @media (prefers-reduced-motion: reduce) { .workspace-badge-enter { animation: none; } }
 :root[data-animations='off'] .workspace-badge-enter { animation: none; }
+:root[data-animations='off'] .workspace-trigger,
+:root[data-animations='off'] .workspace-trigger * { transition: none; }
+:root[data-animations='off'] .workspace-scrim { animation: none; }
 
 .workspace-sheet {
   padding-bottom: calc(env(safe-area-inset-bottom) + 0.75rem);

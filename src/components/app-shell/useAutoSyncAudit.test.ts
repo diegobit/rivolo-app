@@ -25,6 +25,7 @@ vi.mock('../../lib/workspaceRuntime', async () => {
     getWorkspaceProviders: () => ({ sync, oneDriveState, oneDriveEvents, dropbox: {}, googleDrive: {} }),
     getWorkspaceStorage: () => ({ editor }),
     isActiveWorkspace: () => true,
+    assertWorkspaceCanSync: async () => undefined,
   }
 })
 

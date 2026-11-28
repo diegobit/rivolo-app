@@ -72,12 +72,18 @@ export default function WorkspaceChooser({ identity, narrow, shortcutEnabled, on
   useEffect(() => {
     onSheetOpenChange?.(sheetOpen)
     if (!sheetOpen) return
-    // An editor keyboard would cover the sheet; close it and hold the page still.
-    if (document.activeElement instanceof HTMLElement && document.activeElement.closest('.cm-editor')) {
+    // A keyboard would cover the sheet; close it and hold the page still.
+    if (document.activeElement instanceof HTMLElement && document.activeElement.closest('.cm-editor, #bottom-tray, input, textarea')) {
       document.activeElement.blur()
     }
     const unlock = lockPageScroll()
+    const preventBackgroundTouch = (event: TouchEvent) => {
+      if (event.target instanceof Node && panelRef.current?.contains(event.target)) return
+      event.preventDefault()
+    }
+    document.addEventListener('touchmove', preventBackgroundTouch, { passive: false })
     return () => {
+      document.removeEventListener('touchmove', preventBackgroundTouch)
       unlock()
       onSheetOpenChange?.(false)
     }
@@ -143,12 +149,12 @@ export default function WorkspaceChooser({ identity, narrow, shortcutEnabled, on
       return
     }
     if (event.key === 'Tab') {
-      if (!narrow) {
+      if (!narrow && !needsRole) {
         // The menu is one stop: Tab moves on and closes it.
         close(false)
         return
       }
-      // The sheet is modal: keep focus inside it.
+      // The sheet and the role prompt keep focus inside them.
       const focusable = [...(panelRef.current?.querySelectorAll<HTMLElement>('button:not([disabled])') ?? [])]
       if (!focusable.length) return
       const first = focusable[0]
@@ -298,6 +304,8 @@ export default function WorkspaceChooser({ identity, narrow, shortcutEnabled, on
         <div
           ref={panelRef}
           id={panelId}
+          role={needsRole ? 'dialog' : undefined}
+          aria-label={needsRole ? 'Set up workspaces' : undefined}
           onKeyDown={handlePanelKeyDown}
           className={`absolute left-1/2 top-full z-50 mt-1 -translate-x-1/2 rounded-2xl border border-[var(--theme-border)] bg-[var(--theme-surface-elevated)] p-1.5 shadow-[var(--theme-float-shadow)] ${needsRole ? 'w-80' : 'w-72'}`}
         >
@@ -306,7 +314,7 @@ export default function WorkspaceChooser({ identity, narrow, shortcutEnabled, on
       )}
       {open && narrow && createPortal(
         <div className="fixed inset-x-0 top-0 z-[70]" style={{ bottom: 'var(--keyboard-offset, 0px)' }} onKeyDown={handlePanelKeyDown}>
-          <div className="mobile-menu-scrim absolute inset-0 motion-reduce:animate-none" aria-hidden="true" onClick={() => close(true)} />
+          <div className="mobile-menu-scrim workspace-scrim absolute inset-0 motion-reduce:animate-none" aria-hidden="true" onClick={() => close(true)} />
           <div
             ref={panelRef}
             id={panelId}

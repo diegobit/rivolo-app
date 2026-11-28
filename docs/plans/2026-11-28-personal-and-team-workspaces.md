@@ -107,6 +107,7 @@ Each milestone is one PR into `dev`. After each one, get a design, UX, and inter
 - UI code resolves `getActiveWorkspace()` once at the start of an action and uses that bundle until the action finishes. A switch flushes editor saves, awaits the sync queue, persists the database, and then changes the active ID and reloads the stores.
 - App-wide settings (AI, Appearance, Settings view) stay in the LEGACY database. Notebook data and sync settings live in each workspace database.
 - OAuth tokens stay per provider in their cookies. An auth callback updates the workspace that started it. That workspace ID is recorded with the OAuth state.
+- Until milestone C adds separate sign-ins, each provider syncs at most one workspace. Settings refuses a second binding, and every sync run and live-update subscription checks the rule. A shared sign-in would otherwise let one notebook reach the other's account or files.
 
 ## Verification and release
 

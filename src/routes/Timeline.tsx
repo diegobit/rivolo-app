@@ -1387,25 +1387,42 @@ export default function Timeline() {
   // unless a source tag in All asked for a specific day.
   const restoredWorkspacePosition = useRef(false)
   const timelineUnmounted = useRef(false)
-  useEffect(() => () => { timelineUnmounted.current = true }, [])
-  useEffect(() => registerWorkspaceLeaveHook((workspaceId) => {
-    if (workspaceId !== workspace.id) return
+  useEffect(() => {
+    timelineUnmounted.current = false
+    return () => { timelineUnmounted.current = true }
+  }, [])
+  const saveWorkspacePosition = useCallback(() => {
     // The first day still below the header anchors the position.
     const visible = [...dayRefs.current.entries()]
       .map(([dayId, node]) => ({ dayId, top: node.getBoundingClientRect().top, bottom: node.getBoundingClientRect().bottom }))
       .filter((entry) => entry.bottom > 80)
       .sort((left, right) => left.top - right.top)[0]
     rememberWorkspaceScroll(workspace.id, { y: window.scrollY, dayId: visible?.dayId ?? null, offset: visible?.top ?? 0 })
-  }), [workspace.id])
+  }, [workspace.id])
+  useEffect(() => registerWorkspaceLeaveHook((workspaceId) => {
+    if (workspaceId === workspace.id) saveWorkspacePosition()
+  }), [saveWorkspacePosition, workspace.id])
+  // Leaving the timeline any other way, such as opening Settings, also keeps
+  // the position; layout cleanup still sees the cards in place.
+  useLayoutEffect(() => () => {
+    // Only once this notebook has shown its own position (not during the
+    // development double mount, which would save the top of an empty page).
+    if (!timelineUnmounted.current && restoredWorkspacePosition.current) saveWorkspacePosition()
+  }, [saveWorkspacePosition])
   const daysLoaded = useDaysStore((state) => state.loaded)
   useEffect(() => {
     if (!daysLoaded || loading || restoredWorkspacePosition.current) return
     restoredWorkspacePosition.current = true
     const requestedDayId = takeWorkspaceDayRequest(workspaceRoleOf(useWorkspaceStore.getState().registry, workspace.id))
-    const position = requestedDayId ? null : takeWorkspaceScroll(workspace.id)
+    // Always consume the saved position so a stale one never applies later.
+    const savedPosition = takeWorkspaceScroll(workspace.id)
+    const position = requestedDayId ? null : savedPosition
     const dayId = requestedDayId ?? position?.dayId ?? null
     if (!dayId) {
-      if (position) requestAnimationFrame(() => window.scrollTo(0, position.y))
+      // A workspace opened for the first time in this tab starts at the top.
+      if (useWorkspaceStore.getState().status === 'ready') {
+        requestAnimationFrame(() => window.scrollTo(0, position?.y ?? 0))
+      }
       return
     }
     void (async () => {

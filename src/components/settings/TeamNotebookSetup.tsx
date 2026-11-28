@@ -3,7 +3,13 @@ import type { TeamNotebookDefault } from '../../lib/deploymentPolicy'
 import { validateOneDriveTarget } from '../../lib/oneDrive'
 import { claimPrimaryTabForSync } from '../../lib/tabSyncCoordinator'
 import { buttonPrimary, buttonSecondary } from '../../lib/ui'
-import { findNotebookTargetConflict, getActiveWorkspaceProviders } from '../../lib/workspaceRuntime'
+import {
+  findNotebookTargetConflict,
+  findProviderUsedElsewhere,
+  getActiveWorkspaceId,
+  getActiveWorkspaceProviders,
+  providerUsedElsewhereMessage,
+} from '../../lib/workspaceRuntime'
 
 type TeamNotebookSetupProps = {
   notebook: TeamNotebookDefault
@@ -35,6 +41,8 @@ export default function TeamNotebookSetup({ notebook, online }: TeamNotebookSetu
     setBusy(true)
     try {
       const target = validateOneDriveTarget(folder)
+      const usedBy = await findProviderUsedElsewhere(getActiveWorkspaceId(), 'onedrive')
+      if (usedBy) throw new Error(providerUsedElsewhereMessage('onedrive', usedBy))
       const conflict = await findNotebookTargetConflict('onedrive', target)
       if (conflict) throw new Error(conflict)
       const { oneDriveState, oneDriveAuth } = getActiveWorkspaceProviders()

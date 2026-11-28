@@ -120,7 +120,9 @@ export default function AppShell() {
   const isDesktopSearchCardOpen = isDesktopHome && mode === 'search'
   // All is a read-only view: Search and Ask Rivolo belong to one notebook.
   const isAllView = workspaceStatus === 'ready' && workspaceView === 'all'
-  const showTrayRow = isHome && !(isAllView && !isNarrowViewportMode)
+  // The tray waits for the workspace registry, like the timeline it serves;
+  // otherwise its bare Menu button flashes before the composer mounts.
+  const showTrayRow = isHome && workspaceStatus !== 'loading' && !(isAllView && !isNarrowViewportMode)
   const isMobileHome = isHome && isNarrowViewportMode
   const isMobileChatOverlayUp = isMobileHome && mode === 'chat' && chatPanelOpen
   // The full-screen mobile chat renders its own brand bar, so the shell's logo
@@ -571,6 +573,8 @@ export default function AppShell() {
 
   return (
     <div
+      // The phone workspace sheet is modal; it renders outside this root.
+      inert={workspaceSheetOpen}
       className="app-shell-root min-h-full text-[var(--theme-text)]"
       data-desktop-card-open={isDesktopChatMode || isDesktopSearchCardOpen ? 'true' : 'false'}
       data-desktop-panel-expanded={desktopPanelExpanded ? 'true' : 'false'}
@@ -683,7 +687,21 @@ export default function AppShell() {
             />
           </div>
           {titleControl}
-          <span />
+          {showWorkspaceChooser && isTimelineEmpty ? (
+            // An empty workspace hides the tray menu, so Settings stays here.
+            <div className="relative z-10 flex items-center justify-end">
+              <NavLink
+                to="/settings"
+                className={`${topIconButton} hero-ui-fade-up workspace-hero-visible`}
+                aria-label="Settings"
+                onClick={() => {
+                  sessionStorage.setItem('timeline-scroll', String(window.scrollY))
+                }}
+              >
+                <img src="/gear.svg" alt="" className="h-5 w-5" />
+              </NavLink>
+            </div>
+          ) : <span />}
         </header>
       )}
 
@@ -728,7 +746,7 @@ export default function AppShell() {
       )}
 
       <main
-        inert={tabSync.databaseStale || mobileMenuOpen || workspaceSheetOpen}
+        inert={tabSync.databaseStale || mobileMenuOpen}
         className={`app-main mx-auto flex min-h-screen w-full flex-col gap-4 ${
           tabSync.databaseStale ? 'pt-4' : 'pt-0 sm:pt-20'
         } sm:w-[min(96%,var(--timeline-width,720px))] ${

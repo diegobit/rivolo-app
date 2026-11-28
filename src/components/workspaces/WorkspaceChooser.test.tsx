@@ -95,3 +95,26 @@ it('asks once where an existing notebook belongs before offering the workspaces'
   expect(screen.queryByRole('dialog')).toBeNull()
   expect(screen.getByRole('button', { name: 'Change workspace · Team' })).toBeInTheDocument()
 })
+
+it('lets a desktop keyboard reach both choices in the role prompt', async () => {
+  const assignLegacyRole = vi.fn(async () => {
+    useWorkspaceStore.setState({ status: 'ready', view: 'team' })
+  })
+  useWorkspaceStore.setState({ status: 'needs-role', registry: null, assignLegacyRole })
+  render(<WorkspaceChooser identity="ait" narrow={false} shortcutEnabled />)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Set up workspaces' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Set up workspaces' })
+  const personalChoice = screen.getByRole('button', { name: 'Personal' })
+  await waitFor(() => expect(personalChoice).toHaveFocus())
+
+  // Tab moves to Team inside the prompt instead of closing it.
+  const teamChoice = screen.getByRole('button', { name: 'Team' })
+  fireEvent.keyDown(personalChoice, { key: 'Tab' })
+  teamChoice.focus()
+  expect(dialog).toBeInTheDocument()
+  fireEvent.keyDown(teamChoice, { key: 'Tab' })
+  expect(personalChoice).toHaveFocus()
+  fireEvent.click(teamChoice)
+  await waitFor(() => expect(assignLegacyRole).toHaveBeenCalledWith('team'))
+})
