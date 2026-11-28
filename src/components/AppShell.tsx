@@ -65,6 +65,7 @@ export default function AppShell() {
   const mode = useUIStore((state) => state.mode)
   const setMode = useUIStore((state) => state.setMode)
   const chatPanelOpen = useUIStore((state) => state.chatPanelOpen)
+  const setChatPanelOpen = useUIStore((state) => state.setChatPanelOpen)
   const desktopPanelExpanded = useUIStore((state) => state.desktopPanelExpanded)
   const timelineEmpty = useUIStore((state) => state.timelineEmpty)
   const tabSync = useTabSyncState()
@@ -398,6 +399,14 @@ export default function AppShell() {
   useEffect(() => {
     if (isMobileHome && mode === 'timeline') setMode('chat')
   }, [isMobileHome, mode, setMode])
+
+  // All renders no search or chat card: close them. Phones keep their home
+  // mode, which only shows the chat overlay while the panel is open.
+  useEffect(() => {
+    if (!isAllView) return
+    if (!isNarrowViewportMode && mode !== 'timeline') setMode('timeline')
+    if (chatPanelOpen) setChatPanelOpen(false)
+  }, [chatPanelOpen, isAllView, isNarrowViewportMode, mode, setChatPanelOpen, setMode])
 
   useKeyboardOffsetCssVar()
   useAutoSync(syncStatus, activeProvider)
