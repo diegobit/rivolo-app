@@ -1,3 +1,4 @@
+import { LEGACY_WORKSPACE_ID } from './workspaceIds'
 import initSqlite from '@sqlite.org/sqlite-wasm'
 import sqliteWasmUrl from '@sqlite.org/sqlite-wasm/sqlite3.wasm?url'
 import {
@@ -18,8 +19,6 @@ import {
   type RivoloDatabase,
   type RivoloSqlite,
 } from './sqliteRuntime'
-
-import { LEGACY_WORKSPACE_ID } from './workspaceIds'
 
 export { LEGACY_WORKSPACE_ID }
 const LEGACY_DATABASE_KEY = 'single-note-db'
