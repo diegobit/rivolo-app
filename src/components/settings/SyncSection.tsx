@@ -266,7 +266,7 @@ export default function SyncSection({
                 {onMigrate && isActive && summary.connected && !daily && (
                   <div className="space-y-2">
                     <p className="text-sm text-slate-600">
-                      Store one Markdown file per day, so sync uploads only the days you change and merges edits made on other devices. Rivolo keeps the original file.
+                      Store one Markdown file per day, so sync uploads only the days you change and merges edits made on other devices. Rivolo keeps the original file but stops updating it, so upgrade your other devices too.
                     </p>
                     <button type="button" className={`${buttonPrimary} min-h-11`}
                       onClick={onMigrate} disabled={providerMutationDisabled || !online || targetDirty}>

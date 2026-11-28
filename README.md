@@ -85,9 +85,10 @@ Open **Settings → Cloud sync**, select the connected provider, then choose
 **Upgrade to daily sync**. Rivolo stores one Markdown file per day in a folder
 named after the original file, such as `inbox.rivolo-daily`. Dropbox organizes
 days by year and month; Google Drive stores them directly in the folder. The
-original Markdown file stays in place, and the daily folder keeps a snapshot of
-it, so edits that older devices still make to the original file are merged
-during full sync. Upgrade your other devices too.
+original Markdown file stays in place but is no longer updated. The daily
+folder keeps a snapshot of it, so edits and day deletions that older devices
+still make to the original file are applied during full sync. A day this device
+changed since the upgrade is kept. Upgrade your other devices too.
 
 Daily sync uploads only the days you change and merges concurrent line edits
 on the same day. It checks the provider when the app starts, every few minutes

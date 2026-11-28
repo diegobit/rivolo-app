@@ -11,6 +11,7 @@ test('Dropbox upgrade keeps the original and enables daily sync', async ({ page 
   type FixtureEntry = { id: string; path: string; content?: string; rev?: string }
   const entries: FixtureEntry[] = [{ id: 'id:source', path: '/inbox.md', content: source, rev: 'original' }]
   let version = 0
+  const originalUploads: string[] = []
   const metadata = (item: FixtureEntry) => ({
     '.tag': item.content === undefined ? 'folder' : 'file',
     id: item.id,
@@ -38,7 +39,7 @@ test('Dropbox upgrade keeps the original and enables daily sync', async ({ page 
       return route.fulfill({ json: { metadata: metadata(folder) } })
     }
     if (action === 'upload') {
-      if (entry?.id === 'id:source') return route.fulfill({ json: metadata(entry) })
+      if (entry?.id === 'id:source') originalUploads.push(route.request().postData() ?? '')
       const uploaded = entry ?? { id: `id:day-${++version}`, path: data.path }
       uploaded.content = route.request().postData() ?? ''
       uploaded.rev = `rev-${++version}`
@@ -60,6 +61,7 @@ test('Dropbox upgrade keeps the original and enables daily sync', async ({ page 
   const status = page.getByText('Daily sync is on. Each day has its own Markdown file.')
   await expect(status).toBeVisible()
   await expect.poll(() => entries.find((item) => item.path.endsWith('/2026-11-18.md'))?.content).toContain('Keep this note')
+  expect(originalUploads).toEqual([])
   expect(entries.find((item) => item.path === '/inbox.md')?.content).toBe(source)
   await expect(upgrade).toHaveCount(0)
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)

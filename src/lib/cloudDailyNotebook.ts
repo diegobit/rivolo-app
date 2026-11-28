@@ -198,7 +198,7 @@ export function createCloudDailyNotebook<File extends DailyRemoteFile, State ext
     const legacy = await readLegacy(source)
     const [before, after] = await Promise.all([splitLegacy(migration?.legacy ?? null), splitLegacy(legacy)])
     const local = new Map((await listAllDays()).map((day) => [day.dayId, day]))
-    const changes = await Promise.all([...after].filter(([id, text]) => before.get(id) !== text).map(async ([id, text]) => {
+    const edits = await Promise.all([...after].filter(([id, text]) => before.get(id) !== text).map(async ([id, text]) => {
       const day = local.get(id)
       const base = before.get(id) ?? encodeNotebookDay({ dayId: id, humanTitle: '', contentMd: '' })
       if (!day) {
@@ -211,6 +211,11 @@ export function createCloudDailyNotebook<File extends DailyRemoteFile, State ext
       const parsed = decodeNotebookDay(content, id)
       return parsed.contentMd === day.contentMd && parsed.humanTitle === day.humanTitle ? null : { id, content }
     }))
+    // A day the old client removed is deleted here only while this device
+    // still holds the copy the old client saw; a newer edit here wins.
+    const deletions = [...before].filter(([id, text]) => !after.has(id) && local.has(id) && encodeNotebookDay(local.get(id)!) === text)
+      .map(([id]) => ({ id, content: null }))
+    const changes: ({ id: string; content: string | null } | null)[] = [...edits, ...deletions]
     if (changes.some(Boolean)) await saveRollbackBackup(await exportMarkdownFromDb())
     await runAtomicDatabaseMutation((db) => {
       assertTargetInDatabase(db, target)

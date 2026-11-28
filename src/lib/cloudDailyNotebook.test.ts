@@ -315,6 +315,28 @@ describe.each(['dropbox', 'google-drive'] as const)('%s daily sync', (provider) 
     expect(cloud.current(lateDay)).toContain('Synced from the old client after cutover')
     expect((await storage.repository.getDay(lateDay))?.contentMd).toContain('Synced from the old client after cutover')
   })
+
+  it('applies a day deleted by an old client unless this device changed it since', async () => {
+    const cloud = makeCloud(provider)
+    vi.stubGlobal('fetch', cloud.fetch)
+    await storage.settings.setJsonSetting('sync.state', { activeProvider: provider })
+    await storage.settings.setJsonSetting(`${provider}.state`, {
+      connected: true, accountId: 'alice', accountName: 'Alice',
+      filePath: '/inbox.md', fileName: 'inbox.md', fileId: cloud.original.id, folderId: cloud.root.id,
+    })
+    const sync = await import('./sync')
+    await sync.migrateActiveNotebook()
+    await storage.repository.saveDay(today, 'First\n\nEdited after the upgrade', 'Notebook')
+    await sync.pushToSync()
+
+    // The old client removes both days from the original file.
+    cloud.changeOriginal(day('2026-11-10', 'Unrelated'))
+    await sync.pullFromSync()
+    expect(await storage.repository.getDay(yesterday)).toBeNull()
+    expect(cloud.current(yesterday)).toBeUndefined()
+    expect((await storage.repository.getDay(today))?.contentMd).toContain('Edited after the upgrade')
+    expect(cloud.current(today)).toContain('Edited after the upgrade')
+  })
 })
 
 it('preserves both Drive copies and local days when the inventory is ambiguous', async () => {
