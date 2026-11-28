@@ -350,6 +350,11 @@ export const assertDistinctNotebook = async (workspaceId: string) => {
 // separate sign-ins ship. Record whose account the shared sign-in belongs to,
 // and pause any notebook bound to a different account.
 const connectionAccountKey = (provider: SyncProviderId) => `rivolo.connection-account.${provider}`
+// A fresh sign-in whose account could not be read pauses every notebook on
+// that provider until a sign-in confirms the account.
+const UNVERIFIED_ACCOUNT = 'unverified'
+
+const PROVIDER_LABELS: Record<SyncProviderId, string> = { onedrive: 'OneDrive', dropbox: 'Dropbox', 'google-drive': 'Google Drive' }
 
 const readProviderAccount = async (workspaceId: string, provider: SyncProviderId) => {
   const providers = getWorkspaceProviders(workspaceId)
@@ -358,33 +363,44 @@ const readProviderAccount = async (workspaceId: string, provider: SyncProviderId
   return (await providers.googleDriveState.getGoogleDriveState()).accountId
 }
 
-export const recordProviderSignIn = async (workspaceId: string, provider: SyncProviderId) => {
-  const account = await readProviderAccount(workspaceId, provider)
+export const recordProviderSignIn = (provider: SyncProviderId, verifiedAccountId: string | null) => {
   try {
-    if (account) window.localStorage.setItem(connectionAccountKey(provider), account)
-    else window.localStorage.removeItem(connectionAccountKey(provider))
+    window.localStorage.setItem(connectionAccountKey(provider), verifiedAccountId ?? UNVERIFIED_ACCOUNT)
   } catch {
     // Without storage the account check below has nothing to compare.
   }
 }
 
 const assertProviderAccount = async (workspaceId: string, provider: SyncProviderId) => {
+  // One notebook cannot be crossed with another; Rivolo keeps its behaviour.
+  if (!fixedWorkspacesEnabled()) return
   let signedIn: string | null = null
   try {
     signedIn = window.localStorage.getItem(connectionAccountKey(provider))
   } catch {
     return
   }
-  const bound = await readProviderAccount(workspaceId, provider)
-  if (!signedIn || !bound || signedIn === bound) return
+  // Installations that have not signed in since this check shipped have no record.
+  if (!signedIn) return
+  const label = PROVIDER_LABELS[provider]
   const role = workspaceRoleOf(useWorkspaceStore.getState().registry, workspaceId)
-  const label = provider === 'onedrive' ? 'OneDrive' : provider === 'dropbox' ? 'Dropbox' : 'Google Drive'
-  throw new Error(`${label} is now signed in with another account. Reconnect ${role === 'team' ? 'Team' : role === 'personal' ? 'Personal' : 'this notebook'} to keep syncing it.`)
+  const name = role === 'team' ? 'Team' : role === 'personal' ? 'Personal' : 'this notebook'
+  if (signedIn === UNVERIFIED_ACCOUNT) {
+    throw new Error(`Rivolo could not confirm which ${label} account is signed in. Reconnect ${name} to keep syncing it.`)
+  }
+  const bound = await readProviderAccount(workspaceId, provider)
+  if (bound && bound !== signedIn) {
+    throw new Error(`${label} is now signed in with another account. Reconnect ${name} to keep syncing it.`)
+  }
 }
 
-// Every sync run checks that its notebook is its own and still reachable
-// with the device's provider sign-in.
+// Every sync run checks that its notebook is still reachable with the
+// device's provider sign-in.
 export const assertWorkspaceCanSync = async (workspaceId: string) => {
+  const status = useWorkspaceStore.getState().status
+  if (status === 'loading' || status === 'error') {
+    throw new Error('Your workspaces are not open yet, so sync is paused.')
+  }
   const provider = await getWorkspaceProviders(workspaceId).sync.getActiveProviderId()
   if (!provider) return
   await assertProviderAccount(workspaceId, provider)

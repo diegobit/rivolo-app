@@ -41,23 +41,32 @@ export const takeWorkspaceDayRequest = (role: WorkspaceRole | null): string | nu
   }
 }
 
-// Each workspace reopens where it was left in this tab.
+// Each workspace reopens where it was left in this tab: at the first visible
+// day and its offset, with the page offset as a fallback.
+export type WorkspacePosition = { y: number; dayId: string | null; offset: number }
+
 const scrollKey = (workspaceId: string) => `rivolo.workspace.scroll.${workspaceId}`
 
-export const rememberWorkspaceScroll = (workspaceId: string, scrollY: number) => {
+export const rememberWorkspaceScroll = (workspaceId: string, position: WorkspacePosition) => {
   try {
-    window.sessionStorage.setItem(scrollKey(workspaceId), String(Math.round(scrollY)))
+    window.sessionStorage.setItem(scrollKey(workspaceId), JSON.stringify(position))
   } catch {
     // The workspace reopens at its usual position.
   }
 }
 
-export const takeWorkspaceScroll = (workspaceId: string): number | null => {
+export const takeWorkspaceScroll = (workspaceId: string): WorkspacePosition | null => {
   try {
     const raw = window.sessionStorage.getItem(scrollKey(workspaceId))
     window.sessionStorage.removeItem(scrollKey(workspaceId))
-    const value = raw === null ? NaN : Number(raw)
-    return Number.isFinite(value) ? value : null
+    if (!raw) return null
+    const value = JSON.parse(raw) as Partial<WorkspacePosition>
+    if (typeof value.y !== 'number' || !Number.isFinite(value.y)) return null
+    return {
+      y: value.y,
+      dayId: typeof value.dayId === 'string' ? value.dayId : null,
+      offset: typeof value.offset === 'number' && Number.isFinite(value.offset) ? value.offset : 0,
+    }
   } catch {
     return null
   }

@@ -1386,23 +1386,45 @@ export default function Timeline() {
   // Leaving this notebook remembers where it was; reopening it returns there,
   // unless a source tag in All asked for a specific day.
   const restoredWorkspacePosition = useRef(false)
+  const timelineUnmounted = useRef(false)
+  useEffect(() => () => { timelineUnmounted.current = true }, [])
   useEffect(() => registerWorkspaceLeaveHook((workspaceId) => {
-    if (workspaceId === workspace.id) rememberWorkspaceScroll(workspace.id, window.scrollY)
+    if (workspaceId !== workspace.id) return
+    // The first day still below the header anchors the position.
+    const visible = [...dayRefs.current.entries()]
+      .map(([dayId, node]) => ({ dayId, top: node.getBoundingClientRect().top, bottom: node.getBoundingClientRect().bottom }))
+      .filter((entry) => entry.bottom > 80)
+      .sort((left, right) => left.top - right.top)[0]
+    rememberWorkspaceScroll(workspace.id, { y: window.scrollY, dayId: visible?.dayId ?? null, offset: visible?.top ?? 0 })
   }), [workspace.id])
   const daysLoaded = useDaysStore((state) => state.loaded)
   useEffect(() => {
     if (!daysLoaded || loading || restoredWorkspacePosition.current) return
     restoredWorkspacePosition.current = true
-    const dayId = takeWorkspaceDayRequest(workspaceRoleOf(useWorkspaceStore.getState().registry, workspace.id))
+    const requestedDayId = takeWorkspaceDayRequest(workspaceRoleOf(useWorkspaceStore.getState().registry, workspace.id))
+    const position = requestedDayId ? null : takeWorkspaceScroll(workspace.id)
+    const dayId = requestedDayId ?? position?.dayId ?? null
     if (!dayId) {
-      const scrollY = takeWorkspaceScroll(workspace.id)
-      if (scrollY !== null) requestAnimationFrame(() => window.scrollTo(0, scrollY))
+      if (position) requestAnimationFrame(() => window.scrollTo(0, position.y))
       return
     }
     void (async () => {
       if (!days.some((day) => day.dayId === dayId)) {
-        if (!(await workspace.days.getDay(dayId))) return
-        await loadDay(dayId)
+        // Only an existing day is opened; this never creates one.
+        if (!(await workspace.days.getDay(dayId)) || timelineUnmounted.current) {
+          if (position && !timelineUnmounted.current) window.scrollTo(0, position.y)
+          return
+        }
+        await loadDay(dayId, workspace.id)
+        if (timelineUnmounted.current) return
+      }
+      if (position) {
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          const node = dayRefs.current.get(dayId)
+          if (node) window.scrollBy(0, node.getBoundingClientRect().top - position.offset)
+          else window.scrollTo(0, position.y)
+        }))
+        return
       }
       pinDayForEditorMount(dayId, 'citation')
       revealDay(dayId, undefined, 'center', false, 'auto')

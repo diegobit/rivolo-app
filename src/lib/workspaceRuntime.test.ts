@@ -128,7 +128,7 @@ it('saves the open editor before All reads the same notebook', async () => {
   expect(flushed).toEqual([personalId])
 })
 
-it('pauses a notebook whose provider account differs from the device sign-in', async () => {
+it('stops a sync run before any request when the device sign-in belongs to another account', async () => {
   const values = new Map<string, string>()
   Object.assign(window, {
     localStorage: {
@@ -137,24 +137,33 @@ it('pauses a notebook whose provider account differs from the device sign-in', a
       removeItem: (key: string) => { values.delete(key) },
     },
   })
+  const fetchSpy = vi.fn(async () => new Response('{}', { status: 500 }))
+  vi.stubGlobal('fetch', fetchSpy)
   const { useWorkspaceStore, getWorkspaceProviders, recordProviderSignIn, assertWorkspaceCanSync } = await loadRuntime()
+  const { pushToSyncAndRefresh, pullFromSyncAndRefresh } = await import('../store/syncActions')
   await useWorkspaceStore.getState().initialize()
   const personalId = useWorkspaceStore.getState().activeId
   await useWorkspaceStore.getState().selectView('team')
   const teamId = useWorkspaceStore.getState().activeId
 
   const personal = getWorkspaceProviders(personalId)
-  await personal.oneDriveState.updateOneDriveState({ connected: true, accountId: 'alice' })
-  await personal.sync.setActiveProviderId('onedrive')
-  await recordProviderSignIn(personalId, 'onedrive')
+  await personal.dropboxState.updateDropboxState({ connected: true, accountId: 'alice', filePath: '/Rivolo/inbox.md' })
+  await personal.sync.setActiveProviderId('dropbox')
+  recordProviderSignIn('dropbox', 'alice')
   await expect(assertWorkspaceCanSync(personalId)).resolves.toBeUndefined()
 
-  // Team signs in to OneDrive as Bob, which replaces the shared sign-in.
+  // Team signs in to Dropbox as Bob, which replaces the shared sign-in.
   const team = getWorkspaceProviders(teamId)
-  await team.oneDriveState.updateOneDriveState({ connected: true, accountId: 'bob' })
-  await team.sync.setActiveProviderId('onedrive')
-  await recordProviderSignIn(teamId, 'onedrive')
+  await team.dropboxState.updateDropboxState({ connected: true, accountId: 'bob', filePath: '/Team/inbox.md' })
+  await team.sync.setActiveProviderId('dropbox')
+  recordProviderSignIn('dropbox', 'bob')
 
-  await expect(assertWorkspaceCanSync(personalId)).rejects.toThrow('Reconnect Personal')
+  await expect(pushToSyncAndRefresh(false, personalId)).rejects.toThrow('Reconnect Personal')
+  expect(fetchSpy).not.toHaveBeenCalled()
   await expect(assertWorkspaceCanSync(teamId)).resolves.toBeUndefined()
+
+  // A sign-in whose account could not be confirmed pauses both notebooks.
+  recordProviderSignIn('dropbox', null)
+  await expect(pullFromSyncAndRefresh()).rejects.toThrow('could not confirm which Dropbox account')
+  expect(fetchSpy).not.toHaveBeenCalled()
 })

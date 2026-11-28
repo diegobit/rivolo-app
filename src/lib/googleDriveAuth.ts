@@ -133,7 +133,8 @@ export const createGoogleDriveAuth = ({ getGoogleDriveState, updateGoogleDriveSt
       throw new Error('Google sign-in is still loading. Try again.')
     }
 
-    return new Promise<void>((resolve, reject) => {
+    // Resolves with the verified Google account, or null when it could not be read.
+    return new Promise<string | null>((resolve, reject) => {
       const client = window.google!.accounts.oauth2.initCodeClient({
         client_id: googleClientId!,
         scope: 'https://www.googleapis.com/auth/drive.file',
@@ -148,6 +149,7 @@ export const createGoogleDriveAuth = ({ getGoogleDriveState, updateGoogleDriveSt
             .then(async (token) => {
               const current = await getGoogleDriveState()
               await updateGoogleDriveState({ connected: true })
+              let verified: string | null = null
               try {
                 const user = await fetchGoogleDriveUser(token.accessToken)
                 await updateGoogleDriveState({
@@ -155,12 +157,14 @@ export const createGoogleDriveAuth = ({ getGoogleDriveState, updateGoogleDriveSt
                   accountEmail: user.emailAddress ?? null,
                   accountName: user.displayName ?? null,
                 })
+                verified = user.permissionId ?? null
               } catch {
                 // Account metadata is optional; the Drive grant itself is enough to sync.
               }
               if (!current.lastRemoteVersion) {
                 await markGoogleDriveLocalDirty()
               }
+              return verified
             })
             .then(resolve, reject)
         },

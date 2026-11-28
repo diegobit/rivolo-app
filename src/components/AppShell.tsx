@@ -760,7 +760,7 @@ export default function AppShell() {
               onNavigate={() => {
                 sessionStorage.setItem('timeline-scroll', String(window.scrollY))
               }}
-              readOnlyView={isAllView}
+              readOnlyView={isAllView || workspaceSyncBlocked}
             />
           ) : null}
           showVeil={!isAllView}

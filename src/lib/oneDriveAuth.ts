@@ -136,7 +136,7 @@ export const getPendingOneDriveAuthWorkspaceId = () => loadOAuthSession()?.works
 // The access token belongs to the provider connection (its refresh cookie),
 // so every workspace shares one cache and one refresh at a time.
 let tokenRefresh: Promise<string> | null = null
-let completion: { code: string; state: string | null; promise: Promise<void> } | null = null
+let completion: { code: string; state: string | null; promise: Promise<string | null> } | null = null
 
 const refreshOneDriveAccessToken = async (onUnauthorized: () => Promise<unknown>) => {
   const response = await fetch('/api/onedrive/token', {
@@ -173,7 +173,8 @@ export type OneDriveAuthState = {
 }
 
 export const createOneDriveAuth = ({ getOneDriveState, updateOneDriveState }: OneDriveAuthState, workspaceId?: string) => {
-  const completeAuth = async (code: string, returnedState: string | null) => {
+  // Resolves with the verified Microsoft account, or null when it could not be read.
+  const completeAuth = async (code: string, returnedState: string | null): Promise<string | null> => {
     const oauthSession = loadOAuthSession()
     if (!oauthSession || typeof oauthSession.createdAt !== 'number' ||
         typeof oauthSession.codeVerifier !== 'string' || !oauthSession.state ||
@@ -197,9 +198,11 @@ export const createOneDriveAuth = ({ getOneDriveState, updateOneDriveState }: On
         ...(previous?.accountId !== account.id ? { folderId: null, migrationSource: null, migrationStatus: 'pending' as const,
           migrationMessage: null, lastRemoteRev: null, lastPushedHash: null, mergeBaseContent: null, lastSyncAt: null } : {}),
       })
+      return account.id
     } catch {
       // Resolve account identity before using account-scoped daily baselines.
       await updateOneDriveState({ accountId: null, folderId: null, migrationStatus: 'pending', migrationMessage: 'Reconnect OneDrive to verify the Microsoft account before syncing.' })
+      return null
     }
   }
 
