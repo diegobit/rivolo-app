@@ -27,7 +27,8 @@ import { addDays, formatHumanDate, getTodayId, parseDayId } from '../lib/dates'
 import { SEARCH_FILTER_LABELS } from '../lib/searchFilters'
 import { debugLog, startDebugTimer } from '../lib/debugLogs'
 import type { Day, DaySearchResult, SearchFilter } from '../lib/dayRepository'
-import { appendToDay, searchDays } from '../lib/dayRepository'
+import { getActiveWorkspaceStorage, useWorkspaceStore, workspaceRoleOf } from '../lib/workspaceRuntime'
+import { takeWorkspaceDayRequest } from '../lib/workspacePresentation'
 import { searchDaysInMemory } from '../lib/notesCore'
 import { useSearchAuthors } from './timeline/useSearchAuthors'
 import { buttonPrimary } from '../lib/ui'
@@ -523,8 +524,24 @@ export default function Timeline() {
   const loadDay = useDaysStore((state) => state.loadDay)
   const patchDayContent = useDaysStore((state) => state.patchDayContent)
   const updateDayContent = useDaysStore((state) => state.updateDayContent)
-  const moveDayDate = useDaysStore((state) => state.moveDayDate)
-  const deleteDay = useDaysStore((state) => state.deleteDay)
+  const moveDayDateInStore = useDaysStore((state) => state.moveDayDate)
+  const deleteDayInStore = useDaysStore((state) => state.deleteDay)
+  // Each Timeline instance edits only the notebook it was mounted for; the
+  // route remounts it when another workspace is shown.
+  const [workspace] = useState(getActiveWorkspaceStorage)
+  const updateWorkspaceDayContent = useCallback(
+    (dayId: string, content: string, generation?: number) =>
+      updateDayContent(dayId, content, generation, workspace.id),
+    [updateDayContent, workspace.id],
+  )
+  const moveDayDate = useCallback(
+    (fromDayId: string, toDayId: string) => moveDayDateInStore(fromDayId, toDayId, workspace.id),
+    [moveDayDateInStore, workspace.id],
+  )
+  const deleteDay = useCallback(
+    (dayId: string) => deleteDayInStore(dayId, workspace.id),
+    [deleteDayInStore, workspace.id],
+  )
   const loadSettings = useSettingsStore((state) => state.loadSettings)
   const appIdentity = useSettingsStore((state) => state.appIdentity)
   const llmProvider = useSettingsStore((state) => state.provider)
@@ -667,8 +684,9 @@ export default function Timeline() {
     scheduleSave,
     setPendingSaveContent,
   } = useDaySaveQueue({
+    workspace,
     canSync,
-    updateDayContent,
+    updateDayContent: updateWorkspaceDayContent,
     onAutoPush: handleAutoPush,
     onDaySaved: handleDaySaved,
   })
@@ -1002,7 +1020,7 @@ export default function Timeline() {
               filter: searchFilter,
               author: { name: searchAuthor, byDay: authorData.byDay },
             })
-          : await searchDays(searchQuery, { filter: searchFilter })
+          : await workspace.days.searchDays(searchQuery, { filter: searchFilter })
         if (cancelled) return
         // view.hasFocus is false whenever the window is unfocused, which is
         // exactly when pending edits are saved (switching apps mid-edit), so
@@ -1033,17 +1051,17 @@ export default function Timeline() {
     // savedNotesRevision re-runs the search once an edited note is saved;
     // searchResultMode, so switching Days/Lines never shows a kept day's stale lines;
     // remoteRefreshVersion, so OneDrive pulls refresh visible results.
-  }, [mode, remoteRefreshVersion, savedNotesRevision, searchFilter, searchQuery, searchResultMode, searchAuthor, authorData, authorLoading, authorFailed])
+  }, [mode, remoteRefreshVersion, savedNotesRevision, searchFilter, searchQuery, searchResultMode, searchAuthor, authorData, authorLoading, authorFailed, workspace.days])
 
   // --- Handlers ---
 
   const handleChatInsertNote = useCallback(
     async (targetDay: string, text: string) => {
-      await appendToDay(targetDay, text)
+      await workspace.days.appendToDay(targetDay, text)
       await loadTimeline()
       await handleAutoPush()
     },
-    [handleAutoPush, loadTimeline],
+    [handleAutoPush, loadTimeline, workspace],
   )
 
   const { sending, chatError, handleChatSend, handleChatInsert, handleNewChat } = useTimelineChat({
@@ -1347,6 +1365,22 @@ export default function Timeline() {
     setChatPanelOpen,
     setMode,
   })
+
+  // A source tag in All opens this notebook on its day.
+  const daysLoaded = useDaysStore((state) => state.loaded)
+  useEffect(() => {
+    if (!daysLoaded || loading) return
+    const dayId = takeWorkspaceDayRequest(workspaceRoleOf(useWorkspaceStore.getState().registry, workspace.id))
+    if (!dayId) return
+    void (async () => {
+      if (!days.some((day) => day.dayId === dayId)) {
+        if (!(await workspace.days.getDay(dayId))) return
+        await loadDay(dayId)
+      }
+      pinDayForEditorMount(dayId, 'citation')
+      revealDay(dayId, undefined, 'start', false, 'auto')
+    })()
+  }, [days, daysLoaded, loadDay, loading, pinDayForEditorMount, revealDay, workspace])
 
   const handleRetryLoad = useCallback(() => {
     void loadTimeline()

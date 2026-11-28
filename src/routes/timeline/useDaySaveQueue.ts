@@ -1,16 +1,24 @@
 import { useCallback, useEffect, useRef } from 'react'
-import {
-  flushDatabaseSave,
-  getCommittedDayDraftGeneration,
-  getPendingDayDraft,
-  invalidatePendingDayDraft,
-  registerPendingDayDraft,
-} from '../../lib/db'
 import { commitDayDraftInDatabase } from '../../lib/dayRepository'
 import { flushAutoPushToSync } from '../../store/syncActions'
-import { noteEditorChange, registerPendingEditorSaves } from '../../lib/pendingEditorSaves'
+import * as legacyDatabase from '../../lib/db'
+import * as legacyEditor from '../../lib/pendingEditorSaves'
+import { registerWorkspaceLeaveHook } from '../../lib/workspaceLeaveHooks'
+import { LEGACY_WORKSPACE_ID } from '../../lib/workspaceIds'
+import type { WorkspaceStorage } from '../../lib/workspaceRuntime'
+
+type SaveQueueWorkspace = Pick<WorkspaceStorage, 'id' | 'database' | 'editor'>
+
+const legacyWorkspace: SaveQueueWorkspace = {
+  id: LEGACY_WORKSPACE_ID,
+  database: legacyDatabase,
+  editor: legacyEditor,
+}
 
 type UseDaySaveQueueOptions = {
+  // The notebook this timeline was opened for. Drafts, timers and queued saves
+  // stay bound to it even if another notebook is shown before they finish.
+  workspace?: SaveQueueWorkspace
   canSync: boolean
   updateDayContent: (dayId: string, content: string, generation?: number) => Promise<boolean | void>
   onAutoPush: () => Promise<void> | void
@@ -18,7 +26,15 @@ type UseDaySaveQueueOptions = {
   onDaySaved?: (dayId: string) => void
 }
 
-export const useDaySaveQueue = ({ canSync, updateDayContent, onAutoPush, onDaySaved }: UseDaySaveQueueOptions) => {
+export const useDaySaveQueue = ({ workspace = legacyWorkspace, canSync, updateDayContent, onAutoPush, onDaySaved }: UseDaySaveQueueOptions) => {
+  const {
+    flushDatabaseSave,
+    getCommittedDayDraftGeneration,
+    getPendingDayDraft,
+    invalidatePendingDayDraft,
+    registerPendingDayDraft,
+  } = workspace.database
+  const { noteEditorChange, registerPendingEditorSaves } = workspace.editor
   const onDaySavedRef = useRef(onDaySaved)
   useEffect(() => {
     onDaySavedRef.current = onDaySaved
@@ -30,7 +46,7 @@ export const useDaySaveQueue = ({ canSync, updateDayContent, onAutoPush, onDaySa
 
   useEffect(() => registerPendingEditorSaves(() => [
     ...pendingSaveContentRef.current.keys(), ...daySaveQueueRef.current.keys(),
-  ]), [])
+  ]), [registerPendingEditorSaves])
 
   const clearPendingSaveTimeout = useCallback((dayId: string) => {
     const existing = saveTimeouts.current.get(dayId)
@@ -47,7 +63,7 @@ export const useDaySaveQueue = ({ canSync, updateDayContent, onAutoPush, onDaySa
       daySaveTokensRef.current.set(dayId, getDaySaveToken(dayId) + 1)
       invalidatePendingDayDraft(dayId)
     },
-    [getDaySaveToken],
+    [getDaySaveToken, invalidatePendingDayDraft],
   )
 
   const clearDaySaveToken = useCallback((dayId: string) => {
@@ -58,12 +74,12 @@ export const useDaySaveQueue = ({ canSync, updateDayContent, onAutoPush, onDaySa
     noteEditorChange()
     const generation = registerPendingDayDraft(dayId, content, commitDayDraftInDatabase)
     pendingSaveContentRef.current.set(dayId, { content, generation })
-  }, [])
+  }, [noteEditorChange, registerPendingDayDraft])
 
   const discardPendingDaySave = useCallback((dayId: string) => {
     pendingSaveContentRef.current.delete(dayId)
     invalidatePendingDayDraft(dayId)
-  }, [])
+  }, [invalidatePendingDayDraft])
 
   const enqueueDaySave = useCallback(
     (dayId: string, content: string, generation: number) => {
@@ -107,7 +123,7 @@ export const useDaySaveQueue = ({ canSync, updateDayContent, onAutoPush, onDaySa
       queue.set(dayId, trackedRun)
       return trackedRun
     },
-    [getDaySaveToken, onAutoPush, updateDayContent],
+    [getCommittedDayDraftGeneration, getDaySaveToken, onAutoPush, updateDayContent],
   )
 
   const scheduleSave = useCallback(
@@ -126,7 +142,7 @@ export const useDaySaveQueue = ({ canSync, updateDayContent, onAutoPush, onDaySa
       }, 1000)
       saveTimeouts.current.set(dayId, handle)
     },
-    [enqueueDaySave],
+    [enqueueDaySave, noteEditorChange, registerPendingDayDraft],
   )
 
   const flushPendingDaySave = useCallback(
@@ -140,7 +156,7 @@ export const useDaySaveQueue = ({ canSync, updateDayContent, onAutoPush, onDaySa
       clearPendingSaveTimeout(dayId)
       return enqueueDaySave(dayId, pendingDraft.content, pendingDraft.generation)
     },
-    [clearPendingSaveTimeout, enqueueDaySave],
+    [clearPendingSaveTimeout, enqueueDaySave, flushDatabaseSave, getPendingDayDraft],
   )
 
   const flushAllPendingDaySaves = useCallback(async () => {
@@ -157,8 +173,15 @@ export const useDaySaveQueue = ({ canSync, updateDayContent, onAutoPush, onDaySa
       pendingSaveContentRef.current.set(dayId, { content, generation })
       return enqueueDaySave(dayId, content, generation)
     },
-    [clearPendingSaveTimeout, enqueueDaySave],
+    [clearPendingSaveTimeout, enqueueDaySave, noteEditorChange, registerPendingDayDraft],
   )
+
+  // Leaving this notebook waits for its typed text to reach its own snapshot.
+  useEffect(() => registerWorkspaceLeaveHook(async (workspaceId) => {
+    if (workspaceId !== workspace.id) return
+    await flushAllPendingDaySaves()
+    await flushDatabaseSave()
+  }), [flushAllPendingDaySaves, flushDatabaseSave, workspace.id])
 
   useEffect(() => {
     const pendingTimeouts = saveTimeouts.current
@@ -193,7 +216,7 @@ export const useDaySaveQueue = ({ canSync, updateDayContent, onAutoPush, onDaySa
       }
       pendingTimeouts.clear()
     }
-  }, [canSync, flushAllPendingDaySaves])
+  }, [canSync, flushAllPendingDaySaves, flushDatabaseSave])
 
   return {
     clearDaySaveToken,

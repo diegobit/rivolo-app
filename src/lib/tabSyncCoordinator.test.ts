@@ -102,7 +102,7 @@ describe('tab sync coordinator', () => {
   })
 })
 
-it('keeps a workspace revision separate from the legacy notebook', async () => {
+it('keeps a workspace revision separate from the legacy notebook and marks the tab stale', async () => {
   vi.stubGlobal('BroadcastChannel', undefined)
   try {
     const tabA = await loadTab('workspace-tab-a')
@@ -120,7 +120,9 @@ it('keeps a workspace revision separate from the legacy notebook', async () => {
 
     expect(() => primary.assertDatabaseWritable()).toThrow(tabB.DATABASE_STALE_RELOAD_MESSAGE)
     expect(() => sibling.assertDatabaseWritable()).not.toThrow()
-    expect(tabB.getTabSyncSnapshot().databaseStale).toBe(false)
+    expect(() => tabB.assertDatabaseWritable()).not.toThrow()
+    // Either notebook can be written from this tab, so the tab must reload.
+    expect(tabB.getTabSyncSnapshot().databaseStale).toBe(true)
   } finally {
     localStorage.clear()
     vi.unstubAllGlobals()

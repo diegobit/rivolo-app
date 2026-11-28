@@ -10,7 +10,7 @@ export type WorkspaceRole = 'personal' | 'team'
 export const PERSONAL_COLORS = ['green', 'yellow', 'orange', 'purple', 'teal', 'slate'] as const
 export type PersonalColor = typeof PERSONAL_COLORS[number]
 
-type WorkspaceRegistry = {
+export type WorkspaceRegistry = {
   version: 1
   legacyRole: WorkspaceRole
   secondaryId: string

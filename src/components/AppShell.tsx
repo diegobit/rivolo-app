@@ -5,6 +5,9 @@ import MobileMenu from './app-shell/MobileMenu'
 import AttentionPopover from './app-shell/AttentionPopover'
 import ShortcutsPopover from './app-shell/ShortcutsPopover'
 import AppLogo from './AppLogo'
+import WorkspaceChooser from './workspaces/WorkspaceChooser'
+import { useWorkspaceStore } from '../lib/workspaceRuntime'
+import { fixedWorkspacesEnabled } from '../lib/deploymentPolicy'
 import { TIMELINE_SCROLL_TODAY_EVENT } from '../lib/timelineEvents'
 import { isApplePlatform, isPrimaryModifierPressed, preferredScrollBehavior } from '../lib/device'
 import { focusLauncher, isFocusOwnedByCard } from './app-shell/desktopCards'
@@ -66,6 +69,11 @@ export default function AppShell() {
   const timelineEmpty = useUIStore((state) => state.timelineEmpty)
   const tabSync = useTabSyncState()
   useDatabaseLifecycle()
+  const workspaceStatus = useWorkspaceStore((state) => state.status)
+  const initializeWorkspaces = useWorkspaceStore((state) => state.initialize)
+  useEffect(() => {
+    void initializeWorkspaces()
+  }, [initializeWorkspaces])
   const [showShortcuts, setShowShortcuts] = useState(false)
   const [isScrolled, setIsScrolled] = useState(false)
   const [showScrollToToday, setShowScrollToToday] = useState(false)
@@ -488,6 +496,7 @@ export default function AppShell() {
     })
   }, [isHome, isNarrowViewportMode, mode])
 
+  const showWorkspaceChooser = fixedWorkspacesEnabled() && (workspaceStatus === 'ready' || workspaceStatus === 'needs-role')
   const logoLink = (
     <NavLink
       to="/"
@@ -497,7 +506,7 @@ export default function AppShell() {
       aria-label="Home"
       onClick={handleLogoClick}
     >
-      <AppLogo identity={appIdentity} />
+      <AppLogo identity={appIdentity} signature={!showWorkspaceChooser} />
       <svg
         className="logo-current"
         viewBox="0 0 120 12"
@@ -517,6 +526,12 @@ export default function AppShell() {
       </svg>
     </NavLink>
   )
+  const titleControl = showWorkspaceChooser ? (
+    <div className="relative z-10 flex items-center justify-self-center">
+      {logoLink}
+      <WorkspaceChooser identity={appIdentity} narrow={isNarrowViewportMode} shortcutEnabled={isHome} />
+    </div>
+  ) : logoLink
 
   return (
     <div
@@ -571,7 +586,7 @@ export default function AppShell() {
             )}
             {!isNarrowViewportMode && <div id="header-undo-slot" className="flex items-center" />}
           </div>
-          {logoLink}
+          {titleControl}
           <div className="relative z-10 flex items-center justify-end gap-1 sm:gap-2">
             {showAttention && (
               <AttentionPopover
@@ -631,7 +646,7 @@ export default function AppShell() {
               buttonClassName={topIconButton}
             />
           </div>
-          {logoLink}
+          {titleControl}
           <span />
         </header>
       )}

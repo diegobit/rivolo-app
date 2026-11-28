@@ -1,7 +1,7 @@
 import { lazy, Suspense } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import AppShell from './components/AppShell'
-import Timeline from './routes/Timeline.tsx'
+import WorkspaceHome from './routes/WorkspaceHome.tsx'
 
 const OneDriveCallback = lazy(() => import('./routes/OneDriveCallback.tsx'))
 const DropboxCallback = lazy(() => import('./routes/DropboxCallback.tsx'))
@@ -12,7 +12,7 @@ export default function App() {
   return (
     <Routes>
       <Route element={<AppShell />}>
-        <Route path="/" element={<Timeline />} />
+        <Route path="/" element={<WorkspaceHome />} />
         <Route
           path="/settings"
           element={<Suspense fallback={null}><Settings /></Suspense>}

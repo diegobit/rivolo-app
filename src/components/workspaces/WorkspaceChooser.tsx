@@ -1,0 +1,258 @@
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { createPortal } from 'react-dom'
+import type { AppIdentity } from '../../lib/appIdentity'
+import { isApplePlatform } from '../../lib/device'
+import { isWorkspaceShortcut, WORKSPACE_LABELS, workspaceShortcutLabel } from '../../lib/workspacePresentation'
+import { useWorkspaceStore, type WorkspaceRole, type WorkspaceView } from '../../lib/workspaceRuntime'
+import WorkspaceBadge from './WorkspaceBadge'
+
+const VIEWS: WorkspaceView[] = ['personal', 'team', 'all']
+
+
+type WorkspaceChooserProps = {
+  identity: AppIdentity
+  narrow: boolean
+  // The shortcut only opens the chooser on the timeline.
+  shortcutEnabled: boolean
+}
+
+export default function WorkspaceChooser({ identity, narrow, shortcutEnabled }: WorkspaceChooserProps) {
+  const status = useWorkspaceStore((state) => state.status)
+  const view = useWorkspaceStore((state) => state.view)
+  const registry = useWorkspaceStore((state) => state.registry)
+  const switching = useWorkspaceStore((state) => state.switching)
+  const selectView = useWorkspaceStore((state) => state.selectView)
+  const assignLegacyRole = useWorkspaceStore((state) => state.assignLegacyRole)
+  const personalColor = registry?.personalColor ?? 'green'
+  const [open, setOpen] = useState(false)
+  const [announcement, setAnnouncement] = useState('')
+  const [roleError, setRoleError] = useState<string | null>(null)
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const panelRef = useRef<HTMLDivElement | null>(null)
+  const optionRefs = useRef(new Map<WorkspaceView, HTMLButtonElement>())
+  const panelId = useId()
+  const needsRole = status === 'needs-role'
+
+  const close = useCallback((restoreFocus: boolean) => {
+    setOpen(false)
+    if (restoreFocus) triggerRef.current?.focus({ preventScroll: true })
+  }, [])
+
+  const choose = useCallback(async (next: WorkspaceView) => {
+    close(true)
+    if (next === view) return
+    const switched = await selectView(next)
+    setAnnouncement(switched
+      ? `Showing ${WORKSPACE_LABELS[next].name}${next === 'all' ? ', read-only.' : '.'}`
+      : 'Could not switch workspace. Your notes are still open.')
+  }, [close, selectView, view])
+
+  const assignRole = useCallback(async (role: WorkspaceRole) => {
+    setRoleError(null)
+    try {
+      await assignLegacyRole(role)
+      close(true)
+      setAnnouncement(`This notebook is now ${WORKSPACE_LABELS[role].name}.`)
+    } catch (error) {
+      console.error('[Workspaces] role assignment failed', { error })
+      setRoleError('Could not set up workspaces. Your notes are unchanged. Try again.')
+    }
+  }, [assignLegacyRole, close])
+
+  // Focus the current workspace when the chooser opens.
+  useEffect(() => {
+    if (!open) return
+    const frame = requestAnimationFrame(() => {
+      if (needsRole) {
+        panelRef.current?.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true })
+        return
+      }
+      optionRefs.current.get(view)?.focus({ preventScroll: true })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [needsRole, open, view])
+
+  useEffect(() => {
+    if (!open) return
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (!target || panelRef.current?.contains(target) || triggerRef.current?.contains(target)) return
+      close(false)
+    }
+    document.addEventListener('pointerdown', handlePointerDown)
+    return () => document.removeEventListener('pointerdown', handlePointerDown)
+  }, [close, open])
+
+  useEffect(() => {
+    if (!shortcutEnabled || (status !== 'ready' && !needsRole)) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat || event.isComposing || !isWorkspaceShortcut(event)) return
+      // Another dialog owns the keyboard.
+      if (document.querySelector('[aria-modal="true"]')) return
+      event.preventDefault()
+      setOpen(true)
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [needsRole, shortcutEnabled, status])
+
+  if (status !== 'ready' && !needsRole) return null
+
+  const handlePanelKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      close(true)
+      return
+    }
+    if (needsRole || event.nativeEvent.isComposing) return
+    if (!event.metaKey && !event.ctrlKey && !event.altKey && ['1', '2', '3'].includes(event.key)) {
+      event.preventDefault()
+      void choose(VIEWS[Number(event.key) - 1])
+      return
+    }
+    const current = VIEWS.findIndex((candidate) => optionRefs.current.get(candidate) === document.activeElement)
+    const destinations: Record<string, number> = {
+      ArrowDown: (current + 1) % VIEWS.length,
+      ArrowUp: (current + VIEWS.length - 1) % VIEWS.length,
+      Home: 0,
+      End: VIEWS.length - 1,
+    }
+    if (event.key in destinations) {
+      event.preventDefault()
+      optionRefs.current.get(VIEWS[destinations[event.key]])?.focus()
+    }
+  }
+
+  const triggerLabel = needsRole
+    ? 'Set up workspaces'
+    : `Change workspace · ${WORKSPACE_LABELS[view].name}`
+  const shortcut = workspaceShortcutLabel()
+
+  const options = (
+    <div role="menu" aria-label="Switch workspace" className="flex flex-col gap-0.5">
+      {VIEWS.map((candidate, index) => {
+        const selected = candidate === view
+        return (
+          <button
+            key={candidate}
+            ref={(node) => {
+              if (node) optionRefs.current.set(candidate, node)
+              else optionRefs.current.delete(candidate)
+            }}
+            type="button"
+            role="menuitemradio"
+            aria-checked={selected}
+            disabled={switching}
+            onClick={() => void choose(candidate)}
+            className={`grid min-h-12 w-full grid-cols-[auto_minmax(0,1fr)_auto_1rem] items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)] ${
+              selected ? 'bg-[var(--theme-accent-soft)]' : 'hover:bg-[var(--theme-hover)]'
+            }`}
+          >
+            <WorkspaceBadge view={candidate} identity={identity} personalColor={personalColor} size="option" />
+            <span className="grid min-w-0 leading-snug">
+              <span className="font-medium text-[var(--theme-text)] [overflow-wrap:anywhere]">{WORKSPACE_LABELS[candidate].name}</span>
+              <span className="text-xs text-[var(--theme-text-muted)]">{WORKSPACE_LABELS[candidate].detail}</span>
+            </span>
+            {!narrow && <kbd className="text-[11px] text-[var(--theme-text-subtle)]" aria-hidden="true">{index + 1}</kbd>}
+            {narrow && <span aria-hidden="true" />}
+            <span aria-hidden="true" className={`text-sm text-[var(--theme-accent-text)] ${selected ? 'visible' : 'invisible'}`}>✓</span>
+          </button>
+        )
+      })}
+      {!narrow && (
+        <p className="px-2.5 pb-1 pt-1.5 text-[11px] text-[var(--theme-text-subtle)]">
+          {shortcut} opens this menu · 1–3 to choose
+        </p>
+      )}
+    </div>
+  )
+
+  const rolePrompt = (
+    <div className="flex flex-col gap-3 p-2" role="group" aria-labelledby={`${panelId}-role-title`}>
+      <div>
+        <p id={`${panelId}-role-title`} className="text-sm font-semibold text-[var(--theme-text)]">Where do these notes belong?</p>
+        <p className="mt-1 text-sm leading-5 text-[var(--theme-text-muted)]">
+          Rivolo now keeps Personal and Team notes apart. Your current notes and their sync stay as they are. The other workspace starts empty.
+        </p>
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        {(['personal', 'team'] as const).map((role) => (
+          <button
+            key={role}
+            type="button"
+            onClick={() => void assignRole(role)}
+            className="flex min-h-12 items-center justify-center gap-2 rounded-xl border border-[var(--theme-border)] bg-[var(--theme-surface)] px-3 text-sm font-medium text-[var(--theme-text)] transition hover:bg-[var(--theme-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)]"
+          >
+            <WorkspaceBadge view={role} identity={identity} personalColor={personalColor} size="option" />
+            {WORKSPACE_LABELS[role].name}
+          </button>
+        ))}
+      </div>
+      {roleError && <p role="alert" className="text-sm text-[var(--theme-danger-text)]">{roleError}</p>}
+    </div>
+  )
+
+  const content = needsRole ? rolePrompt : options
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="workspace-trigger relative z-10 inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-xl px-1.5 text-[var(--theme-text-subtle)] transition hover:text-[var(--theme-text-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)]"
+        aria-haspopup={needsRole ? 'dialog' : 'menu'}
+        aria-expanded={open}
+        aria-controls={open ? panelId : undefined}
+        aria-label={triggerLabel}
+        title={`${triggerLabel} (${shortcut})`}
+        aria-keyshortcuts={isApplePlatform() ? 'Meta+Shift+Period' : 'Control+Shift+Period'}
+        onClick={() => (open ? close(true) : setOpen(true))}
+        onKeyDown={(event) => {
+          if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+          event.preventDefault()
+          setOpen(true)
+        }}
+      >
+        <span aria-hidden="true" className="text-xs">×</span>
+        {needsRole
+          ? <WorkspaceBadge view="all" identity={identity} personalColor={personalColor} />
+          : <WorkspaceBadge view={view} identity={identity} personalColor={personalColor} animateKey={view} />}
+        <span
+          aria-hidden="true"
+          className={`ml-px h-1.5 w-1.5 border-b-[1.5px] border-r-[1.5px] border-current opacity-80 transition-transform ${
+            open ? 'translate-y-px rotate-[225deg]' : '-translate-y-0.5 rotate-45'
+          }`}
+        />
+      </button>
+      {open && !narrow && (
+        <div
+          ref={panelRef}
+          id={panelId}
+          onKeyDown={handlePanelKeyDown}
+          className={`absolute left-1/2 top-full z-50 mt-1 -translate-x-1/2 rounded-2xl border border-[var(--theme-border)] bg-[var(--theme-surface-elevated)] p-1.5 shadow-[var(--theme-float-shadow)] ${needsRole ? 'w-80' : 'w-64'}`}
+        >
+          {content}
+        </div>
+      )}
+      {open && narrow && createPortal(
+        <div className="fixed inset-0 z-[70]" onKeyDown={handlePanelKeyDown}>
+          <div className="mobile-menu-scrim absolute inset-0" aria-hidden="true" onClick={() => close(true)} />
+          <div
+            ref={panelRef}
+            id={panelId}
+            role="dialog"
+            aria-modal="true"
+            aria-label={needsRole ? 'Set up workspaces' : 'Switch workspace'}
+            className="workspace-sheet absolute inset-x-0 bottom-0 rounded-t-3xl border-t border-[var(--theme-border)] bg-[var(--theme-surface-elevated)] px-2 pt-2 shadow-[var(--theme-float-shadow)]"
+          >
+            <div className="mobile-menu-grabber" aria-hidden="true" />
+            {content}
+          </div>
+        </div>,
+        document.body,
+      )}
+      <span className="sr-only" aria-live="polite">{announcement}</span>
+    </>
+  )
+}

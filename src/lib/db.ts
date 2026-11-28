@@ -19,7 +19,9 @@ import {
   type RivoloSqlite,
 } from './sqliteRuntime'
 
-export const LEGACY_WORKSPACE_ID = 'legacy'
+import { LEGACY_WORKSPACE_ID } from './workspaceIds'
+
+export { LEGACY_WORKSPACE_ID }
 const LEGACY_DATABASE_KEY = 'single-note-db'
 const IDB_DATABASE = 'keyval-store'
 const IDB_OBJECT_STORE = 'keyval'
@@ -1159,6 +1161,9 @@ export const getWorkspaceDatabaseRuntime = (workspaceId: string): DatabaseRuntim
   workspaceRuntimes.set(workspaceId, runtime)
   return runtime
 }
+
+// Other notebooks this tab opened, for page lifecycle checkpoints.
+export const listWorkspaceDatabaseRuntimes = () => [...workspaceRuntimes.values()]
 
 export const {
   subscribeDatabasePersistFailure,

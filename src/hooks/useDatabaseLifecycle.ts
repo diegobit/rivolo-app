@@ -2,12 +2,34 @@ import { useEffect } from 'react'
 import {
   checkpointDatabaseSynchronously,
   flushDatabaseSave,
+  listWorkspaceDatabaseRuntimes,
   warmDatabaseForVisiblePage,
 } from '../lib/db'
 import { claimPrimaryTabForSync, releasePrimaryTabForPageHide } from '../lib/tabSyncCoordinator'
 
 const reportLifecycleFailure = (event: string, error: unknown) => {
   console.error(`[DB] lifecycle ${event} failed`, { error })
+}
+
+// The legacy snapshot keeps its direct bindings; other notebooks this tab
+// opened get the same lifecycle checkpoints.
+const otherWorkspaces = () => listWorkspaceDatabaseRuntimes()
+
+const checkpointAll = () => {
+  let failure: unknown = null
+  for (const checkpoint of [checkpointDatabaseSynchronously, ...otherWorkspaces().map((database) => database.checkpointDatabaseSynchronously)]) {
+    try {
+      checkpoint()
+    } catch (error) {
+      failure ??= error
+    }
+  }
+  if (failure) throw failure
+}
+
+const flushAll = async () => {
+  await flushDatabaseSave()
+  await Promise.all(otherWorkspaces().map((database) => database.flushDatabaseSave()))
 }
 
 export const useDatabaseLifecycle = () => {
@@ -19,7 +41,7 @@ export const useDatabaseLifecycle = () => {
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         try {
-          checkpointDatabaseSynchronously()
+          checkpointAll()
         } catch (error) {
           reportLifecycleFailure('hidden checkpoint', error)
         }
@@ -27,13 +49,13 @@ export const useDatabaseLifecycle = () => {
       }
 
       void warmDatabaseForVisiblePage()
-        .then(() => flushDatabaseSave())
+        .then(() => flushAll())
         .catch((error: unknown) => reportLifecycleFailure('resume', error))
     }
 
     const handlePageHide = () => {
       try {
-        checkpointDatabaseSynchronously()
+        checkpointAll()
       } catch (error) {
         reportLifecycleFailure('pagehide checkpoint', error)
       } finally {
@@ -46,7 +68,7 @@ export const useDatabaseLifecycle = () => {
       void warmDatabaseForVisiblePage()
         .then(() => {
           claimPrimaryTabForSync()
-          return flushDatabaseSave()
+          return flushAll()
         })
         .catch((error: unknown) => reportLifecycleFailure('pageshow', error))
     }

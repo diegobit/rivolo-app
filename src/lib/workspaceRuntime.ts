@@ -1,0 +1,210 @@
+import { create } from 'zustand'
+import * as legacyDatabase from './db'
+import * as legacyDays from './dayRepository'
+import * as legacyEditor from './pendingEditorSaves'
+import * as legacyImportExport from './importExport'
+import * as legacySettings from './settingsRepository'
+import { LEGACY_WORKSPACE_ID, type DatabaseRuntime } from './db'
+import type { createDayRepository } from './dayRepository'
+import type { createSettingsRepository } from './settingsRepository'
+import type { createPendingEditorSaves } from './pendingEditorSaves'
+import { fixedWorkspacesEnabled } from './deploymentPolicy'
+import {
+  initializeWorkspaceRegistry,
+  loadWorkspaceRegistry,
+  workspaceIdForRole,
+  type PersonalColor,
+  type WorkspaceRegistry,
+  type WorkspaceRole,
+} from './workspaceRegistry'
+import { getWorkspaceSyncStorage } from './workspaceSyncStorage'
+import { runWorkspaceLeaveHooks } from './workspaceLeaveHooks'
+
+export { registerWorkspaceLeaveHook } from './workspaceLeaveHooks'
+
+export type WorkspaceView = WorkspaceRole | 'all'
+
+export type WorkspaceStorage = {
+  id: string
+  database: DatabaseRuntime
+  days: ReturnType<typeof createDayRepository>
+  settings: ReturnType<typeof createSettingsRepository>
+  editor: ReturnType<typeof createPendingEditorSaves>
+  importer: {
+    importMarkdownToDb: typeof legacyImportExport.importMarkdownToDb
+    exportMarkdownFromDb: typeof legacyImportExport.exportMarkdownFromDb
+  }
+  backups: ReturnType<typeof legacyImportExport.createRollbackBackups>
+}
+
+// The legacy notebook reuses the module-level bindings, so a workspace switch
+// never creates a second runtime for the same snapshot.
+const legacyStorage: WorkspaceStorage = {
+  id: LEGACY_WORKSPACE_ID,
+  database: legacyDatabase,
+  days: legacyDays,
+  settings: legacySettings,
+  editor: legacyEditor,
+  importer: legacyImportExport,
+  backups: legacyImportExport,
+}
+
+const openedStorages = new Map<string, WorkspaceStorage>([[LEGACY_WORKSPACE_ID, legacyStorage]])
+
+export const getWorkspaceStorage = (workspaceId: string): WorkspaceStorage => {
+  const opened = openedStorages.get(workspaceId)
+  if (opened) return opened
+  const bound = getWorkspaceSyncStorage(workspaceId)
+  const storage: WorkspaceStorage = {
+    id: workspaceId,
+    database: bound.database,
+    days: bound.days,
+    settings: bound.settings,
+    editor: bound.editor,
+    importer: bound.importer,
+    backups: bound.backups,
+  }
+  openedStorages.set(workspaceId, storage)
+  return storage
+}
+
+const VIEW_STORAGE_KEY = 'rivolo.workspace.view'
+
+const readTabView = (): WorkspaceView | null => {
+  try {
+    const value = window.sessionStorage.getItem(VIEW_STORAGE_KEY)
+    return value === 'personal' || value === 'team' || value === 'all' ? value : null
+  } catch {
+    return null
+  }
+}
+
+const writeTabView = (view: WorkspaceView) => {
+  try {
+    window.sessionStorage.setItem(VIEW_STORAGE_KEY, view)
+  } catch {
+    // The view still changes for this page.
+  }
+}
+
+export type WorkspaceStatus = 'disabled' | 'loading' | 'needs-role' | 'ready' | 'error'
+
+type WorkspaceState = {
+  status: WorkspaceStatus
+  registry: WorkspaceRegistry | null
+  view: WorkspaceView
+  // The writable notebook behind the editor. All keeps the last one so sync and
+  // settings stay attached to a notebook while the read-only view is open.
+  activeId: string
+  switching: boolean
+  error: string | null
+  initialize: () => Promise<void>
+  assignLegacyRole: (role: WorkspaceRole) => Promise<void>
+  selectView: (view: WorkspaceView) => Promise<boolean>
+}
+
+const isLegacyNotebookBlank = async () => {
+  const [days, syncState] = await Promise.all([
+    legacyDays.listDays(1),
+    legacySettings.getJsonSetting<{ activeProvider?: unknown }>('sync.state'),
+  ])
+  return days.length === 0 && !syncState?.activeProvider
+}
+
+let initializing: Promise<void> | null = null
+
+export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
+  const applyRegistry = (registry: WorkspaceRegistry) => {
+    const view = readTabView() ?? 'personal'
+    const role: WorkspaceRole = view === 'all' ? 'personal' : view
+    set({
+      status: 'ready',
+      registry,
+      view,
+      activeId: workspaceIdForRole(registry, role),
+      error: null,
+    })
+  }
+
+  return {
+    status: fixedWorkspacesEnabled() ? 'loading' : 'disabled',
+    registry: null,
+    view: 'personal',
+    activeId: LEGACY_WORKSPACE_ID,
+    switching: false,
+    error: null,
+
+    initialize: () => {
+      if (!fixedWorkspacesEnabled()) return Promise.resolve()
+      initializing ??= (async () => {
+        try {
+          const saved = await loadWorkspaceRegistry()
+          if (saved) {
+            applyRegistry(saved)
+            return
+          }
+          // A fresh or blank installation starts in Personal. A notebook that
+          // already holds notes or a sync binding keeps working as it is
+          // until its owner says which workspace it belongs to.
+          if (await isLegacyNotebookBlank()) {
+            applyRegistry(await initializeWorkspaceRegistry('personal'))
+            return
+          }
+          set({ status: 'needs-role', activeId: LEGACY_WORKSPACE_ID })
+        } catch (error) {
+          console.error('[Workspaces] initialize failed', { error })
+          set({
+            status: 'error',
+            activeId: LEGACY_WORKSPACE_ID,
+            error: error instanceof Error ? error.message : 'Could not open your workspaces.',
+          })
+        } finally {
+          initializing = null
+        }
+      })()
+      return initializing
+    },
+
+    assignLegacyRole: async (role) => {
+      if (get().status !== 'needs-role') return
+      const registry = await initializeWorkspaceRegistry(role)
+      // The legacy notebook stays open. Its role decides which view shows it.
+      const view: WorkspaceView = registry.legacyRole
+      writeTabView(view)
+      set({ status: 'ready', registry, view, activeId: LEGACY_WORKSPACE_ID, error: null })
+    },
+
+    selectView: async (view) => {
+      const { registry, view: current, activeId, switching, status } = get()
+      if (status !== 'ready' || !registry || switching) return false
+      if (view === current) return true
+      const nextId = view === 'all' ? activeId : workspaceIdForRole(registry, view)
+      set({ switching: true })
+      try {
+        if (nextId !== activeId) {
+          await runWorkspaceLeaveHooks(activeId)
+          await getWorkspaceStorage(activeId).database.flushDatabaseSave()
+        }
+      } catch (error) {
+        console.error('[Workspaces] switch blocked', { error })
+        set({ switching: false })
+        return false
+      }
+      writeTabView(view)
+      set({ view, activeId: nextId, switching: false })
+      return true
+    },
+  }
+})
+
+export const getActiveWorkspaceId = () => useWorkspaceStore.getState().activeId
+export const getActiveWorkspaceStorage = () => getWorkspaceStorage(getActiveWorkspaceId())
+
+export const workspaceRoleOf = (registry: WorkspaceRegistry | null, workspaceId: string): WorkspaceRole | null => {
+  if (!registry) return null
+  if (workspaceIdForRole(registry, 'personal') === workspaceId) return 'personal'
+  if (workspaceIdForRole(registry, 'team') === workspaceId) return 'team'
+  return null
+}
+
+export type { PersonalColor, WorkspaceRegistry, WorkspaceRole }
