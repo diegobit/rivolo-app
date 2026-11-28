@@ -86,3 +86,28 @@ it('finishes the left notebook’s writes before showing another one', async () 
   // The visible timeline now belongs to Team and never received the Personal day.
   expect(useDaysStore.getState()).toMatchObject({ workspaceId: teamId, days: [] })
 })
+
+it('saves editor drafts before sync drains, whatever order they registered in', async () => {
+  const { useWorkspaceStore, registerWorkspaceLeaveHook } = await loadRuntime()
+  await useWorkspaceStore.getState().initialize()
+  const order: string[] = []
+  registerWorkspaceLeaveHook(() => { order.push('sync') }, 'sync')
+  registerWorkspaceLeaveHook(() => { order.push('editor') })
+
+  await useWorkspaceStore.getState().selectView('team')
+  expect(order).toEqual(['editor', 'sync'])
+})
+
+it('reopens All on the same writable notebook after a reload', async () => {
+  const runtime = await loadRuntime()
+  await runtime.useWorkspaceStore.getState().initialize()
+  await runtime.useWorkspaceStore.getState().selectView('team')
+  const teamId = runtime.useWorkspaceStore.getState().activeId
+  await runtime.useWorkspaceStore.getState().selectView('all')
+  await runtime.getWorkspaceStorage(teamId).database.flushDatabaseSave()
+
+  vi.resetModules()
+  const reloaded = await import('./workspaceRuntime')
+  await reloaded.useWorkspaceStore.getState().initialize()
+  expect(reloaded.useWorkspaceStore.getState()).toMatchObject({ status: 'ready', view: 'all', activeId: teamId })
+})

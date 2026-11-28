@@ -41,8 +41,9 @@ export default function DataSection({
   const [status, setStatus] = useState<string | null>(null)
   const [restoring, setRestoring] = useState(false)
   const [backupsOpen, setBackupsOpen] = useState(false)
-  // Backups and restores belong to the notebook shown in the timeline.
-  const workspaceId = useWorkspaceStore((state) => state.activeId)
+  // Backups and restores belong to the notebook shown when this panel opened;
+  // Settings remounts it for another notebook.
+  const [workspaceId] = useState(() => useWorkspaceStore.getState().activeId)
 
   useEffect(() => {
     let cancelled = false

@@ -44,6 +44,7 @@ import {
   scheduleAutoPushToSync,
 } from './syncActions'
 import { registerPendingEditorSaves } from '../lib/pendingEditorSaves'
+import { useWorkspaceStore } from '../lib/workspaceRuntime'
 
 describe('sync action tab coordination', () => {
   beforeEach(() => {
@@ -120,6 +121,20 @@ describe('sync action tab coordination', () => {
     await pushToSyncAndRefresh()
     expect(stores.loadTimeline).toHaveBeenCalledWith({ preserveWindow: true })
     expect(stores.loadSyncState).toHaveBeenCalled()
+  })
+
+  it('pushes the notebook that scheduled a delayed push after another one is shown', async () => {
+    sync.pushToSync.mockResolvedValue({ status: 'clean' })
+    scheduleAutoPushToSync()
+    // Team is now shown; its providers are not the original notebook's.
+    useWorkspaceStore.setState({ activeId: 'team-workspace' })
+    try {
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(sync.pushToSync).toHaveBeenCalledWith(false)
+      expect(stores.loadSyncState).not.toHaveBeenCalled()
+    } finally {
+      useWorkspaceStore.setState({ activeId: 'legacy' })
+    }
   })
 
   it('clears attention after a successful automatic push', async () => {

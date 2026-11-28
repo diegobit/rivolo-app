@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { isImportSafetyError } from '../../lib/importExport'
 import type { SyncProviderId } from '../../lib/sync'
-import { getActiveWorkspaceId, getWorkspaceProviders, getActiveWorkspaceProviders, isProviderUsedByOtherWorkspace } from '../../lib/workspaceRuntime'
+import { getActiveWorkspaceId, getWorkspaceProviders, isActiveWorkspace, isProviderUsedByOtherWorkspace } from '../../lib/workspaceRuntime'
 import { prepareGoogleDriveAuth } from '../../lib/googleDriveAuth'
 import { SYNC_PROVIDER_LABELS } from '../../lib/syncState'
 import { claimPrimaryTabForSync } from '../../lib/tabSyncCoordinator'
@@ -72,7 +72,8 @@ export const useSyncProviderActions = ({
     }
     if (!requireSafeSyncTab()) return
     // Sign-in completes into the notebook shown now, even after a redirect.
-    const { oneDriveAuth, dropboxAuth, googleDriveAuth } = getActiveWorkspaceProviders()
+    const workspaceId = getActiveWorkspaceId()
+    const { oneDriveAuth, dropboxAuth, googleDriveAuth, sync } = getWorkspaceProviders(workspaceId)
 
     if (provider === 'onedrive') {
       void oneDriveAuth.startOneDriveAuth().catch((error) => {
@@ -91,8 +92,10 @@ export const useSyncProviderActions = ({
     try {
       void googleDriveAuth.startGoogleDriveAuth()
         .then(async () => {
+          await sync.setActiveProviderId('google-drive')
+          if (!isActiveWorkspace(workspaceId)) return
           await loadProviderStates()
-          await setActiveProvider('google-drive')
+          await loadSyncState()
           setStatus('Google Drive connected and activated.')
           await onConnected?.()
         })

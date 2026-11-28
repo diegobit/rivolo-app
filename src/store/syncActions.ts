@@ -14,8 +14,7 @@ import { useSyncStore } from './useSyncStore'
 
 // Every queued operation names the notebook it was started for. Results only
 // refresh the visible stores while that notebook is still shown.
-const bindWorkspace = () => {
-  const id = getActiveWorkspaceId()
+const bindWorkspace = (id = getActiveWorkspaceId()) => {
   return {
     id,
     sync: getWorkspaceProviders(id).sync,
@@ -156,8 +155,8 @@ export const pullFromSyncAndRefresh = async (options?: {
   })
 }
 
-export const pushToSyncAndRefresh = async (force = false) => {
-  const workspace = bindWorkspace()
+export const pushToSyncAndRefresh = async (force = false, workspaceId?: string) => {
+  const workspace = bindWorkspace(workspaceId)
   return enqueueSyncOperation('push', async () => {
     requirePrimarySyncTab()
     const result = await workspace.sync.pushToSync(force)
@@ -177,24 +176,30 @@ export const pushToSyncAndRefresh = async (force = false) => {
   })
 }
 
-const runAutoPush = () => {
+// A delayed push names the notebook whose edit scheduled it.
+let autoPushWorkspaceId: string | null = null
+let autoPushRequestedFor: string | null = null
+
+const runAutoPush = (workspaceId: string): Promise<void> => {
   if (!canRunAutoSync()) {
     return Promise.resolve()
   }
 
   if (autoPushInFlight) {
     autoPushRequestedWhileRunning = true
+    autoPushRequestedFor = workspaceId
     return autoPushInFlight
   }
 
   autoPushRequestedWhileRunning = false
-  const run = pushToSyncAndRefresh().then(
+  const run = pushToSyncAndRefresh(false, workspaceId).then(
     (result) => {
-      if (result.status === 'blocked') {
+      if (result.status === 'blocked' && isActiveWorkspace(workspaceId)) {
         recordBlockedPush(result.reason)
       }
     },
     (error: unknown) => {
+      if (!isActiveWorkspace(workspaceId)) return
       recordSyncAttention(
         'push',
         error instanceof Error ? error.message : 'Automatic push failed.',
@@ -207,7 +212,7 @@ const runAutoPush = () => {
       autoPushInFlight = null
       if (autoPushRequestedWhileRunning) {
         autoPushRequestedWhileRunning = false
-        void runAutoPush()
+        void runAutoPush(autoPushRequestedFor ?? workspaceId)
       }
     },
     () => {
@@ -222,13 +227,18 @@ export const scheduleAutoPushToSync = () => {
     return
   }
 
+  const workspaceId = getActiveWorkspaceId()
   if (autoPushTimer !== null) {
     window.clearTimeout(autoPushTimer)
+    autoPushTimer = null
+    // Another notebook's pending push runs now rather than being retargeted.
+    if (autoPushWorkspaceId && autoPushWorkspaceId !== workspaceId) void runAutoPush(autoPushWorkspaceId)
   }
 
+  autoPushWorkspaceId = workspaceId
   autoPushTimer = window.setTimeout(() => {
     autoPushTimer = null
-    void runAutoPush()
+    void runAutoPush(workspaceId)
   }, AUTO_PUSH_DELAY_MS)
 }
 
@@ -246,7 +256,7 @@ export const flushAutoPushToSync = async () => {
 
   window.clearTimeout(autoPushTimer)
   autoPushTimer = null
-  await runAutoPush()
+  await runAutoPush(autoPushWorkspaceId ?? getActiveWorkspaceId())
 }
 
 const usesDailySync = () => {
@@ -280,7 +290,7 @@ registerWorkspaceLeaveHook(async () => {
     console.error('[Sync] push before workspace switch failed', { error })
   }
   await syncQueueTail
-})
+}, 'sync')
 
 // Workspaces that are not shown catch up when the app returns to the
 // foreground or reconnects; the shown one syncs through useAutoSync. Their

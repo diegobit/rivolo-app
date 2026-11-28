@@ -78,6 +78,8 @@ export const getWorkspaceStorage = (workspaceId: string): WorkspaceStorage => {
 }
 
 const VIEW_STORAGE_KEY = 'rivolo.workspace.view'
+// The writable notebook behind All, so a reload keeps Settings on it.
+const ROLE_STORAGE_KEY = 'rivolo.workspace.role'
 
 const readTabView = (): WorkspaceView | null => {
   try {
@@ -88,9 +90,19 @@ const readTabView = (): WorkspaceView | null => {
   }
 }
 
-const writeTabView = (view: WorkspaceView) => {
+const readTabRole = (): WorkspaceRole | null => {
+  try {
+    const value = window.sessionStorage.getItem(ROLE_STORAGE_KEY)
+    return value === 'personal' || value === 'team' ? value : null
+  } catch {
+    return null
+  }
+}
+
+const writeTabView = (view: WorkspaceView, role: WorkspaceRole) => {
   try {
     window.sessionStorage.setItem(VIEW_STORAGE_KEY, view)
+    window.sessionStorage.setItem(ROLE_STORAGE_KEY, role)
   } catch {
     // The view still changes for this page.
   }
@@ -108,6 +120,7 @@ type WorkspaceState = {
   switching: boolean
   error: string | null
   initialize: () => Promise<void>
+  retry: () => Promise<void>
   assignLegacyRole: (role: WorkspaceRole) => Promise<void>
   selectView: (view: WorkspaceView) => Promise<boolean>
   updatePersonalColor: (color: PersonalColor) => Promise<void>
@@ -126,7 +139,7 @@ let initializing: Promise<void> | null = null
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
   const applyRegistry = (registry: WorkspaceRegistry) => {
     const view = readTabView() ?? 'personal'
-    const role: WorkspaceRole = view === 'all' ? 'personal' : view
+    const role: WorkspaceRole = view === 'all' ? readTabRole() ?? 'personal' : view
     set({
       status: 'ready',
       registry,
@@ -175,12 +188,18 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       return initializing
     },
 
+    retry: async () => {
+      if (get().status !== 'error') return
+      set({ status: 'loading', error: null })
+      await get().initialize()
+    },
+
     assignLegacyRole: async (role) => {
       if (get().status !== 'needs-role') return
       const registry = await initializeWorkspaceRegistry(role)
       // The legacy notebook stays open. Its role decides which view shows it.
       const view: WorkspaceView = registry.legacyRole
-      writeTabView(view)
+      writeTabView(view, registry.legacyRole)
       set({ status: 'ready', registry, view, activeId: LEGACY_WORKSPACE_ID, error: null })
     },
 
@@ -206,7 +225,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         set({ switching: false })
         return false
       }
-      writeTabView(view)
+      writeTabView(view, workspaceRoleOf(registry, nextId) ?? 'personal')
       set({ view, activeId: nextId, switching: false })
       return true
     },

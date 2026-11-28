@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { getPendingAuthWorkspaceId } from '../lib/workspaceProviders'
-import { getWorkspaceProviders, openWorkspaceForCallback } from '../lib/workspaceRuntime'
+import { getWorkspaceProviders, isActiveWorkspace, openWorkspaceForCallback } from '../lib/workspaceRuntime'
 import { useOneDriveStore } from '../store/useOneDriveStore'
 import { useSyncStore } from '../store/useSyncStore'
 
@@ -9,7 +9,7 @@ export default function OneDriveCallback() {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const { loadState: loadOneDriveState } = useOneDriveStore()
-  const { setActiveProvider } = useSyncStore()
+  const loadSyncState = useSyncStore((state) => state.loadState)
   const errorParam = searchParams.get('error_description') ?? searchParams.get('error')
   const code = searchParams.get('code')
   const state = searchParams.get('state')
@@ -28,15 +28,18 @@ export default function OneDriveCallback() {
       try {
         await openWorkspaceForCallback(workspaceId)
         await getWorkspaceProviders(workspaceId).oneDriveAuth.completeOneDriveAuth(code, state)
-        await loadOneDriveState()
-        await setActiveProvider('onedrive')
+        await getWorkspaceProviders(workspaceId).sync.setActiveProviderId('onedrive')
+        if (isActiveWorkspace(workspaceId)) {
+          await loadOneDriveState()
+          await loadSyncState()
+        }
         setStatus('OneDrive connected. Redirecting...')
         navigate('/settings', { replace: true })
       } catch (err) {
         setError(err instanceof Error ? err.message : 'OneDrive connect failed.')
       }
     })()
-  }, [code, initialError, loadOneDriveState, navigate, setActiveProvider, state, workspaceId])
+  }, [code, initialError, loadOneDriveState, loadSyncState, navigate, state, workspaceId])
 
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
