@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { isImportSafetyError } from '../../lib/importExport'
 import type { SyncProviderId } from '../../lib/sync'
-import { getActiveWorkspaceId, getWorkspaceProviders, isActiveWorkspace, isProviderUsedByOtherWorkspace } from '../../lib/workspaceRuntime'
+import { getActiveWorkspaceId, getWorkspaceProviders, isActiveWorkspace, isProviderUsedByOtherWorkspace, recordProviderSignIn } from '../../lib/workspaceRuntime'
 import { prepareGoogleDriveAuth } from '../../lib/googleDriveAuth'
 import { SYNC_PROVIDER_LABELS } from '../../lib/syncState'
 import { claimPrimaryTabForSync } from '../../lib/tabSyncCoordinator'
@@ -92,6 +92,7 @@ export const useSyncProviderActions = ({
     try {
       void googleDriveAuth.startGoogleDriveAuth()
         .then(async () => {
+          await recordProviderSignIn(workspaceId, 'google-drive')
           await sync.setActiveProviderId('google-drive')
           if (!isActiveWorkspace(workspaceId)) return
           await loadProviderStates()

@@ -13,7 +13,7 @@ import LlmSection from '../components/settings/LlmSection'
 import AttentionBanner from '../components/settings/AttentionBanner'
 import McpOAuthPendingBanner from '../components/settings/McpOAuthPendingBanner'
 import SyncSection from '../components/settings/SyncSection'
-import { findNotebookTargetConflict, getActiveWorkspaceStorage, isActiveWorkspace, useWorkspaceStore } from '../lib/workspaceRuntime'
+import { findNotebookTargetConflict, getActiveWorkspaceId, getActiveWorkspaceStorage, isActiveWorkspace, useWorkspaceStore } from '../lib/workspaceRuntime'
 import { fixedWorkspacesEnabled, teamNotebookDefault } from '../lib/deploymentPolicy'
 import WorkspacesSection from '../components/settings/WorkspacesSection'
 import TeamNotebookSetup from '../components/settings/TeamNotebookSetup'
@@ -136,6 +136,8 @@ export default function Settings() {
   const workspaceStatus = useWorkspaceStore((state) => state.status)
   const workspaceView = useWorkspaceStore((state) => state.view)
   const workspacesReady = fixedWorkspacesEnabled() && workspaceStatus === 'ready'
+  // Settings is remounted per notebook; this is the one it edits.
+  const [settingsWorkspaceId] = useState(() => getActiveWorkspaceId())
   const oauthPending = useMcpOAuthPending(online)
 
   const { provider: selectedSyncProvider, selectProvider: setSyncProviderDraft, openPanel: openSyncPanel, openRequest: syncOpenRequest } = useSyncPanelNavigation(activeProvider, initialLoadDone)
@@ -278,6 +280,7 @@ export default function Settings() {
     action: () => Promise<void>,
     requiresDisable = agentAccess.enabled,
   ) => {
+    let skipped = false
     const result = await runWithAgentAccessSafety({
       statusKnown: agentAccess.statusKnown,
       enabled: requiresDisable,
@@ -286,8 +289,16 @@ export default function Settings() {
           agentAccessDisableWarning(`This will ${actionLabel} and disable Agent access`),
         ),
       disable: agentAccess.disable,
-      action,
+      // An action that waited for confirmation never runs on another notebook.
+      action: async () => {
+        if (!isActiveWorkspace(settingsWorkspaceId)) {
+          skipped = true
+          return
+        }
+        await action()
+      },
     })
+    if (skipped) return false
     if (result === 'cancelled') {
       setSyncStatus('No changes were made.')
       return false

@@ -61,6 +61,13 @@ it('moves with arrows, closes on Escape without switching, and ignores repeats a
   expect(screen.queryByRole('menu')).toBeNull()
   expect(trigger).toHaveFocus()
   expect(selectView).not.toHaveBeenCalled()
+
+  // The menu is a single Tab stop: Tab moves on and closes it.
+  fireEvent.click(trigger)
+  const reopened = await screen.findByRole('menuitemradio', { name: /Personal/ })
+  expect(screen.getByRole('menuitemradio', { name: /Team/ })).toHaveAttribute('tabindex', '-1')
+  fireEvent.keyDown(reopened, { key: 'Tab' })
+  expect(screen.queryByRole('menu')).toBeNull()
 })
 
 it('asks once where an existing notebook belongs before offering the workspaces', async () => {
@@ -68,11 +75,20 @@ it('asks once where an existing notebook belongs before offering the workspaces'
     useWorkspaceStore.setState({ status: 'ready', view: 'team' })
   })
   useWorkspaceStore.setState({ status: 'needs-role', registry: null, assignLegacyRole })
-  render(<WorkspaceChooser identity="ait" narrow shortcutEnabled />)
+  const onSheetOpenChange = vi.fn()
+  render(<WorkspaceChooser identity="ait" narrow shortcutEnabled existingNotebook="OneDrive · /AIT/Team" onSheetOpenChange={onSheetOpenChange} />)
 
   fireEvent.click(screen.getByRole('button', { name: 'Set up workspaces' }))
   const dialog = await screen.findByRole('dialog', { name: 'Set up workspaces' })
   expect(dialog).toHaveTextContent('Your current notes and their sync stay as they are.')
+  expect(dialog).toHaveTextContent('Current notebook: OneDrive · /AIT/Team')
+  expect(onSheetOpenChange).toHaveBeenLastCalledWith(true)
+
+  // The sheet is modal: Tab from the last choice returns to the first.
+  const [personalChoice, teamChoice] = [screen.getByRole('button', { name: 'Personal' }), screen.getByRole('button', { name: 'Team' })]
+  teamChoice.focus()
+  fireEvent.keyDown(teamChoice, { key: 'Tab' })
+  expect(personalChoice).toHaveFocus()
   fireEvent.click(screen.getByRole('button', { name: 'Team' }))
 
   await waitFor(() => expect(assignLegacyRole).toHaveBeenCalledWith('team'))

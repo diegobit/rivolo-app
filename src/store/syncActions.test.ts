@@ -137,6 +137,19 @@ describe('sync action tab coordination', () => {
     }
   })
 
+  it('pushes the notebook an old editor names even when another one is shown', async () => {
+    sync.pushToSync.mockResolvedValue({ status: 'clean' })
+    useWorkspaceStore.setState({ activeId: 'team-workspace' })
+    try {
+      // A Personal deletion finalised after the switch still schedules Personal.
+      scheduleAutoPushToSync('legacy')
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(sync.pushToSync).toHaveBeenCalledWith(false)
+    } finally {
+      useWorkspaceStore.setState({ activeId: 'legacy' })
+    }
+  })
+
   it('clears attention after a successful automatic push', async () => {
     stores.syncAttention = { operation: 'push', message: 'Old failure.', at: 0 }
 

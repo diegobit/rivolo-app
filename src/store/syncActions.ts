@@ -4,7 +4,7 @@ import {
   getActiveWorkspaceId,
   getWorkspaceProviders,
   getWorkspaceStorage,
-  assertDistinctNotebook,
+  assertWorkspaceCanSync,
   isActiveWorkspace,
   registerWorkspaceLeaveHook,
   useWorkspaceStore,
@@ -29,9 +29,6 @@ type SyncQueueOperation = 'pull' | 'push'
 const AUTO_PUSH_DELAY_MS = 7_000
 
 let syncQueueTail: Promise<void> = Promise.resolve()
-let autoPushTimer: number | null = null
-let autoPushInFlight: Promise<void> | null = null
-let autoPushRequestedWhileRunning = false
 
 const enqueueSyncOperation = async <T>(operation: SyncQueueOperation, runner: () => Promise<T>, options: { quiet?: boolean } = {}) => {
   const run = async () => {
@@ -119,7 +116,7 @@ export const pullFromSyncAndRefresh = async (options?: {
   const workspace = bindWorkspace()
   return enqueueSyncOperation('pull', async () => {
     requirePrimarySyncTab()
-    await assertDistinctNotebook(workspace.id)
+    await assertWorkspaceCanSync(workspace.id)
     const force = options?.force ?? false
     if (!force) {
       const status = await workspace.sync.getActiveProviderStatus()
@@ -161,7 +158,7 @@ export const pushToSyncAndRefresh = async (force = false, workspaceId?: string) 
   const workspace = bindWorkspace(workspaceId)
   return enqueueSyncOperation('push', async () => {
     requirePrimarySyncTab()
-    await assertDistinctNotebook(workspace.id)
+    await assertWorkspaceCanSync(workspace.id)
     const result = await workspace.sync.pushToSync(force)
     if (!workspace.isActive()) return result
     if (result.status === 'pushed' && result.localUpdated) {
@@ -179,22 +176,24 @@ export const pushToSyncAndRefresh = async (force = false, workspaceId?: string) 
   })
 }
 
-// A delayed push names the notebook whose edit scheduled it.
-let autoPushWorkspaceId: string | null = null
-let autoPushRequestedFor: string | null = null
+// Each notebook keeps its own delayed push and in-flight run, so an edit in
+// one workspace never schedules, retargets or waits on another one's push.
+const autoPushTimers = new Map<string, number>()
+const autoPushRuns = new Map<string, Promise<void>>()
+const autoPushRequested = new Set<string>()
 
 const runAutoPush = (workspaceId: string): Promise<void> => {
   if (!canRunAutoSync()) {
     return Promise.resolve()
   }
 
-  if (autoPushInFlight) {
-    autoPushRequestedWhileRunning = true
-    autoPushRequestedFor = workspaceId
-    return autoPushInFlight
+  const inFlight = autoPushRuns.get(workspaceId)
+  if (inFlight) {
+    autoPushRequested.add(workspaceId)
+    return inFlight.then(() => autoPushRuns.get(workspaceId))
   }
 
-  autoPushRequestedWhileRunning = false
+  autoPushRequested.delete(workspaceId)
   const run = pushToSyncAndRefresh(false, workspaceId).then(
     (result) => {
       if (result.status === 'blocked' && isActiveWorkspace(workspaceId)) {
@@ -208,58 +207,50 @@ const runAutoPush = (workspaceId: string): Promise<void> => {
         error instanceof Error ? error.message : 'Automatic push failed.',
       )
     },
-  )
-  autoPushInFlight = run
-  run.then(
-    () => {
-      autoPushInFlight = null
-      if (autoPushRequestedWhileRunning) {
-        autoPushRequestedWhileRunning = false
-        void runAutoPush(autoPushRequestedFor ?? workspaceId)
-      }
-    },
-    () => {
-      autoPushInFlight = null
-    },
-  )
+  ).finally(() => {
+    autoPushRuns.delete(workspaceId)
+    if (autoPushRequested.delete(workspaceId)) void runAutoPush(workspaceId)
+  })
+  autoPushRuns.set(workspaceId, run)
   return run
 }
 
-export const scheduleAutoPushToSync = () => {
+// The editor passes the notebook it was mounted for; without one, the shown
+// notebook scheduled the push.
+export const scheduleAutoPushToSync = (workspaceId = getActiveWorkspaceId()) => {
   if (!canRunAutoSync()) {
     return
   }
 
-  const workspaceId = getActiveWorkspaceId()
-  if (autoPushTimer !== null) {
-    window.clearTimeout(autoPushTimer)
-    autoPushTimer = null
-    // Another notebook's pending push runs now rather than being retargeted.
-    if (autoPushWorkspaceId && autoPushWorkspaceId !== workspaceId) void runAutoPush(autoPushWorkspaceId)
-  }
-
-  autoPushWorkspaceId = workspaceId
-  autoPushTimer = window.setTimeout(() => {
-    autoPushTimer = null
+  const pending = autoPushTimers.get(workspaceId)
+  if (pending !== undefined) window.clearTimeout(pending)
+  autoPushTimers.set(workspaceId, window.setTimeout(() => {
+    autoPushTimers.delete(workspaceId)
     void runAutoPush(workspaceId)
-  }, AUTO_PUSH_DELAY_MS)
+  }, AUTO_PUSH_DELAY_MS))
 }
 
-export const flushAutoPushToSync = async () => {
+const flushWorkspaceAutoPush = async (workspaceId: string) => {
+  const pending = autoPushTimers.get(workspaceId)
+  if (pending === undefined) {
+    await autoPushRuns.get(workspaceId)
+    return
+  }
+  window.clearTimeout(pending)
+  autoPushTimers.delete(workspaceId)
+  await runAutoPush(workspaceId)
+}
+
+export const flushAutoPushToSync = async (workspaceId?: string) => {
   if (!canRunAutoSync()) {
     return
   }
-
-  if (autoPushTimer === null) {
-    if (autoPushInFlight) {
-      await autoPushInFlight
-    }
+  if (workspaceId) {
+    await flushWorkspaceAutoPush(workspaceId)
     return
   }
-
-  window.clearTimeout(autoPushTimer)
-  autoPushTimer = null
-  await runAutoPush(autoPushWorkspaceId ?? getActiveWorkspaceId())
+  const ids = new Set([...autoPushTimers.keys(), ...autoPushRuns.keys()])
+  await Promise.all([...ids].map((id) => flushWorkspaceAutoPush(id)))
 }
 
 const usesDailySync = () => {
@@ -286,9 +277,9 @@ export const migrateActiveNotebookAndRefresh = () => {
 
 // Before another notebook is shown, push this one's saved edits and let its
 // queued sync finish, so no timer or queued run outlives its notebook.
-registerWorkspaceLeaveHook(async () => {
+registerWorkspaceLeaveHook(async (workspaceId) => {
   try {
-    await flushAutoPushToSync()
+    await flushAutoPushToSync(workspaceId)
   } catch (error) {
     console.error('[Sync] push before workspace switch failed', { error })
   }
@@ -309,7 +300,7 @@ export const catchUpInactiveWorkspaces = async () => {
     try {
       await enqueueSyncOperation('pull', async () => {
         if (isActiveWorkspace(id) || getTabSyncBlockReason()) return
-        await assertDistinctNotebook(id)
+        await assertWorkspaceCanSync(id)
         const status = await sync.getActiveProviderStatus()
         if (!status.connected || !status.targetName) return
         if (status.localDirty) {

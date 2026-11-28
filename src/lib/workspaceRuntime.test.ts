@@ -111,3 +111,50 @@ it('reopens All on the same writable notebook after a reload', async () => {
   await reloaded.useWorkspaceStore.getState().initialize()
   expect(reloaded.useWorkspaceStore.getState()).toMatchObject({ status: 'ready', view: 'all', activeId: teamId })
 })
+
+it('saves the open editor before All reads the same notebook', async () => {
+  const { useWorkspaceStore, registerWorkspaceLeaveHook } = await loadRuntime()
+  await useWorkspaceStore.getState().initialize()
+  const personalId = useWorkspaceStore.getState().activeId
+  const flushed: string[] = []
+  registerWorkspaceLeaveHook((workspaceId) => { flushed.push(workspaceId) })
+
+  await useWorkspaceStore.getState().selectView('all')
+  expect(flushed).toEqual([personalId])
+  expect(useWorkspaceStore.getState()).toMatchObject({ view: 'all', activeId: personalId })
+
+  // Leaving All for an editor has nothing to save.
+  await useWorkspaceStore.getState().selectView('personal')
+  expect(flushed).toEqual([personalId])
+})
+
+it('pauses a notebook whose provider account differs from the device sign-in', async () => {
+  const values = new Map<string, string>()
+  Object.assign(window, {
+    localStorage: {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => { values.set(key, value) },
+      removeItem: (key: string) => { values.delete(key) },
+    },
+  })
+  const { useWorkspaceStore, getWorkspaceProviders, recordProviderSignIn, assertWorkspaceCanSync } = await loadRuntime()
+  await useWorkspaceStore.getState().initialize()
+  const personalId = useWorkspaceStore.getState().activeId
+  await useWorkspaceStore.getState().selectView('team')
+  const teamId = useWorkspaceStore.getState().activeId
+
+  const personal = getWorkspaceProviders(personalId)
+  await personal.oneDriveState.updateOneDriveState({ connected: true, accountId: 'alice' })
+  await personal.sync.setActiveProviderId('onedrive')
+  await recordProviderSignIn(personalId, 'onedrive')
+  await expect(assertWorkspaceCanSync(personalId)).resolves.toBeUndefined()
+
+  // Team signs in to OneDrive as Bob, which replaces the shared sign-in.
+  const team = getWorkspaceProviders(teamId)
+  await team.oneDriveState.updateOneDriveState({ connected: true, accountId: 'bob' })
+  await team.sync.setActiveProviderId('onedrive')
+  await recordProviderSignIn(teamId, 'onedrive')
+
+  await expect(assertWorkspaceCanSync(personalId)).rejects.toThrow('Reconnect Personal')
+  await expect(assertWorkspaceCanSync(teamId)).resolves.toBeUndefined()
+})

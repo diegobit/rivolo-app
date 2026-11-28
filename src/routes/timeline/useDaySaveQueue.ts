@@ -194,7 +194,7 @@ export const useDaySaveQueue = ({ workspace = legacyWorkspace, canSync, updateDa
             return undefined
           }
 
-          return flushAutoPushToSync()
+          return flushAutoPushToSync(workspace.id)
         })
         .catch((error: unknown) => {
           console.error('[Timeline] flush pending saves failed', { error })
@@ -216,7 +216,7 @@ export const useDaySaveQueue = ({ workspace = legacyWorkspace, canSync, updateDa
       }
       pendingTimeouts.clear()
     }
-  }, [canSync, flushAllPendingDaySaves, flushDatabaseSave])
+  }, [canSync, flushAllPendingDaySaves, flushDatabaseSave, workspace.id])
 
   return {
     clearDaySaveToken,

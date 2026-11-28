@@ -40,3 +40,25 @@ export const takeWorkspaceDayRequest = (role: WorkspaceRole | null): string | nu
     return null
   }
 }
+
+// Each workspace reopens where it was left in this tab.
+const scrollKey = (workspaceId: string) => `rivolo.workspace.scroll.${workspaceId}`
+
+export const rememberWorkspaceScroll = (workspaceId: string, scrollY: number) => {
+  try {
+    window.sessionStorage.setItem(scrollKey(workspaceId), String(Math.round(scrollY)))
+  } catch {
+    // The workspace reopens at its usual position.
+  }
+}
+
+export const takeWorkspaceScroll = (workspaceId: string): number | null => {
+  try {
+    const raw = window.sessionStorage.getItem(scrollKey(workspaceId))
+    window.sessionStorage.removeItem(scrollKey(workspaceId))
+    const value = raw === null ? NaN : Number(raw)
+    return Number.isFinite(value) ? value : null
+  } catch {
+    return null
+  }
+}
