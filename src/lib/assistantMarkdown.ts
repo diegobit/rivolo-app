@@ -1,4 +1,4 @@
-import { parseDayId } from './dates'
+import { parseCalendarDay } from './dates'
 import { escapeHtml } from './html'
 import { CITATION_MARKER_REGEX } from './llm/streamTagParser'
 
@@ -8,13 +8,14 @@ type Citation = {
 }
 
 const citationChipDateFormatter = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'UTC',
   month: 'short',
   day: 'numeric',
 })
 
 const toCitationChipLabel = (dayId: string) => {
   try {
-    return citationChipDateFormatter.format(parseDayId(dayId))
+    return citationChipDateFormatter.format(parseCalendarDay(dayId))
   } catch {
     return dayId
   }
