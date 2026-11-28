@@ -117,7 +117,9 @@ export default function AppShell() {
   const isDesktopSearchCardOpen = isDesktopHome && mode === 'search'
   // All is a read-only view: Search and Ask Rivolo belong to one notebook.
   const isAllView = workspaceStatus === 'ready' && workspaceView === 'all'
-  const showTrayRow = isHome && !(isAllView && !isNarrowViewportMode)
+  // The tray waits for the workspace registry, like the timeline it serves;
+  // otherwise its bare Menu button flashes before the composer mounts.
+  const showTrayRow = isHome && workspaceStatus !== 'loading' && !(isAllView && !isNarrowViewportMode)
   const isMobileHome = isHome && isNarrowViewportMode
   const isMobileChatOverlayUp = isMobileHome && mode === 'chat' && chatPanelOpen
   // The full-screen mobile chat renders its own brand bar, so the shell's logo
@@ -678,7 +680,7 @@ export default function AppShell() {
             />
           </div>
           {titleControl}
-          {showWorkspaceChooser ? (
+          {showWorkspaceChooser && isTimelineEmpty ? (
             // An empty workspace hides the tray menu, so Settings stays here.
             <div className="relative z-10 flex items-center justify-end">
               <NavLink
