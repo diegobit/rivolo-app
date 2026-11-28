@@ -2,7 +2,7 @@
 
 Status **wip**. Implementation starts from the current `dev` branch. This plan was grounded in `origin/dev` at `b19738d` on 28 November 2026.
 
-The first PR prepares storage and repositories for independent notebooks and keeps the existing single-workspace flow active. Assigning a legacy role during app startup, provider and account isolation, Settings, the timeline chooser, copy, and managed AI are subsequent implementation work.
+Storage and repository foundations landed on `dev` in PR #54. The next change binds the shared daily sync engine, editor draft checks, checkpoints, and backups to one SQLite workspace. The single-workspace flow stays active while provider connections, startup migration, Settings, the timeline chooser, copy, and managed AI are wired up.
 
 Claude Opus 5.5 approved the updated prototypes in round two. In the storage review, GPT-6.2 Astra on Codex Shared found a concurrent append that could overwrite another caller's text. The fix shares the append queue for the same database and includes a reproduction. Astra approved the fix in round two.
 
