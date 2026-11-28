@@ -2520,3 +2520,12 @@ html[data-theme='dark'] .workspace-badge[data-artwork='ait'] .ait-brain { filter
   padding-bottom: calc(env(safe-area-inset-bottom) + 0.75rem);
 }
 
+/* An empty workspace keeps the centred badge when the other one has notes,
+   so the hero is never a dead end; a first run shows the hero alone. */
+body[data-empty-state='true'] .workspace-title[data-keep-chooser='true'] .app-logo-link { display: none; }
+body[data-hero-ui='true'] .workspace-title[data-keep-chooser='true'] .workspace-trigger {
+  opacity: 1;
+  pointer-events: auto;
+  visibility: visible;
+}
+body[data-empty-state='true'] .workspace-title[data-keep-chooser='true'] .workspace-times { display: none; }
