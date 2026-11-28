@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { getPendingAuthWorkspaceId } from '../lib/workspaceProviders'
+import { finishOneDriveSetup } from '../lib/workspaceSetup'
 import { cancelProviderSignIn, finishProviderSignIn, getWorkspaceProviders, isActiveWorkspace, openWorkspaceForCallback } from '../lib/workspaceRuntime'
 import { useOneDriveStore } from '../store/useOneDriveStore'
 import { useSyncStore } from '../store/useSyncStore'
@@ -34,8 +35,10 @@ export default function OneDriveCallback() {
           await loadOneDriveState()
           await loadSyncState()
         }
+        // The first-run setup returns to the timeline; Settings otherwise.
+        const fromSetup = await finishOneDriveSetup(workspaceId)
         setStatus('OneDrive connected. Redirecting...')
-        navigate('/settings', { replace: true })
+        navigate(fromSetup ? '/' : '/settings', { replace: true })
       } catch (err) {
         cancelProviderSignIn('onedrive')
         setError(err instanceof Error ? err.message : 'OneDrive connect failed.')

@@ -28,6 +28,9 @@ import { SEARCH_FILTER_LABELS } from '../lib/searchFilters'
 import { debugLog, startDebugTimer } from '../lib/debugLogs'
 import type { Day, DaySearchResult, SearchFilter } from '../lib/dayRepository'
 import { getActiveWorkspaceStorage, getWorkspaceProviders, registerWorkspaceLeaveHook, useWorkspaceStore, workspaceRoleOf } from '../lib/workspaceRuntime'
+import { planOneDriveSetup, startOneDriveSetup } from '../lib/workspaceSetup'
+import { claimPrimaryTabForSync } from '../lib/tabSyncCoordinator'
+import { fixedWorkspacesEnabled } from '../lib/deploymentPolicy'
 import { rememberWorkspaceScroll, takeWorkspaceDayRequest, takeWorkspaceScroll } from '../lib/workspacePresentation'
 import { searchDaysInMemory } from '../lib/notesCore'
 import { useSearchAuthors } from './timeline/useSearchAuthors'
@@ -1455,6 +1458,46 @@ export default function Timeline() {
     void loadTimeline()
   }, [loadTimeline])
 
+  // AIT: an empty notebook without sync offers one Microsoft sign-in that
+  // sets up Personal and, when the deployment names it, the Team folder.
+  const [setupPlan, setSetupPlan] = useState<Awaited<ReturnType<typeof planOneDriveSetup>>>(null)
+  const [setupBusy, setSetupBusy] = useState(false)
+  const [setupError, setSetupError] = useState<string | null>(null)
+  useEffect(() => {
+    if (!hasNoNotes || !fixedWorkspacesEnabled()) return
+    let cancelled = false
+    void planOneDriveSetup().then((plan) => { if (!cancelled) setSetupPlan(plan) }, () => undefined)
+    return () => { cancelled = true }
+  }, [hasNoNotes])
+  const setupCoversThisWorkspace = Boolean(setupPlan && (setupPlan.personalId === workspace.id || setupPlan.team?.id === workspace.id))
+  const handleConnectOneDrive = useCallback(() => {
+    setSetupError(null)
+    if (!navigator.onLine) {
+      setSetupError('Connect to the internet to sign in to OneDrive.')
+      return
+    }
+    const blocked = claimPrimaryTabForSync()
+    if (blocked) {
+      setSetupError(blocked)
+      return
+    }
+    setSetupBusy(true)
+    void startOneDriveSetup().catch((error: unknown) => {
+      setSetupBusy(false)
+      setSetupError(error instanceof Error ? error.message : 'Could not open Microsoft sign-in.')
+    })
+  }, [])
+  const oneDriveSetup = setupPlan && setupCoversThisWorkspace ? {
+    description: setupPlan.personalId && setupPlan.team
+      ? 'Sign in with your work Microsoft account to sync Personal and Team notes.'
+      : setupPlan.team
+        ? 'Sign in with your work Microsoft account to load the Team notebook.'
+        : 'Sign in with Microsoft to sync your Personal notes.',
+    busy: setupBusy,
+    error: setupError,
+    onConnect: handleConnectOneDrive,
+  } : null
+
   const handleEmptyCta = useCallback(() => {
     if (!prefersReducedMotion()) {
       heroRevealPending.current = true
@@ -2190,6 +2233,7 @@ export default function Timeline() {
           onStartToday={handleEmptyCta}
           heroLogoRef={heroLogoRef}
           personalWorkspace={workspaceRoleOf(useWorkspaceStore.getState().registry, workspace.id) === 'personal'}
+          oneDriveSetup={oneDriveSetup}
         />
       )}
 

@@ -10,6 +10,13 @@ type EmptyStateHeroProps = {
   heroLogoRef: MutableRefObject<HTMLImageElement | null>
   // The AIT Personal workspace is not a team space, so it gets its own copy.
   personalWorkspace?: boolean
+  // AIT workspaces offer OneDrive first; Start Today stays below it.
+  oneDriveSetup?: {
+    description: string
+    busy: boolean
+    error: string | null
+    onConnect: () => void
+  } | null
 }
 
 export default function EmptyStateHero({
@@ -19,6 +26,7 @@ export default function EmptyStateHero({
   onStartToday,
   heroLogoRef,
   personalWorkspace = false,
+  oneDriveSetup = null,
 }: EmptyStateHeroProps) {
   const identity = useSettingsStore((state) => state.appIdentity)
 
@@ -49,12 +57,34 @@ export default function EmptyStateHero({
         )}
         <p className="text-2xl text-slate-600">{identity === 'ait' ? 'Structure emerges only when you ask for it.' : 'Stop organizing. Start writing.'}</p>
       </div>
-      <div className="flex flex-col items-center gap-4">
-        <button className={`${buttonPrimaryClassName} px-6 py-3 text-base`} type="button" onClick={onStartToday}>
-          Start Today
-        </button>
-        <p></p>
-      </div>
+      {oneDriveSetup ? (
+        <div className="flex flex-col items-center gap-3">
+          <button
+            className={`${buttonPrimaryClassName} px-6 py-3 text-base`}
+            type="button"
+            disabled={oneDriveSetup.busy}
+            onClick={oneDriveSetup.onConnect}
+          >
+            {oneDriveSetup.busy ? 'Opening Microsoft sign-in…' : 'Connect OneDrive'}
+          </button>
+          <p className="max-w-xs text-sm text-slate-500">{oneDriveSetup.description}</p>
+          {oneDriveSetup.error && <p role="alert" className="max-w-xs text-sm text-rose-600">{oneDriveSetup.error}</p>}
+          <button
+            className="mt-2 inline-flex min-h-11 items-center rounded-full px-4 text-sm font-semibold text-[var(--theme-accent-text)] transition hover:bg-[rgb(var(--theme-accent-rgb)/0.10)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--theme-accent-rgb)/0.42)]"
+            type="button"
+            onClick={onStartToday}
+          >
+            Start Today on this device
+          </button>
+        </div>
+      ) : (
+        <div className="flex flex-col items-center gap-4">
+          <button className={`${buttonPrimaryClassName} px-6 py-3 text-base`} type="button" onClick={onStartToday}>
+            Start Today
+          </button>
+          <p></p>
+        </div>
+      )}
     </section>
   )
 }

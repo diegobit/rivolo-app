@@ -128,29 +128,81 @@ it('saves the open editor before All reads the same notebook', async () => {
   expect(flushed).toEqual([personalId])
 })
 
-it('lets a provider sync only one workspace while the sign-in is shared', async () => {
+it('shares a provider sign-in only between notebooks bound to its verified account', async () => {
+  const values = new Map<string, string>()
+  Object.assign(window, {
+    localStorage: {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => { values.set(key, value) },
+      removeItem: (key: string) => { values.delete(key) },
+    },
+  })
   const fetchSpy = vi.fn(async () => new Response('{}', { status: 500 }))
   vi.stubGlobal('fetch', fetchSpy)
-  const { useWorkspaceStore, getWorkspaceProviders, findProviderUsedElsewhere } = await loadRuntime()
-  const { pushToSyncAndRefresh, pullFromSyncAndRefresh } = await import('../store/syncActions')
+  const runtime = await loadRuntime()
+  const { useWorkspaceStore, getWorkspaceProviders, assertWorkspaceCanSync, beginProviderSignIn, finishProviderSignIn, cancelProviderSignIn } = runtime
+  const { pushToSyncAndRefresh } = await import('../store/syncActions')
   await useWorkspaceStore.getState().initialize()
   const personalId = useWorkspaceStore.getState().activeId
   await useWorkspaceStore.getState().selectView('team')
   const teamId = useWorkspaceStore.getState().activeId
-
   const personal = getWorkspaceProviders(personalId)
-  await personal.dropboxState.updateDropboxState({ connected: true, accountId: 'alice', filePath: '/inbox.md' })
-  await personal.sync.setActiveProviderId('dropbox')
-  expect(await findProviderUsedElsewhere(teamId, 'dropbox')).toBe('Personal')
-  expect(await findProviderUsedElsewhere(teamId, 'onedrive')).toBeNull()
-
-  // Team ends up on Dropbox too, as after a race with the Settings check.
   const team = getWorkspaceProviders(teamId)
-  await team.dropboxState.updateDropboxState({ connected: true, accountId: 'bob', filePath: '/inbox.md' })
+
+  await personal.dropboxState.updateDropboxState({ connected: true, accountId: 'alice', filePath: '/Rivolo/personal.md' })
+  await personal.sync.setActiveProviderId('dropbox')
+  await team.dropboxState.updateDropboxState({ connected: true, accountId: 'alice', filePath: '/Team/notes.md' })
   await team.sync.setActiveProviderId('dropbox')
 
-  // Neither notebook reaches the shared sign-in until one of them disconnects.
-  await expect(pullFromSyncAndRefresh()).rejects.toThrow('Personal already syncs with Dropbox')
-  await expect(pushToSyncAndRefresh(false, personalId)).rejects.toThrow('Team already syncs with Dropbox')
+  // Shared without a verified sign-in record: nothing syncs.
+  await expect(assertWorkspaceCanSync(teamId)).rejects.toThrow('could not confirm which Dropbox account')
+
+  // One verified account for both notebooks may be shared.
+  finishProviderSignIn('dropbox', 'alice')
+  await expect(assertWorkspaceCanSync(personalId)).resolves.toBeUndefined()
+  await expect(assertWorkspaceCanSync(teamId)).resolves.toBeUndefined()
+
+  // While a sign-in is in progress the new token could belong to anyone.
+  beginProviderSignIn('dropbox')
+  await expect(assertWorkspaceCanSync(personalId)).rejects.toThrow('Finish signing in to Dropbox')
+  cancelProviderSignIn('dropbox')
+  await expect(assertWorkspaceCanSync(personalId)).resolves.toBeUndefined()
+
+  // Team signs in as Bob: neither notebook reaches the shared sign-in.
+  beginProviderSignIn('dropbox')
+  await team.dropboxState.updateDropboxState({ accountId: 'bob' })
+  finishProviderSignIn('dropbox', 'bob')
+  await expect(pushToSyncAndRefresh(false, personalId)).rejects.toThrow('Reconnect Personal')
+  await expect(assertWorkspaceCanSync(teamId)).rejects.toThrow('another account than Personal uses')
   expect(fetchSpy).not.toHaveBeenCalled()
+})
+
+it('refuses two notebooks on the same or nested target of one account', async () => {
+  const values = new Map<string, string>([['rivolo.connection-account.onedrive', 'alice']])
+  Object.assign(window, {
+    localStorage: {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => { values.set(key, value) },
+      removeItem: (key: string) => { values.delete(key) },
+    },
+  })
+  const { useWorkspaceStore, getWorkspaceProviders, assertWorkspaceCanSync, findNotebookTargetConflict } = await loadRuntime()
+  await useWorkspaceStore.getState().initialize()
+  const personalId = useWorkspaceStore.getState().activeId
+  await useWorkspaceStore.getState().selectView('team')
+  const teamId = useWorkspaceStore.getState().activeId
+  const personal = getWorkspaceProviders(personalId)
+  await personal.oneDriveState.updateOneDriveFilePath('/Rivolo')
+  await personal.oneDriveState.updateOneDriveState({ connected: true, accountId: 'alice' })
+  await personal.sync.setActiveProviderId('onedrive')
+
+  expect(await findNotebookTargetConflict('onedrive', '/Rivolo/Team')).toContain('Personal already syncs with this OneDrive folder')
+  expect(await findNotebookTargetConflict('onedrive', '/rivolo')).toContain('Personal already syncs')
+  expect(await findNotebookTargetConflict('onedrive', '/Team')).toBeNull()
+
+  const team = getWorkspaceProviders(teamId)
+  await team.oneDriveState.updateOneDriveFilePath('/Rivolo/Shared')
+  await team.oneDriveState.updateOneDriveState({ connected: true, accountId: 'alice' })
+  await team.sync.setActiveProviderId('onedrive')
+  await expect(assertWorkspaceCanSync(teamId)).rejects.toThrow('Choose a separate folder for each workspace')
 })
