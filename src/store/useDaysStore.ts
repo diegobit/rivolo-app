@@ -393,7 +393,8 @@ useWorkspaceStore.subscribe((state, previous) => {
     days: [],
     activeDay: null,
     loaded: false,
-    loading: false,
+    // The next Timeline loads immediately; it must not show the empty state.
+    loading: true,
     loadingMore: false,
     hasMorePast: false,
     loadError: null,

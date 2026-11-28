@@ -8,6 +8,8 @@ type EmptyStateHeroProps = {
   buttonPrimaryClassName: string
   onStartToday: () => void
   heroLogoRef: MutableRefObject<HTMLImageElement | null>
+  // The AIT Personal workspace is not a team space, so it gets its own copy.
+  personalWorkspace?: boolean
 }
 
 export default function EmptyStateHero({
@@ -16,6 +18,7 @@ export default function EmptyStateHero({
   buttonPrimaryClassName,
   onStartToday,
   heroLogoRef,
+  personalWorkspace = false,
 }: EmptyStateHeroProps) {
   const identity = useSettingsStore((state) => state.appIdentity)
 
@@ -28,7 +31,12 @@ export default function EmptyStateHero({
         <AppLogo identity={identity} size="hero" logoRef={heroLogoRef} animating={isLogoAnimating} />
       </div>
       <div className="hero-copy max-w-[550px] space-y-4" style={{ fontFamily: heroFontFamily }}>
-        {identity === 'ait' ? (
+        {identity === 'ait' && personalWorkspace ? (
+          <>
+            <p className="text-2xl text-slate-600">Your own daily flow.</p>
+            <p className="text-2xl text-slate-600">Personal notes stay yours.</p>
+          </>
+        ) : identity === 'ait' ? (
           <>
             <p className="text-2xl text-slate-600">Your team’s daily flow.</p>
             <p className="text-2xl text-slate-600">Add your voice to the day.</p>

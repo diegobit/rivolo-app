@@ -45,7 +45,7 @@ export default function WorkspaceBadge({ view, identity, personalColor, size = '
       <span key={animateKey} className={`grid place-items-center ${animateKey ? 'workspace-badge-enter' : ''}`}>
         {view === 'personal' && <PersonGlyph />}
         {view === 'team' && (artwork
-          ? <img src="/ait-brain.svg" alt="" className={`ait-brain ${size === 'trigger' ? 'h-[22px]' : 'h-[19px]'} w-auto`} />
+          ? <img src="/ait-brain.svg" alt="" className={`ait-brain ${size === 'trigger' ? 'h-[19px]' : 'h-[16px]'} w-auto`} />
           : <TeamGlyph />)}
         {view === 'all' && <BlendGlyph />}
       </span>

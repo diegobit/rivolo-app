@@ -5,6 +5,9 @@ import MobileMenu from './app-shell/MobileMenu'
 import AttentionPopover from './app-shell/AttentionPopover'
 import ShortcutsPopover from './app-shell/ShortcutsPopover'
 import AppLogo from './AppLogo'
+import { SYNC_PROVIDER_LABELS } from '../lib/syncState'
+
+const DISCONNECTED_SYNC_STATUS = { connected: false, targetName: null, localDirty: false }
 import WorkspaceChooser from './workspaces/WorkspaceChooser'
 import { useWorkspaceStore } from '../lib/workspaceRuntime'
 import { fixedWorkspacesEnabled } from '../lib/deploymentPolicy'
@@ -71,6 +74,7 @@ export default function AppShell() {
   const tabSync = useTabSyncState()
   useDatabaseLifecycle()
   const workspaceStatus = useWorkspaceStore((state) => state.status)
+  const [workspaceSheetOpen, setWorkspaceSheetOpen] = useState(false)
   const workspaceView = useWorkspaceStore((state) => state.view)
   const initializeWorkspaces = useWorkspaceStore((state) => state.initialize)
   useEffect(() => {
@@ -409,7 +413,10 @@ export default function AppShell() {
   }, [chatPanelOpen, isAllView, isNarrowViewportMode, mode, setChatPanelOpen, setMode])
 
   useKeyboardOffsetCssVar()
-  useAutoSync(syncStatus, activeProvider)
+  // Without a verified workspace mapping, nothing syncs: the notebook behind
+  // the shell may not be the one the person expects.
+  const workspaceSyncBlocked = workspaceStatus === 'loading' || workspaceStatus === 'error'
+  useAutoSync(workspaceSyncBlocked ? DISCONNECTED_SYNC_STATUS : syncStatus, workspaceSyncBlocked ? null : activeProvider)
 
   useEffect(() => {
     if (!showShortcuts) return
@@ -429,6 +436,7 @@ export default function AppShell() {
 
       if (hasPrimaryModifier && !event.altKey && !event.shiftKey && key === 's') {
         event.preventDefault()
+        if (isAllView || workspaceSyncBlocked) return
         void pushToSyncAndRefresh()
         return
       }
@@ -457,7 +465,7 @@ export default function AppShell() {
       }
 
       if (hasPrimaryModifier && event.shiftKey && !event.altKey && key === 's') {
-        if (!isDesktopHome) return
+        if (!isDesktopHome || isAllView) return
         event.preventDefault()
         if (mode === 'chat') {
           const moveFocus = isFocusOwnedByCard('chat')
@@ -472,7 +480,7 @@ export default function AppShell() {
 
     window.addEventListener('keydown', handleKeydown, true)
     return () => window.removeEventListener('keydown', handleKeydown, true)
-  }, [isAllView, isDesktopHome, isHome, mode, setMode])
+  }, [isAllView, isDesktopHome, isHome, mode, setMode, workspaceSyncBlocked])
 
   useEffect(() => {
     if (!isDesktopHome) return
@@ -508,7 +516,8 @@ export default function AppShell() {
     })
   }, [isHome, isNarrowViewportMode, mode])
 
-  const showWorkspaceChooser = fixedWorkspacesEnabled() && (workspaceStatus === 'ready' || workspaceStatus === 'needs-role')
+  // The chooser belongs to the timeline title; Settings has its own rows.
+  const showWorkspaceChooser = isHome && fixedWorkspacesEnabled() && (workspaceStatus === 'ready' || workspaceStatus === 'needs-role')
   const logoLink = (
     <NavLink
       to="/"
@@ -539,9 +548,17 @@ export default function AppShell() {
     </NavLink>
   )
   const titleControl = showWorkspaceChooser ? (
-    <div className="relative z-10 flex items-center justify-self-center">
+    <div className="workspace-title relative z-10 flex items-center justify-self-center">
       {logoLink}
-      <WorkspaceChooser identity={appIdentity} narrow={isNarrowViewportMode} shortcutEnabled={isHome} />
+      <WorkspaceChooser
+        identity={appIdentity}
+        narrow={isNarrowViewportMode}
+        shortcutEnabled={isHome}
+        onSheetOpenChange={setWorkspaceSheetOpen}
+        existingNotebook={activeProvider
+          ? [SYNC_PROVIDER_LABELS[activeProvider], syncStatus.targetName].filter(Boolean).join(' · ')
+          : 'On this device only'}
+      />
     </div>
   ) : logoLink
 
@@ -632,7 +649,7 @@ export default function AppShell() {
             {showSettingsButton && (
               <NavLink
                 to="/settings"
-                className={`${topIconButton} hero-ui-fade-up`}
+                className={`${topIconButton} hero-ui-fade-up ${showWorkspaceChooser ? 'workspace-hero-visible' : ''}`}
                 aria-label="Settings"
                 onClick={() => {
                   sessionStorage.setItem('timeline-scroll', String(window.scrollY))
@@ -704,7 +721,7 @@ export default function AppShell() {
       )}
 
       <main
-        inert={tabSync.databaseStale || mobileMenuOpen}
+        inert={tabSync.databaseStale || mobileMenuOpen || workspaceSheetOpen}
         className={`app-main mx-auto flex min-h-screen w-full flex-col gap-4 ${
           tabSync.databaseStale ? 'pt-4' : 'pt-0 sm:pt-20'
         } sm:w-[min(96%,var(--timeline-width,720px))] ${
@@ -736,8 +753,10 @@ export default function AppShell() {
               onNavigate={() => {
                 sessionStorage.setItem('timeline-scroll', String(window.scrollY))
               }}
+              readOnlyView={isAllView}
             />
           ) : null}
+          showVeil={!isAllView}
           showScrollToToday={showScrollToToday && !isMobileChatOverlayUp}
           showLauncherButtons={showLauncherButtons}
           launcherSpread={launcherSpread}

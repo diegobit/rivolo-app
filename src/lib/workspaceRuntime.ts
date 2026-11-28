@@ -208,7 +208,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       const nextId = view === 'all' ? activeId : workspaceIdForRole(registry, view)
       set({ switching: true })
       try {
-        if (nextId !== activeId) {
+        // Leaving an editor, even for All on the same notebook, saves its
+        // typed text first so the next view reads it.
+        if (current !== 'all') {
           await runWorkspaceLeaveHooks(activeId)
           await getWorkspaceStorage(activeId).database.flushDatabaseSave()
         }
@@ -263,4 +265,48 @@ export const isProviderUsedByOtherWorkspace = async (workspaceId: string, provid
     if (connected) return true
   }
   return false
+}
+
+// Provider credentials are shared by every workspace on this device until
+// separate sign-ins ship. Record whose account the shared sign-in belongs to,
+// and pause any notebook bound to a different account.
+const connectionAccountKey = (provider: SyncProviderId) => `rivolo.connection-account.${provider}`
+
+const readProviderAccount = async (workspaceId: string, provider: SyncProviderId) => {
+  const providers = getWorkspaceProviders(workspaceId)
+  if (provider === 'onedrive') return (await providers.oneDriveState.getOneDriveState()).accountId
+  if (provider === 'dropbox') return (await providers.dropboxState.getDropboxState()).accountId
+  return (await providers.googleDriveState.getGoogleDriveState()).accountId
+}
+
+export const recordProviderSignIn = async (workspaceId: string, provider: SyncProviderId) => {
+  const account = await readProviderAccount(workspaceId, provider)
+  try {
+    if (account) window.localStorage.setItem(connectionAccountKey(provider), account)
+    else window.localStorage.removeItem(connectionAccountKey(provider))
+  } catch {
+    // Without storage the account check below has nothing to compare.
+  }
+}
+
+const assertProviderAccount = async (workspaceId: string, provider: SyncProviderId) => {
+  let signedIn: string | null = null
+  try {
+    signedIn = window.localStorage.getItem(connectionAccountKey(provider))
+  } catch {
+    return
+  }
+  const bound = await readProviderAccount(workspaceId, provider)
+  if (!signedIn || !bound || signedIn === bound) return
+  const role = workspaceRoleOf(useWorkspaceStore.getState().registry, workspaceId)
+  const label = provider === 'onedrive' ? 'OneDrive' : provider === 'dropbox' ? 'Dropbox' : 'Google Drive'
+  throw new Error(`${label} is now signed in with another account. Reconnect ${role === 'team' ? 'Team' : role === 'personal' ? 'Personal' : 'this notebook'} to keep syncing it.`)
+}
+
+// Every sync run checks that its notebook is its own and still reachable
+// with the device's provider sign-in.
+export const assertWorkspaceCanSync = async (workspaceId: string) => {
+  const provider = await getWorkspaceProviders(workspaceId).sync.getActiveProviderId()
+  if (!provider) return
+  await assertProviderAccount(workspaceId, provider)
 }

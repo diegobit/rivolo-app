@@ -27,8 +27,8 @@ import { addDays, formatHumanDate, getTodayId, parseDayId } from '../lib/dates'
 import { SEARCH_FILTER_LABELS } from '../lib/searchFilters'
 import { debugLog, startDebugTimer } from '../lib/debugLogs'
 import type { Day, DaySearchResult, SearchFilter } from '../lib/dayRepository'
-import { getActiveWorkspaceStorage, getWorkspaceProviders, useWorkspaceStore, workspaceRoleOf } from '../lib/workspaceRuntime'
-import { takeWorkspaceDayRequest } from '../lib/workspacePresentation'
+import { getActiveWorkspaceStorage, getWorkspaceProviders, registerWorkspaceLeaveHook, useWorkspaceStore, workspaceRoleOf } from '../lib/workspaceRuntime'
+import { rememberWorkspaceScroll, takeWorkspaceDayRequest, takeWorkspaceScroll } from '../lib/workspacePresentation'
 import { searchDaysInMemory } from '../lib/notesCore'
 import { useSearchAuthors } from './timeline/useSearchAuthors'
 import { buttonPrimary } from '../lib/ui'
@@ -648,8 +648,8 @@ export default function Timeline() {
 
   const handleAutoPush = useCallback(async () => {
     if (!canSync || !navigator.onLine) return
-    scheduleAutoPushToSync()
-  }, [canSync])
+    scheduleAutoPushToSync(workspace.id)
+  }, [canSync, workspace.id])
 
   const clearDateError = useCallback((dayId: string) => {
     setDateErrors((state) => {
@@ -730,6 +730,17 @@ export default function Timeline() {
     [hiddenDeleteDayIds, searchResults],
   )
   const hasNoNotes = !loading && !loadError && visibleDays.length === 0
+  // Local loads, such as a workspace switch, usually finish before a notice
+  // would help; show it only when loading takes a moment.
+  const [showLoadingNotice, setShowLoadingNotice] = useState(false)
+  useEffect(() => {
+    if (!loading) {
+      setShowLoadingNotice(false)
+      return
+    }
+    const timer = window.setTimeout(() => setShowLoadingNotice(true), 300)
+    return () => window.clearTimeout(timer)
+  }, [loading])
 
   // Keep the card's contents intact while it fades out; timeline highlighting
   // and search requests still depend on the current mode.
@@ -1372,12 +1383,22 @@ export default function Timeline() {
     setMode,
   })
 
-  // A source tag in All opens this notebook on its day.
+  // Leaving this notebook remembers where it was; reopening it returns there,
+  // unless a source tag in All asked for a specific day.
+  const restoredWorkspacePosition = useRef(false)
+  useEffect(() => registerWorkspaceLeaveHook((workspaceId) => {
+    if (workspaceId === workspace.id) rememberWorkspaceScroll(workspace.id, window.scrollY)
+  }), [workspace.id])
   const daysLoaded = useDaysStore((state) => state.loaded)
   useEffect(() => {
-    if (!daysLoaded || loading) return
+    if (!daysLoaded || loading || restoredWorkspacePosition.current) return
+    restoredWorkspacePosition.current = true
     const dayId = takeWorkspaceDayRequest(workspaceRoleOf(useWorkspaceStore.getState().registry, workspace.id))
-    if (!dayId) return
+    if (!dayId) {
+      const scrollY = takeWorkspaceScroll(workspace.id)
+      if (scrollY !== null) requestAnimationFrame(() => window.scrollTo(0, scrollY))
+      return
+    }
     void (async () => {
       if (!days.some((day) => day.dayId === dayId)) {
         if (!(await workspace.days.getDay(dayId))) return
@@ -2113,7 +2134,7 @@ export default function Timeline() {
         </p>
       )}
       {/* Loading States */}
-      {loading && (
+      {showLoadingNotice && (
         <section className="rounded-2xl border border-dashed border-slate-200 bg-white/60 p-6 text-sm text-slate-500">
           Loading days...
         </section>
@@ -2126,6 +2147,7 @@ export default function Timeline() {
           buttonPrimaryClassName={buttonPrimary}
           onStartToday={handleEmptyCta}
           heroLogoRef={heroLogoRef}
+          personalWorkspace={workspaceRoleOf(useWorkspaceStore.getState().registry, workspace.id) === 'personal'}
         />
       )}
 

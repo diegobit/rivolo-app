@@ -24,13 +24,17 @@ import { compareSourceDays, mergeWorkspacePages, type SourceCursor, type SourceD
 const PAGE_SIZE = 20
 const ROLES: WorkspaceRole[] = ['personal', 'team']
 
+// Matches the day titles in the editable timeline.
+const MAX_WEEKDAY_OFFSET = 14
+
 const dayHeading = (dayId: string, todayId: string) => {
   const diff = Math.round((parseDayId(dayId).getTime() - parseDayId(todayId).getTime()) / 86_400_000)
-  const humanDate = formatHumanDate(dayId, todayId, { includeRelativeLabel: false, includeWeekday: Math.abs(diff) <= 6 })
+  const humanDate = formatHumanDate(dayId, todayId, { includeRelativeLabel: false, includeWeekday: Math.abs(diff) <= MAX_WEEKDAY_OFFSET })
+  const [datePart, weekdayPart] = humanDate.split(', ')
   const relative = dayId === todayId ? 'Today'
     : dayId === addDays(todayId, -1) ? 'Yesterday'
       : dayId === addDays(todayId, 1) ? 'Tomorrow' : null
-  return { relative, humanDate, size: relative === 'Today' ? 'text-[1.8rem]' : relative ? 'text-[1.5rem]' : 'text-[1.3rem]' }
+  return { relative, humanDate, datePart, weekdayPart, size: relative === 'Today' ? 'text-[1.8rem]' : relative ? 'text-[1.5rem]' : 'text-[1.3rem]' }
 }
 
 // A read projection of both notebooks. It never writes: no editor mounts, and
@@ -120,7 +124,7 @@ export default function AllWorkspacesTimeline() {
           <rect x="4" y="10" width="16" height="11" rx="2" />
           <path d="M8 10V7a4 4 0 0 1 8 0v3" />
         </svg>
-        Read-only · open a tag to edit
+        Read-only · open Personal or Team to edit
       </p>
       {loading && entries.length === 0 && (
         <p className="py-16 text-center text-sm text-[var(--theme-text-muted)]" role="status">Loading notes…</p>
@@ -130,19 +134,26 @@ export default function AllWorkspacesTimeline() {
       )}
       {entries.map(({ role, day }) => {
         const heading = dayHeading(day.dayId, todayId)
-        const label = `Open ${WORKSPACE_LABELS[role].name} on ${heading.relative ?? heading.humanDate}`
+        const label = heading.relative
+          ? `Open ${WORKSPACE_LABELS[role].name}, ${heading.relative}`
+          : `Open ${WORKSPACE_LABELS[role].name} on ${heading.humanDate}`
+        const future = day.dayId > todayId
         const lines = day.contentMd.replace(/\n+$/, '').split('\n')
         return (
           <article
             key={`${role}:${day.dayId}`}
             aria-label={`${WORKSPACE_LABELS[role].name}, ${heading.relative ? `${heading.relative}, ` : ''}${heading.humanDate}`}
-            className="day-editor-card relative rounded-[4px] border border-slate-200/60 bg-white p-4 [box-shadow:var(--theme-card-shadow)] max-sm:rounded-none max-sm:border-x-0"
+            className={`day-editor-card relative rounded-[4px] border p-4 max-sm:rounded-none max-sm:border-x-0 ${future
+              ? 'day-editor-card-future border-dashed border-slate-200/60 bg-white/70 [box-shadow:var(--theme-card-shadow-soft)]'
+              : 'border-slate-200/60 bg-white [box-shadow:var(--theme-card-shadow)]'}`}
           >
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-              <h3 className={`day-title ${heading.size} ${day.dayId > todayId ? 'opacity-70' : ''}`} style={{ fontFamily: titleFontFamily }}>
+              <h3 className={`day-title ${heading.size} ${future ? 'opacity-70' : ''}`} style={{ fontFamily: titleFontFamily }}>
                 {heading.relative
                   ? <><span className="font-bold text-[var(--theme-title)]">{heading.relative}</span><span className="ml-2 font-normal text-[var(--theme-title-muted)]">{heading.humanDate}</span></>
-                  : <span className="font-bold text-[var(--theme-title)]">{heading.humanDate}</span>}
+                  : heading.weekdayPart
+                    ? <><span className="font-bold text-[var(--theme-title)]">{heading.datePart}</span><span className="ml-2 font-normal text-[var(--theme-title-muted)]">{heading.weekdayPart}</span></>
+                    : <span className="font-bold text-[var(--theme-title)]">{heading.humanDate}</span>}
               </h3>
               <WorkspaceTag view={role} personalColor={personalColor} label={label} onClick={() => void openSource(role, day.dayId)} />
             </div>

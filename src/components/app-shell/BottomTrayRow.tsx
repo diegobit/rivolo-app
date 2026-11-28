@@ -11,6 +11,7 @@ type BottomTrayRowProps = {
   mobileMenu: ReactNode
   showScrollToToday: boolean
   onScrollToToday: () => void
+  showVeil?: boolean
 }
 
 export default function BottomTrayRow({
@@ -24,6 +25,7 @@ export default function BottomTrayRow({
   mobileMenu,
   showScrollToToday,
   onScrollToToday,
+  showVeil = true,
 }: BottomTrayRowProps) {
   const [selection, setSelection] = useState({ mode, position: mode === 'chat' ? 'chat' : 'search', slides: false })
   if (selection.mode !== mode) {
@@ -66,7 +68,7 @@ export default function BottomTrayRow({
       {/* The veil fades content out under the full-width composer on phones. The
           desktop launcher capsule is opaque and floats on its own, so there the
           timeline runs to the bottom edge unveiled. */}
-      {!showLauncherButtons && (
+      {!showLauncherButtons && showVeil && (
         <>
           <div
             className="app-shell-fixed-right-aware bottom-tray-blur hero-ui-fade-down pointer-events-none fixed left-0 z-20 [mask-image:linear-gradient(to_bottom,transparent_0%,rgba(0,0,0,0.6)_18%,black_72%)]"

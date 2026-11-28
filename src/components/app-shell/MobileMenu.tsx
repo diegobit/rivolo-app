@@ -27,6 +27,8 @@ type MobileMenuProps = {
   attentionItems: AttentionItem[]
   onDismissSetupNotice: (noticeId: SetupNoticeId) => void
   onNavigate: () => void
+  // All is read-only: no chat, search or sync controls for a hidden notebook.
+  readOnlyView?: boolean
 }
 
 const MENU_MODES = [
@@ -83,6 +85,7 @@ export default function MobileMenu({
   attentionItems,
   onDismissSetupNotice,
   onNavigate,
+  readOnlyView = false,
 }: MobileMenuProps) {
   const mode = useUIStore((state) => state.mode)
   const chatSending = useUIStore((state) => state.chatSending)
@@ -504,7 +507,7 @@ export default function MobileMenu({
               </div>
             )}
 
-            <SegmentedCapsule
+            {!readOnlyView && <SegmentedCapsule
               className="mb-3"
               label="Mode"
               value={mode === 'search' ? 'search' : 'chat'}
@@ -525,10 +528,10 @@ export default function MobileMenu({
                   setChatPanelOpen(true)
                 }
               }}
-            />
+            />}
 
-            <div className={`grid items-start gap-2 py-1 ${activeSyncProvider === 'onedrive' ? 'grid-cols-4' : 'grid-cols-3'}`}>
-              <button
+            <div className={`grid items-start gap-2 py-1 ${readOnlyView ? 'grid-cols-2' : activeSyncProvider === 'onedrive' ? 'grid-cols-4' : 'grid-cols-3'}`}>
+              {!readOnlyView && <button
                 type="button"
                 className={menuTileClass}
                 aria-label={chatSending ? 'Clear chat (response in progress)' : 'Clear chat'}
@@ -544,8 +547,8 @@ export default function MobileMenu({
                 </span>
                 <span className={menuTileLabelClass}>Clear chat</span>
                 {chatSending && <span className={menuTileMetaClass}>Replying…</span>}
-              </button>
-              {(activeSyncProvider === 'onedrive' || syncStatus.daily) && (
+              </button>}
+              {!readOnlyView && (activeSyncProvider === 'onedrive' || syncStatus.daily) && (
                 <button
                   type="button"
                   className={menuTileClass}
@@ -586,7 +589,7 @@ export default function MobileMenu({
               </Link>
             </div>
 
-            <section aria-labelledby="mobile-menu-sync-title" className="mt-3">
+            {!readOnlyView && <section aria-labelledby="mobile-menu-sync-title" className="mt-3">
               <h2
                 id="mobile-menu-sync-title"
                 className="mb-1.5 px-1 text-[11px] font-semibold uppercase tracking-wide text-[var(--theme-text-muted)]"
@@ -618,7 +621,7 @@ export default function MobileMenu({
                   </Link>
                 )
               )}
-            </section>
+            </section>}
           </div>
         </div>,
         document.body,

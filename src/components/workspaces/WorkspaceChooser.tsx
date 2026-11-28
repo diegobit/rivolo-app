@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as 
 import { createPortal } from 'react-dom'
 import type { AppIdentity } from '../../lib/appIdentity'
 import { isApplePlatform } from '../../lib/device'
+import { lockPageScroll } from '../../lib/pageScrollLock'
 import { isWorkspaceShortcut, WORKSPACE_LABELS, workspaceShortcutLabel } from '../../lib/workspacePresentation'
 import { useWorkspaceStore, type WorkspaceRole, type WorkspaceView } from '../../lib/workspaceRuntime'
 import WorkspaceBadge from './WorkspaceBadge'
@@ -14,9 +15,13 @@ type WorkspaceChooserProps = {
   narrow: boolean
   // The shortcut only opens the chooser on the timeline.
   shortcutEnabled: boolean
+  // The phone sheet is modal: the shell makes the page behind it inert.
+  onSheetOpenChange?: (open: boolean) => void
+  // A one-line summary of the existing notebook, shown in the role prompt.
+  existingNotebook?: string
 }
 
-export default function WorkspaceChooser({ identity, narrow, shortcutEnabled }: WorkspaceChooserProps) {
+export default function WorkspaceChooser({ identity, narrow, shortcutEnabled, onSheetOpenChange, existingNotebook }: WorkspaceChooserProps) {
   const status = useWorkspaceStore((state) => state.status)
   const view = useWorkspaceStore((state) => state.view)
   const registry = useWorkspaceStore((state) => state.registry)
@@ -27,6 +32,7 @@ export default function WorkspaceChooser({ identity, narrow, shortcutEnabled }: 
   const [open, setOpen] = useState(false)
   const [announcement, setAnnouncement] = useState('')
   const [roleError, setRoleError] = useState<string | null>(null)
+  const [assigning, setAssigning] = useState(false)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
   const optionRefs = useRef(new Map<WorkspaceView, HTMLButtonElement>())
@@ -49,6 +55,7 @@ export default function WorkspaceChooser({ identity, narrow, shortcutEnabled }: 
 
   const assignRole = useCallback(async (role: WorkspaceRole) => {
     setRoleError(null)
+    setAssigning(true)
     try {
       await assignLegacyRole(role)
       close(true)
@@ -56,8 +63,37 @@ export default function WorkspaceChooser({ identity, narrow, shortcutEnabled }: 
     } catch (error) {
       console.error('[Workspaces] role assignment failed', { error })
       setRoleError('Could not set up workspaces. Your notes are unchanged. Try again.')
+    } finally {
+      setAssigning(false)
     }
   }, [assignLegacyRole, close])
+
+  const sheetOpen = open && narrow
+  useEffect(() => {
+    onSheetOpenChange?.(sheetOpen)
+    if (!sheetOpen) return
+    // An editor keyboard would cover the sheet; close it and hold the page still.
+    if (document.activeElement instanceof HTMLElement && document.activeElement.closest('.cm-editor')) {
+      document.activeElement.blur()
+    }
+    const unlock = lockPageScroll()
+    return () => {
+      unlock()
+      onSheetOpenChange?.(false)
+    }
+  }, [onSheetOpenChange, sheetOpen])
+
+  // Escape closes the chooser wherever focus is while it is open.
+  useEffect(() => {
+    if (!open) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      event.preventDefault()
+      close(true)
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [close, open])
 
   // Focus the current workspace when the chooser opens.
   useEffect(() => {
@@ -72,8 +108,9 @@ export default function WorkspaceChooser({ identity, narrow, shortcutEnabled }: 
     return () => cancelAnimationFrame(frame)
   }, [needsRole, open, view])
 
+  // The desktop menu closes on an outside press; the phone sheet uses its scrim.
   useEffect(() => {
-    if (!open) return
+    if (!open || narrow) return
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null
       if (!target || panelRef.current?.contains(target) || triggerRef.current?.contains(target)) return
@@ -81,14 +118,14 @@ export default function WorkspaceChooser({ identity, narrow, shortcutEnabled }: 
     }
     document.addEventListener('pointerdown', handlePointerDown)
     return () => document.removeEventListener('pointerdown', handlePointerDown)
-  }, [close, open])
+  }, [close, narrow, open])
 
   useEffect(() => {
     if (!shortcutEnabled || (status !== 'ready' && !needsRole)) return
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat || event.isComposing || !isWorkspaceShortcut(event)) return
-      // Another dialog owns the keyboard.
-      if (document.querySelector('[aria-modal="true"]')) return
+      // Another dialog or popover owns the keyboard.
+      if (document.querySelector('[aria-modal="true"], [role="dialog"]')) return
       event.preventDefault()
       setOpen(true)
     }
@@ -103,6 +140,26 @@ export default function WorkspaceChooser({ identity, narrow, shortcutEnabled }: 
       event.preventDefault()
       event.stopPropagation()
       close(true)
+      return
+    }
+    if (event.key === 'Tab') {
+      if (!narrow) {
+        // The menu is one stop: Tab moves on and closes it.
+        close(false)
+        return
+      }
+      // The sheet is modal: keep focus inside it.
+      const focusable = [...(panelRef.current?.querySelectorAll<HTMLElement>('button:not([disabled])') ?? [])]
+      if (!focusable.length) return
+      const first = focusable[0]
+      const last = focusable[focusable.length - 1]
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault()
+        last.focus()
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault()
+        first.focus()
+      }
       return
     }
     if (needsRole || event.nativeEvent.isComposing) return
@@ -143,6 +200,7 @@ export default function WorkspaceChooser({ identity, narrow, shortcutEnabled }: 
             type="button"
             role="menuitemradio"
             aria-checked={selected}
+            tabIndex={narrow || selected ? 0 : -1}
             disabled={switching}
             onClick={() => void choose(candidate)}
             className={`grid min-h-12 w-full grid-cols-[auto_minmax(0,1fr)_auto_1rem] items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)] ${
@@ -154,14 +212,14 @@ export default function WorkspaceChooser({ identity, narrow, shortcutEnabled }: 
               <span className="font-medium text-[var(--theme-text)] [overflow-wrap:anywhere]">{WORKSPACE_LABELS[candidate].name}</span>
               <span className="text-xs text-[var(--theme-text-muted)]">{WORKSPACE_LABELS[candidate].detail}</span>
             </span>
-            {!narrow && <kbd className="text-[11px] text-[var(--theme-text-subtle)]" aria-hidden="true">{index + 1}</kbd>}
+            {!narrow && <kbd className="text-[11px] text-[var(--theme-text-muted)]" aria-hidden="true">{index + 1}</kbd>}
             {narrow && <span aria-hidden="true" />}
-            <span aria-hidden="true" className={`text-sm text-[var(--theme-accent-text)] ${selected ? 'visible' : 'invisible'}`}>✓</span>
+            <span aria-hidden="true" className={`text-sm font-semibold text-[var(--theme-accent-muted-text)] ${selected ? 'visible' : 'invisible'}`}>✓</span>
           </button>
         )
       })}
       {!narrow && (
-        <p className="px-2.5 pb-1 pt-1.5 text-[11px] text-[var(--theme-text-subtle)]">
+        <p className="px-2.5 pb-1 pt-1.5 text-[11px] text-[var(--theme-text-muted)]">
           {shortcut} opens this menu · 1–3 to choose
         </p>
       )}
@@ -175,14 +233,20 @@ export default function WorkspaceChooser({ identity, narrow, shortcutEnabled }: 
         <p className="mt-1 text-sm leading-5 text-[var(--theme-text-muted)]">
           Rivolo now keeps Personal and Team notes apart. Your current notes and their sync stay as they are. The other workspace starts empty.
         </p>
+        {existingNotebook && (
+          <p className="mt-2 rounded-lg bg-[var(--theme-surface-soft)] px-2.5 py-1.5 text-xs text-[var(--theme-text-muted)]">
+            Current notebook: <span className="font-medium text-[var(--theme-text-soft)]">{existingNotebook}</span>
+          </p>
+        )}
       </div>
       <div className="grid grid-cols-2 gap-2">
         {(['personal', 'team'] as const).map((role) => (
           <button
             key={role}
             type="button"
+            disabled={assigning}
             onClick={() => void assignRole(role)}
-            className="flex min-h-12 items-center justify-center gap-2 rounded-xl border border-[var(--theme-border)] bg-[var(--theme-surface)] px-3 text-sm font-medium text-[var(--theme-text)] transition hover:bg-[var(--theme-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)]"
+            className="flex min-h-12 items-center justify-center gap-2 rounded-xl border border-[var(--theme-border)] bg-[var(--theme-surface)] px-3 text-sm font-medium text-[var(--theme-text)] transition hover:bg-[var(--theme-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)] disabled:cursor-wait disabled:opacity-60"
           >
             <WorkspaceBadge view={role} identity={identity} personalColor={personalColor} size="option" />
             {WORKSPACE_LABELS[role].name}
@@ -197,10 +261,11 @@ export default function WorkspaceChooser({ identity, narrow, shortcutEnabled }: 
 
   return (
     <>
+      <span aria-hidden="true" className="workspace-times relative z-10 px-0.5 text-xs text-[var(--theme-text-subtle)]">×</span>
       <button
         ref={triggerRef}
         type="button"
-        className="workspace-trigger relative z-10 inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-xl px-1.5 text-[var(--theme-text-subtle)] transition hover:text-[var(--theme-text-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)]"
+        className="workspace-trigger relative z-10 inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-xl px-1.5 motion-reduce:transition-none text-[var(--theme-text-subtle)] transition hover:text-[var(--theme-text-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)]"
         aria-haspopup={needsRole ? 'dialog' : 'menu'}
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
@@ -214,13 +279,17 @@ export default function WorkspaceChooser({ identity, narrow, shortcutEnabled }: 
           setOpen(true)
         }}
       >
-        <span aria-hidden="true" className="workspace-times text-xs">×</span>
-        {needsRole
-          ? <WorkspaceBadge view="all" identity={identity} personalColor={personalColor} />
-          : <WorkspaceBadge view={view} identity={identity} personalColor={personalColor} animateKey={view} />}
+        <span className="relative">
+          {needsRole
+            ? <WorkspaceBadge view="all" identity={identity} personalColor={personalColor} />
+            : <WorkspaceBadge view={view} identity={identity} personalColor={personalColor} animateKey={view} />}
+          {needsRole && (
+            <span aria-hidden="true" className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full border-2 border-[var(--theme-surface)] bg-[var(--theme-accent)]" />
+          )}
+        </span>
         <span
           aria-hidden="true"
-          className={`ml-px h-1.5 w-1.5 border-b-[1.5px] border-r-[1.5px] border-current opacity-80 transition-transform ${
+          className={`ml-px h-1.5 w-1.5 border-b-[1.5px] border-r-[1.5px] border-current opacity-80 transition-transform motion-reduce:transition-none ${
             open ? 'translate-y-px rotate-[225deg]' : '-translate-y-0.5 rotate-45'
           }`}
         />
@@ -236,8 +305,8 @@ export default function WorkspaceChooser({ identity, narrow, shortcutEnabled }: 
         </div>
       )}
       {open && narrow && createPortal(
-        <div className="fixed inset-0 z-[70]" onKeyDown={handlePanelKeyDown}>
-          <div className="mobile-menu-scrim absolute inset-0" aria-hidden="true" onClick={() => close(true)} />
+        <div className="fixed inset-x-0 top-0 z-[70]" style={{ bottom: 'var(--keyboard-offset, 0px)' }} onKeyDown={handlePanelKeyDown}>
+          <div className="mobile-menu-scrim absolute inset-0 motion-reduce:animate-none" aria-hidden="true" onClick={() => close(true)} />
           <div
             ref={panelRef}
             id={panelId}
@@ -246,7 +315,9 @@ export default function WorkspaceChooser({ identity, narrow, shortcutEnabled }: 
             aria-label={needsRole ? 'Set up workspaces' : 'Switch workspace'}
             className="workspace-sheet absolute inset-x-0 bottom-0 rounded-t-3xl border-t border-[var(--theme-border)] bg-[var(--theme-surface-elevated)] px-2 pt-2 shadow-[var(--theme-float-shadow)]"
           >
-            <div className="mobile-menu-grabber" aria-hidden="true" />
+            <p className="px-2.5 pb-1 pt-2 text-xs font-semibold uppercase tracking-wide text-[var(--theme-text-muted)]">
+              {needsRole ? 'Set up workspaces' : 'Workspace'}
+            </p>
             {content}
           </div>
         </div>,

@@ -13,7 +13,7 @@ import LlmSection from '../components/settings/LlmSection'
 import AttentionBanner from '../components/settings/AttentionBanner'
 import McpOAuthPendingBanner from '../components/settings/McpOAuthPendingBanner'
 import SyncSection from '../components/settings/SyncSection'
-import { getActiveWorkspaceStorage, isActiveWorkspace } from '../lib/workspaceRuntime'
+import { getActiveWorkspaceId, getActiveWorkspaceStorage, isActiveWorkspace } from '../lib/workspaceRuntime'
 import { getBodyFontChoice, getFontPreset } from '../lib/fonts'
 import { shareOrDownload } from '../lib/share'
 import { DEFAULT_DROPBOX_PATH } from '../lib/dropbox'
@@ -130,6 +130,8 @@ export default function Settings() {
   const [googleDriveFileNameDraft, setGoogleDriveFileNameDraft] = useState<string | null>(null)
   const [initialLoadDone, setInitialLoadDone] = useState(false)
   const agentAccess = useAgentAccess(online)
+  // Settings is remounted per notebook; this is the one it edits.
+  const [settingsWorkspaceId] = useState(() => getActiveWorkspaceId())
   const oauthPending = useMcpOAuthPending(online)
 
   const { provider: selectedSyncProvider, selectProvider: setSyncProviderDraft, openPanel: openSyncPanel, openRequest: syncOpenRequest } = useSyncPanelNavigation(activeProvider, initialLoadDone)
@@ -272,6 +274,7 @@ export default function Settings() {
     action: () => Promise<void>,
     requiresDisable = agentAccess.enabled,
   ) => {
+    let skipped = false
     const result = await runWithAgentAccessSafety({
       statusKnown: agentAccess.statusKnown,
       enabled: requiresDisable,
@@ -280,8 +283,16 @@ export default function Settings() {
           agentAccessDisableWarning(`This will ${actionLabel} and disable Agent access`),
         ),
       disable: agentAccess.disable,
-      action,
+      // An action that waited for confirmation never runs on another notebook.
+      action: async () => {
+        if (!isActiveWorkspace(settingsWorkspaceId)) {
+          skipped = true
+          return
+        }
+        await action()
+      },
     })
+    if (skipped) return false
     if (result === 'cancelled') {
       setSyncStatus('No changes were made.')
       return false
