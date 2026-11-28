@@ -6,7 +6,8 @@ import AttentionPopover from './app-shell/AttentionPopover'
 import ShortcutsPopover from './app-shell/ShortcutsPopover'
 import AppLogo from './AppLogo'
 import WorkspaceChooser from './workspaces/WorkspaceChooser'
-import { useWorkspaceStore } from '../lib/workspaceRuntime'
+import { useWorkspaceStore, workspaceRoleOf } from '../lib/workspaceRuntime'
+import { WORKSPACE_LABELS } from '../lib/workspacePresentation'
 import { fixedWorkspacesEnabled } from '../lib/deploymentPolicy'
 import { TIMELINE_SCROLL_TODAY_EVENT } from '../lib/timelineEvents'
 import { isApplePlatform, isPrimaryModifierPressed, preferredScrollBehavior } from '../lib/device'
@@ -72,6 +73,8 @@ export default function AppShell() {
   useDatabaseLifecycle()
   const workspaceStatus = useWorkspaceStore((state) => state.status)
   const workspaceView = useWorkspaceStore((state) => state.view)
+  const workspaceRegistry = useWorkspaceStore((state) => state.registry)
+  const activeWorkspaceId = useWorkspaceStore((state) => state.activeId)
   const initializeWorkspaces = useWorkspaceStore((state) => state.initialize)
   useEffect(() => {
     void initializeWorkspaces()
@@ -128,13 +131,17 @@ export default function AppShell() {
   const setupNotices = attentionLoaded
     ? getSetupNotices({
         aiNeedsSetup: !isProviderReady(provider, providerSettings, llmSecrets),
-        syncNeedsSetup: activeProvider === null,
+        syncNeedsSetup: activeProvider === null && (workspaceStatus !== 'ready' || workspaceView === 'team'),
         dismissed: dismissedSetupNotices,
+        syncNotice: workspaceStatus === 'ready' ? 'team' : 'default',
       })
     : []
   const attentionItems = buildAttentionItems({
     persistFailureMessage,
-    syncAttentionMessage: syncAttention?.message ?? null,
+    // Sync problems name the workspace they belong to.
+    syncAttentionMessage: syncAttention?.message
+      ? workspaceStatus === 'ready' ? `${WORKSPACE_LABELS[workspaceRoleOf(workspaceRegistry, activeWorkspaceId) ?? 'personal'].name}: ${syncAttention.message}` : syncAttention.message
+      : null,
     activeSyncProvider: activeProvider,
     setupNotices,
   })

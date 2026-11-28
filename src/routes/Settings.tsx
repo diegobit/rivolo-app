@@ -13,7 +13,10 @@ import LlmSection from '../components/settings/LlmSection'
 import AttentionBanner from '../components/settings/AttentionBanner'
 import McpOAuthPendingBanner from '../components/settings/McpOAuthPendingBanner'
 import SyncSection from '../components/settings/SyncSection'
-import { getActiveWorkspaceStorage, isActiveWorkspace } from '../lib/workspaceRuntime'
+import { findNotebookTargetConflict, getActiveWorkspaceStorage, isActiveWorkspace, useWorkspaceStore } from '../lib/workspaceRuntime'
+import { fixedWorkspacesEnabled, teamNotebookDefault } from '../lib/deploymentPolicy'
+import WorkspacesSection from '../components/settings/WorkspacesSection'
+import TeamNotebookSetup from '../components/settings/TeamNotebookSetup'
 import { getBodyFontChoice, getFontPreset } from '../lib/fonts'
 import { shareOrDownload } from '../lib/share'
 import { DEFAULT_DROPBOX_PATH } from '../lib/dropbox'
@@ -130,6 +133,9 @@ export default function Settings() {
   const [googleDriveFileNameDraft, setGoogleDriveFileNameDraft] = useState<string | null>(null)
   const [initialLoadDone, setInitialLoadDone] = useState(false)
   const agentAccess = useAgentAccess(online)
+  const workspaceStatus = useWorkspaceStore((state) => state.status)
+  const workspaceView = useWorkspaceStore((state) => state.view)
+  const workspacesReady = fixedWorkspacesEnabled() && workspaceStatus === 'ready'
   const oauthPending = useMcpOAuthPending(online)
 
   const { provider: selectedSyncProvider, selectProvider: setSyncProviderDraft, openPanel: openSyncPanel, openRequest: syncOpenRequest } = useSyncPanelNavigation(activeProvider, initialLoadDone)
@@ -342,6 +348,8 @@ export default function Settings() {
     if (selectedSyncProvider === 'onedrive') {
       try {
         const nextTarget = validateOneDriveTarget(oneDriveTarget)
+        const conflict = await findNotebookTargetConflict('onedrive', nextTarget)
+        if (conflict) throw new Error(conflict)
         if (!(await runWithAgentSafety(
           'change the sync target',
           () => oneDrive.updateFilePath(nextTarget),
@@ -354,6 +362,11 @@ export default function Settings() {
       }
     } else if (selectedSyncProvider === 'dropbox') {
       const nextPath = dropboxPath.trim() || DEFAULT_DROPBOX_PATH
+      const conflict = await findNotebookTargetConflict('dropbox', nextPath)
+      if (conflict) {
+        setSyncStatus(conflict)
+        return
+      }
       if (
         !(await runWithAgentSafety(
           'change the sync target',
@@ -606,7 +619,10 @@ export default function Settings() {
       </div>
 
       <div id="settings-sync" className="mx-3 scroll-mt-2 sm:mx-0 sm:scroll-mt-20">
+        {(() => {
+          const syncSection = (
         <SyncSection
+          embedded={workspacesReady}
           activeProvider={activeProvider}
           provider={selectedSyncProvider}
           openRequest={syncOpenRequest}
@@ -663,6 +679,20 @@ export default function Settings() {
             onRetry: agentAccess.load,
           }}
         />
+          )
+          if (!workspacesReady) return syncSection
+          const teamDefault = teamNotebookDefault()
+          return (
+            <WorkspacesSection
+              refreshKey={`${syncing}:${activeSyncStatus.lastSyncAt ?? ''}:${activeProvider ?? ''}`}
+              teamSetup={workspaceView === 'team' && !activeProvider && teamDefault
+                ? <TeamNotebookSetup notebook={teamDefault} online={online} />
+                : undefined}
+            >
+              {syncSection}
+            </WorkspacesSection>
+          )
+        })()}
       </div>
 
       <div className="mx-3 sm:mx-0">

@@ -4,6 +4,7 @@ import {
   getActiveWorkspaceId,
   getWorkspaceProviders,
   getWorkspaceStorage,
+  assertDistinctNotebook,
   isActiveWorkspace,
   registerWorkspaceLeaveHook,
   useWorkspaceStore,
@@ -118,6 +119,7 @@ export const pullFromSyncAndRefresh = async (options?: {
   const workspace = bindWorkspace()
   return enqueueSyncOperation('pull', async () => {
     requirePrimarySyncTab()
+    await assertDistinctNotebook(workspace.id)
     const force = options?.force ?? false
     if (!force) {
       const status = await workspace.sync.getActiveProviderStatus()
@@ -159,6 +161,7 @@ export const pushToSyncAndRefresh = async (force = false, workspaceId?: string) 
   const workspace = bindWorkspace(workspaceId)
   return enqueueSyncOperation('push', async () => {
     requirePrimarySyncTab()
+    await assertDistinctNotebook(workspace.id)
     const result = await workspace.sync.pushToSync(force)
     if (!workspace.isActive()) return result
     if (result.status === 'pushed' && result.localUpdated) {
@@ -306,6 +309,7 @@ export const catchUpInactiveWorkspaces = async () => {
     try {
       await enqueueSyncOperation('pull', async () => {
         if (isActiveWorkspace(id) || getTabSyncBlockReason()) return
+        await assertDistinctNotebook(id)
         const status = await sync.getActiveProviderStatus()
         if (!status.connected || !status.targetName) return
         if (status.localDirty) {

@@ -272,3 +272,74 @@ export const isProviderUsedByOtherWorkspace = async (workspaceId: string, provid
   }
   return false
 }
+
+type NotebookIdentity = { ids: string[]; path: string | null; account: string | null }
+
+const normalizePath = (path: string | null | undefined) =>
+  path ? path.trim().replace(/\/+$/, '').toLowerCase() || '/' : null
+
+const readNotebookIdentity = async (workspaceId: string, provider: SyncProviderId): Promise<NotebookIdentity> => {
+  const providers = getWorkspaceProviders(workspaceId)
+  if (provider === 'onedrive') {
+    const state = await providers.oneDriveState.getOneDriveState()
+    return { ids: [state.folderId].filter((id): id is string => Boolean(id)), path: normalizePath(state.filePath), account: state.accountId }
+  }
+  if (provider === 'dropbox') {
+    const state = await providers.dropboxState.getDropboxState()
+    return { ids: [], path: normalizePath(state.filePath), account: state.accountId }
+  }
+  const state = await providers.googleDriveState.getGoogleDriveState()
+  return { ids: [state.fileId, state.folderId].filter((id): id is string => Boolean(id)), path: null, account: state.accountId }
+}
+
+// Identical notebooks and nested folders in the same account would let one
+// workspace's sync overwrite the other's notes.
+const overlaps = (left: NotebookIdentity, right: NotebookIdentity) => {
+  if (left.ids.some((id) => right.ids.includes(id))) return true
+  if (!left.path || !right.path || !left.path.startsWith('/') || !right.path.startsWith('/')) {
+    return Boolean(left.path && left.path === right.path && left.account === right.account)
+  }
+  if (left.account && right.account && left.account !== right.account) return false
+  const [shorter, longer] = left.path.length <= right.path.length ? [left.path, right.path] : [right.path, left.path]
+  return longer === shorter || longer.startsWith(`${shorter}/`)
+}
+
+const otherWorkspaceIds = (workspaceId: string) => {
+  const { registry } = useWorkspaceStore.getState()
+  if (!registry) return []
+  return (['personal', 'team'] as const)
+    .map((role) => workspaceIdForRole(registry, role))
+    .filter((id) => id !== workspaceId)
+}
+
+const conflictMessage = (workspaceId: string, provider: SyncProviderId) => {
+  const role = workspaceRoleOf(useWorkspaceStore.getState().registry, workspaceId)
+  const other = role === 'team' ? 'Personal' : 'Team'
+  return `${other} already syncs with this ${provider === 'onedrive' ? 'OneDrive folder' : provider === 'dropbox' ? 'Dropbox location' : 'Google Drive notebook'}. Choose a separate folder for each workspace.`
+}
+
+// Checks a target typed for the shown workspace against the other one.
+export const findNotebookTargetConflict = async (provider: SyncProviderId, target: string) => {
+  const workspaceId = getActiveWorkspaceId()
+  const candidate: NotebookIdentity = {
+    ids: target.startsWith('/drives/') ? [target] : [],
+    path: normalizePath(target),
+    account: null,
+  }
+  for (const otherId of otherWorkspaceIds(workspaceId)) {
+    if ((await getWorkspaceProviders(otherId).sync.getActiveProviderId()) !== provider) continue
+    if (overlaps(candidate, await readNotebookIdentity(otherId, provider))) return conflictMessage(workspaceId, provider)
+  }
+  return null
+}
+
+// Sync refuses to run while both workspaces resolve to the same notebook.
+export const assertDistinctNotebook = async (workspaceId: string) => {
+  const provider = await getWorkspaceProviders(workspaceId).sync.getActiveProviderId()
+  if (!provider) return
+  const own = await readNotebookIdentity(workspaceId, provider)
+  for (const otherId of otherWorkspaceIds(workspaceId)) {
+    if ((await getWorkspaceProviders(otherId).sync.getActiveProviderId()) !== provider) continue
+    if (overlaps(own, await readNotebookIdentity(otherId, provider))) throw new Error(conflictMessage(workspaceId, provider))
+  }
+}
