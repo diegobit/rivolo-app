@@ -1,5 +1,11 @@
 import { create } from 'zustand'
-import { getDropboxState, updateDropboxFilePath } from '../lib/dropboxState'
+import type { getDropboxState } from '../lib/dropboxState'
+import {
+  getActiveWorkspaceId,
+  getWorkspaceProviders,
+  isActiveWorkspace,
+  useWorkspaceStore,
+} from '../lib/workspaceRuntime'
 
 export type DropboxViewState = {
   filePath: string
@@ -35,6 +41,18 @@ export const useDropboxStore = create<DropboxViewState>((set) => ({
   accountEmail: null,
   accountName: null,
 
-  loadState: async () => set(stateToView(await getDropboxState())),
-  updateFilePath: async (path: string) => set(stateToView(await updateDropboxFilePath(path))),
+  loadState: async () => {
+    const workspaceId = getActiveWorkspaceId()
+    const view = stateToView(await getWorkspaceProviders(workspaceId).dropboxState.getDropboxState())
+    if (isActiveWorkspace(workspaceId)) set(view)
+  },
+  updateFilePath: async (path: string) => {
+    const workspaceId = getActiveWorkspaceId()
+    const view = stateToView(await getWorkspaceProviders(workspaceId).dropboxState.updateDropboxFilePath(path))
+    if (isActiveWorkspace(workspaceId)) set(view)
+  },
 }))
+
+useWorkspaceStore.subscribe((state, previous) => {
+  if (state.activeId !== previous.activeId) void useDropboxStore.getState().loadState()
+})

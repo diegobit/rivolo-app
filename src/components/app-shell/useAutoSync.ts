@@ -1,13 +1,14 @@
-import { getDropboxDailyTarget, startDropboxDailyEvents } from '../../lib/dropbox'
-import { getGoogleDriveDailyTarget, startGoogleDriveDailyEvents } from '../../lib/googleDrive'
 import type { DailyEvent } from '../../lib/dailySyncState'
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { getTabSyncBlockReason } from '../../lib/tabSyncCoordinator'
-import { getActiveProviderStatus, type SyncProviderId } from '../../lib/sync'
-import { startDailyOneDriveEvents } from '../../lib/oneDriveEvents'
-import { getOneDriveState } from '../../lib/oneDriveState'
+import type { SyncProviderId } from '../../lib/sync'
 import { targetFromState } from '../../lib/oneDriveDailyState'
-import { getPendingEditorDayIds } from '../../lib/pendingEditorSaves'
+import {
+  getWorkspaceProviders,
+  getWorkspaceStorage,
+  isActiveWorkspace,
+  useWorkspaceStore,
+} from '../../lib/workspaceRuntime'
 import {
   pullFromSyncAndRefresh,
   pushToSyncAndRefresh,
@@ -31,6 +32,14 @@ const FOREGROUND_BACKGROUND_MIN_MS = 15 * 1000
 type AutoSyncReason = 'start' | 'reconnect' | 'foreground' | 'interval' | 'queued' | 'remote-event' | 'draft-wait'
 
 export const useAutoSync = (status: AutoSyncStatus, provider: SyncProviderId | null = null) => {
+  // Auto sync follows the shown notebook. A switch resets retries, queued
+  // remote notices and relay subscriptions for the new one.
+  const workspaceId = useWorkspaceStore((state) => state.activeId)
+  const workspace = useMemo(() => ({
+    id: workspaceId,
+    providers: getWorkspaceProviders(workspaceId),
+    editor: getWorkspaceStorage(workspaceId).editor,
+  }), [workspaceId])
   const statusRef = useRef({ ...status, provider })
   const retryAt = useRef(0)
   const failures = useRef(0)
@@ -62,12 +71,17 @@ export const useAutoSync = (status: AutoSyncStatus, provider: SyncProviderId | n
     retryAt.current = 0
     failures.current = 0
     clearTimeout(retryTimer.current)
-  }, [provider, status.targetName, status.connected])
+  }, [provider, status.targetName, status.connected, workspaceId])
+
+  useEffect(() => {
+    pendingDays.current.clear()
+    pendingInventory.current = false
+  }, [workspaceId])
 
   const reconcileOnce = useCallback(
     async (reason: AutoSyncReason) => {
       const currentStatus = statusRef.current
-      if (!mounted.current || !navigator.onLine) return
+      if (!mounted.current || !navigator.onLine || !isActiveWorkspace(workspace.id)) return
       if (!currentStatus.connected || !currentStatus.targetName) return
       if (getTabSyncBlockReason()) return
 
@@ -77,7 +91,7 @@ export const useAutoSync = (status: AutoSyncStatus, provider: SyncProviderId | n
       if (daily && now < retryAt.current) { scheduleRetry(retryAt.current - now); return }
       // While a draft is still unsaved, the timer only checks locally whether
       // typing has paused. It checks the cloud again once the draft is saved.
-      if (daily && reason === 'draft-wait' && getPendingEditorDayIds().size) { scheduleRetry(1000, 'draft-wait'); return }
+      if (daily && reason === 'draft-wait' && workspace.editor.getPendingEditorDayIds().size) { scheduleRetry(1000, 'draft-wait'); return }
       if (reason === 'interval' && now - lastAutoSyncAt.current < AUTO_SYNC_INTERVAL_MS) {
         return
       }
@@ -94,14 +108,14 @@ export const useAutoSync = (status: AutoSyncStatus, provider: SyncProviderId | n
 
       let localDirty = currentStatus.localDirty
       if (daily) {
-        try { localDirty = (await getActiveProviderStatus()).localDirty }
+        try { localDirty = (await workspace.providers.sync.getActiveProviderStatus()).localDirty }
         catch (error) {
           failed()
           recordSyncAttention('pull', error instanceof Error ? error.message : 'Unable to read sync state.')
           return
         }
       }
-      if (!mounted.current) return
+      if (!mounted.current || !isActiveWorkspace(workspace.id)) return
       if (localDirty) {
         console.info('[Sync] auto-push:trigger', { reason })
         try {
@@ -137,7 +151,7 @@ export const useAutoSync = (status: AutoSyncStatus, provider: SyncProviderId | n
           throw error
         }
         succeeded()
-        if (daily && (result.deferredDayIds?.length || getPendingEditorDayIds().size)) {
+        if (daily && (result.deferredDayIds?.length || workspace.editor.getPendingEditorDayIds().size)) {
           for (const id of result.deferredDayIds ?? []) pendingDays.current.add(id)
           scheduleRetry(1000, 'draft-wait')
         }
@@ -149,7 +163,7 @@ export const useAutoSync = (status: AutoSyncStatus, provider: SyncProviderId | n
         )
       }
     },
-    [scheduleRetry],
+    [scheduleRetry, workspace],
   )
 
   const maybeAutoSync = useCallback(
@@ -180,10 +194,11 @@ export const useAutoSync = (status: AutoSyncStatus, provider: SyncProviderId | n
     if (!provider || !status.connected || !eventItem) return
     let cancelled = false
     let stop: (() => void) | undefined
-    const resolveTarget = provider === 'onedrive' ? async () => targetFromState(await getOneDriveState())
-      : provider === 'dropbox' ? getDropboxDailyTarget : getGoogleDriveDailyTarget
-    const startEvents = provider === 'onedrive' ? startDailyOneDriveEvents
-      : provider === 'dropbox' ? startDropboxDailyEvents : startGoogleDriveDailyEvents
+    const { oneDriveState, oneDriveEvents, dropbox, googleDrive } = workspace.providers
+    const resolveTarget = provider === 'onedrive' ? async () => targetFromState(await oneDriveState.getOneDriveState())
+      : provider === 'dropbox' ? dropbox.getDropboxDailyTarget : googleDrive.getGoogleDriveDailyTarget
+    const startEvents = provider === 'onedrive' ? oneDriveEvents.startDailyOneDriveEvents
+      : provider === 'dropbox' ? dropbox.startDropboxDailyEvents : googleDrive.startGoogleDriveDailyEvents
     void resolveTarget().then((target) => {
       if (cancelled || !target || target.folder !== eventItem) return
       const receive = (event?: DailyEvent) => {
@@ -198,7 +213,7 @@ export const useAutoSync = (status: AutoSyncStatus, provider: SyncProviderId | n
       })
     }).catch((error) => { if (!cancelled) recordSyncAttention('pull', String(error), { category: 'relay' }) })
     return () => { cancelled = true; stop?.() }
-  }, [eventItem, maybeAutoSync, provider, status.connected])
+  }, [eventItem, maybeAutoSync, provider, status.connected, workspace])
 
   useEffect(() => {
     console.info('[Sync] auto-sync:event', { reason: 'start' })

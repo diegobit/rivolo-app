@@ -1,9 +1,26 @@
-import { getActiveProviderStatus, migrateActiveNotebook, pullFromSync, pushToSync } from '../lib/sync'
 import { SYNC_PROVIDER_LABELS } from '../lib/syncState'
 import { claimPrimaryTabForSync, getTabSyncBlockReason } from '../lib/tabSyncCoordinator'
+import {
+  getActiveWorkspaceId,
+  getWorkspaceProviders,
+  getWorkspaceStorage,
+  isActiveWorkspace,
+  registerWorkspaceLeaveHook,
+} from '../lib/workspaceRuntime'
 import { useDaysStore } from './useDaysStore'
 import { useSyncStore } from './useSyncStore'
-import { getPendingEditorDayIds } from '../lib/pendingEditorSaves'
+
+// Every queued operation names the notebook it was started for. Results only
+// refresh the visible stores while that notebook is still shown.
+const bindWorkspace = () => {
+  const id = getActiveWorkspaceId()
+  return {
+    id,
+    sync: getWorkspaceProviders(id).sync,
+    editor: getWorkspaceStorage(id).editor,
+    isActive: () => isActiveWorkspace(id),
+  }
+}
 
 type SyncQueueOperation = 'pull' | 'push'
 
@@ -94,30 +111,32 @@ export const pullFromSyncAndRefresh = async (options?: {
   force?: boolean
   allowUnsafeImport?: boolean
   dayIds?: string[]
-}) =>
-  enqueueSyncOperation('pull', async () => {
+}) => {
+  const workspace = bindWorkspace()
+  return enqueueSyncOperation('pull', async () => {
     requirePrimarySyncTab()
     const force = options?.force ?? false
     if (!force) {
-      const status = await getActiveProviderStatus()
+      const status = await workspace.sync.getActiveProviderStatus()
       if (status.localDirty && !status.daily && !usesDailySync()) {
-        await useSyncStore.getState().loadState()
+        if (workspace.isActive()) await useSyncStore.getState().loadState()
         return { status: 'noop' as const }
       }
     }
 
     let result
-    try { result = await pullFromSync({
+    try { result = await workspace.sync.pullFromSync({
       force,
       allowUnsafeImport: options?.allowUnsafeImport,
       ...(options?.dayIds ? { dayIds: options.dayIds } : {}),
     }) } catch (error) {
-      if (usesDailySync()) {
+      if (workspace.isActive() && usesDailySync()) {
         await useDaysStore.getState().loadTimeline({ preserveWindow: true })
         await useSyncStore.getState().loadState()
       }
       throw error
     }
+    if (!workspace.isActive()) return result
     if (result.status === 'pulled') {
       if (usesDailySync()) {
         await useDaysStore.getState().loadTimeline({ preserveWindow: true })
@@ -126,16 +145,19 @@ export const pullFromSyncAndRefresh = async (options?: {
       }
     }
     await useSyncStore.getState().loadState()
-    if (result.status === 'pulled' || (!getPendingEditorDayIds().size && !(await getActiveProviderStatus()).localDirty)) {
+    if (result.status === 'pulled' || (!workspace.editor.getPendingEditorDayIds().size && !(await workspace.sync.getActiveProviderStatus()).localDirty)) {
       clearSyncAttention()
     }
     return result
   })
+}
 
-export const pushToSyncAndRefresh = async (force = false) =>
-  enqueueSyncOperation('push', async () => {
+export const pushToSyncAndRefresh = async (force = false) => {
+  const workspace = bindWorkspace()
+  return enqueueSyncOperation('push', async () => {
     requirePrimarySyncTab()
-    const result = await pushToSync(force)
+    const result = await workspace.sync.pushToSync(force)
+    if (!workspace.isActive()) return result
     if (result.status === 'pushed' && result.localUpdated) {
       await useDaysStore.getState().loadTimeline({ preserveWindow: true })
     }
@@ -144,11 +166,12 @@ export const pushToSyncAndRefresh = async (force = false) =>
       recordSyncAttention('push', result.attention)
     } else if (result.status === 'pushed' ||
       (result.status === 'clean' && useSyncStore.getState().syncAttention?.operation !== 'pull' &&
-        !getPendingEditorDayIds().size && !(await getActiveProviderStatus()).localDirty)) {
+        !workspace.editor.getPendingEditorDayIds().size && !(await workspace.sync.getActiveProviderStatus()).localDirty)) {
       clearSyncAttention()
     }
     return result
   })
+}
 
 const runAutoPush = () => {
   if (!canRunAutoSync()) {
@@ -227,15 +250,30 @@ const usesDailySync = () => {
   return activeProvider === 'onedrive' || Boolean(status.daily)
 }
 
-export const migrateActiveNotebookAndRefresh = () =>
-  enqueueSyncOperation('push', async () => {
+export const migrateActiveNotebookAndRefresh = () => {
+  const workspace = bindWorkspace()
+  return enqueueSyncOperation('push', async () => {
     requirePrimarySyncTab()
     try {
-      const result = await migrateActiveNotebook()
-      if (result.status === 'pushed' && result.attention) recordSyncAttention('push', result.attention)
+      const result = await workspace.sync.migrateActiveNotebook()
+      if (workspace.isActive() && result.status === 'pushed' && result.attention) recordSyncAttention('push', result.attention)
       return result
     } finally {
-      await useDaysStore.getState().loadTimeline({ preserveWindow: true })
-      await useSyncStore.getState().loadState()
+      if (workspace.isActive()) {
+        await useDaysStore.getState().loadTimeline({ preserveWindow: true })
+        await useSyncStore.getState().loadState()
+      }
     }
   })
+}
+
+// Before another notebook is shown, push this one's saved edits and let its
+// queued sync finish, so no timer or queued run outlives its notebook.
+registerWorkspaceLeaveHook(async () => {
+  try {
+    await flushAutoPushToSync()
+  } catch (error) {
+    console.error('[Sync] push before workspace switch failed', { error })
+  }
+  await syncQueueTail
+})

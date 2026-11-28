@@ -1,9 +1,6 @@
 import { useEffect, useState } from 'react'
-import {
-  importMarkdownToDb,
-  listRollbackBackups,
-  type ImportRollbackBackup,
-} from '../../lib/importExport'
+import type { ImportRollbackBackup } from '../../lib/importExport'
+import { getWorkspaceStorage, useWorkspaceStore } from '../../lib/workspaceRuntime'
 import { claimPrimaryTabForSync } from '../../lib/tabSyncCoordinator'
 import { buttonPrimary, buttonSecondary } from '../../lib/ui'
 import type { SyncProviderId } from '../../lib/syncState'
@@ -44,14 +41,20 @@ export default function DataSection({
   const [status, setStatus] = useState<string | null>(null)
   const [restoring, setRestoring] = useState(false)
   const [backupsOpen, setBackupsOpen] = useState(false)
-
-  const loadBackups = async () => {
-    setBackups(await listRollbackBackups())
-  }
+  // Backups and restores belong to the notebook shown in the timeline.
+  const workspaceId = useWorkspaceStore((state) => state.activeId)
 
   useEffect(() => {
-    void loadBackups()
-  }, [])
+    let cancelled = false
+    void getWorkspaceStorage(workspaceId).backups.listRollbackBackups().then((loaded) => {
+      if (!cancelled) setBackups(loaded)
+    })
+    return () => { cancelled = true }
+  }, [workspaceId])
+
+  const loadBackups = async () => {
+    setBackups(await getWorkspaceStorage(workspaceId).backups.listRollbackBackups())
+  }
 
   const handleRestore = async (backup: ImportRollbackBackup) => {
     setStatus(null)
@@ -68,7 +71,7 @@ export default function DataSection({
 
     setRestoring(true)
     try {
-      await importMarkdownToDb(backup.contentMd, {
+      await getWorkspaceStorage(workspaceId).importer.importMarkdownToDb(backup.contentMd, {
         replace: true,
         markDirty: true,
         allowUnsafeImport: true,

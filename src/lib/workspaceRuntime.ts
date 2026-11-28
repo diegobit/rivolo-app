@@ -4,6 +4,9 @@ import * as legacyDays from './dayRepository'
 import * as legacyEditor from './pendingEditorSaves'
 import * as legacyImportExport from './importExport'
 import * as legacySettings from './settingsRepository'
+import * as legacyDailyState from './dailySyncState'
+import type { createDailySyncState } from './dailySyncState'
+import { getWorkspaceProviders } from './workspaceProviders'
 import { LEGACY_WORKSPACE_ID, type DatabaseRuntime } from './db'
 import type { createDayRepository } from './dayRepository'
 import type { createSettingsRepository } from './settingsRepository'
@@ -21,6 +24,7 @@ import { getWorkspaceSyncStorage } from './workspaceSyncStorage'
 import { runWorkspaceLeaveHooks } from './workspaceLeaveHooks'
 
 export { registerWorkspaceLeaveHook } from './workspaceLeaveHooks'
+export { getWorkspaceProviders } from './workspaceProviders'
 
 export type WorkspaceView = WorkspaceRole | 'all'
 
@@ -35,6 +39,7 @@ export type WorkspaceStorage = {
     exportMarkdownFromDb: typeof legacyImportExport.exportMarkdownFromDb
   }
   backups: ReturnType<typeof legacyImportExport.createRollbackBackups>
+  dailyState: ReturnType<typeof createDailySyncState>
 }
 
 // The legacy notebook reuses the module-level bindings, so a workspace switch
@@ -47,6 +52,7 @@ const legacyStorage: WorkspaceStorage = {
   editor: legacyEditor,
   importer: legacyImportExport,
   backups: legacyImportExport,
+  dailyState: legacyDailyState,
 }
 
 const openedStorages = new Map<string, WorkspaceStorage>([[LEGACY_WORKSPACE_ID, legacyStorage]])
@@ -63,6 +69,7 @@ export const getWorkspaceStorage = (workspaceId: string): WorkspaceStorage => {
     editor: bound.editor,
     importer: bound.importer,
     backups: bound.backups,
+    dailyState: bound.state,
   }
   openedStorages.set(workspaceId, storage)
   return storage
@@ -135,7 +142,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     error: null,
 
     initialize: () => {
-      if (!fixedWorkspacesEnabled()) return Promise.resolve()
+      if (!fixedWorkspacesEnabled() || get().status !== 'loading') return Promise.resolve()
       initializing ??= (async () => {
         try {
           const saved = await loadWorkspaceRegistry()
@@ -199,6 +206,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
 
 export const getActiveWorkspaceId = () => useWorkspaceStore.getState().activeId
 export const getActiveWorkspaceStorage = () => getWorkspaceStorage(getActiveWorkspaceId())
+export const getActiveWorkspaceProviders = () => getWorkspaceProviders(getActiveWorkspaceId())
+export const isActiveWorkspace = (workspaceId: string) => getActiveWorkspaceId() === workspaceId
 
 export const workspaceRoleOf = (registry: WorkspaceRegistry | null, workspaceId: string): WorkspaceRole | null => {
   if (!registry) return null
@@ -208,3 +217,12 @@ export const workspaceRoleOf = (registry: WorkspaceRegistry | null, workspaceId:
 }
 
 export type { PersonalColor, WorkspaceRegistry, WorkspaceRole }
+
+// An OAuth callback completes into the notebook that started it, and shows it.
+export const openWorkspaceForCallback = async (workspaceId: string) => {
+  const store = useWorkspaceStore.getState()
+  await store.initialize()
+  const { registry, status } = useWorkspaceStore.getState()
+  const role = workspaceRoleOf(registry, workspaceId)
+  if (status === 'ready' && role && !isActiveWorkspace(workspaceId)) await store.selectView(role)
+}

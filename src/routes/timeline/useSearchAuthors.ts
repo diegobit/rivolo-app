@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { loadSearchAuthors } from '../../lib/searchAuthors'
+import type { loadSearchAuthors } from '../../lib/searchAuthors'
+import { getWorkspaceProviders, useWorkspaceStore } from '../../lib/workspaceRuntime'
 import { useSyncStore } from '../../store/useSyncStore'
 
 type SearchAuthors = Awaited<ReturnType<typeof loadSearchAuthors>>
@@ -9,19 +10,20 @@ export function useSearchAuthors(enabled: boolean, revision: number, remoteRevis
   const provider = useSyncStore((state) => state.activeProvider)
   const status = useSyncStore((state) => state.status)
   const accountName = status.accountName ?? null
-  const scope = JSON.stringify([provider, status.accountEmail, accountName, status.targetName, status.notebookChannel])
+  const workspaceId = useWorkspaceStore((state) => state.activeId)
+  const scope = JSON.stringify([workspaceId, provider, status.accountEmail, accountName, status.targetName, status.notebookChannel])
   const key = JSON.stringify([scope, revision, remoteRevision, status.lastSyncAt, status.lastRemoteVersion, status.connected])
   const [loaded, setLoaded] = useState<{ key: string; value: SearchAuthors; failed: boolean } | null>(null)
 
   useEffect(() => {
     if (!enabled || !provider) return
     let cancelled = false
-    void loadSearchAuthors(provider, accountName).then(
+    void getWorkspaceProviders(workspaceId).searchAuthors.loadSearchAuthors(provider, accountName).then(
       (value) => { if (!cancelled) setLoaded({ key, value, failed: false }) },
       () => { if (!cancelled) setLoaded({ key, value: empty, failed: true }) },
     )
     return () => { cancelled = true }
-  }, [enabled, provider, accountName, key])
+  }, [enabled, provider, accountName, key, workspaceId])
 
   const current = provider && loaded?.key === key ? loaded : null
   return {

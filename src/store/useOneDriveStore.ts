@@ -1,7 +1,13 @@
 import { create } from 'zustand'
-import { getOneDriveState, updateOneDriveFilePath } from '../lib/oneDriveState'
-import { getOneDriveStatus } from '../lib/oneDrive'
-import { getNotebookProgress, targetFromState } from '../lib/oneDriveDailyState'
+import type { OneDriveState } from '../lib/oneDriveState'
+import { targetFromState } from '../lib/oneDriveDailyState'
+import {
+  getActiveWorkspaceId,
+  getWorkspaceProviders,
+  getWorkspaceStorage,
+  isActiveWorkspace,
+  useWorkspaceStore,
+} from '../lib/workspaceRuntime'
 
 export type OneDriveViewState = {
   filePath: string
@@ -19,10 +25,10 @@ export type OneDriveViewState = {
   updateFilePath: (path: string) => Promise<void>
 }
 
-const stateToView = async (state: Awaited<ReturnType<typeof getOneDriveState>>) => {
+const stateToView = async (workspaceId: string, state: OneDriveState) => {
   const target = targetFromState(state)
-  const progress = target ? await getNotebookProgress(target) : null
-  const status = await getOneDriveStatus()
+  const progress = target ? await getWorkspaceStorage(workspaceId).dailyState.getNotebookProgress(target) : null
+  const status = await getWorkspaceProviders(workspaceId).oneDrive.getOneDriveStatus()
   return ({
   filePath: state.filePath ?? '',
   lastRemoteRev: state.lastRemoteRev,
@@ -50,6 +56,20 @@ export const useOneDriveStore = create<OneDriveViewState>((set) => ({
   notebookFolder: null,
   offlineProgress: null,
 
-  loadState: async () => set(await stateToView(await getOneDriveState())),
-  updateFilePath: async (path: string) => set(await stateToView(await updateOneDriveFilePath(path))),
+  loadState: async () => {
+    const workspaceId = getActiveWorkspaceId()
+    const { oneDriveState } = getWorkspaceProviders(workspaceId)
+    const view = await stateToView(workspaceId, await oneDriveState.getOneDriveState())
+    if (isActiveWorkspace(workspaceId)) set(view)
+  },
+  updateFilePath: async (path: string) => {
+    const workspaceId = getActiveWorkspaceId()
+    const { oneDriveState } = getWorkspaceProviders(workspaceId)
+    const view = await stateToView(workspaceId, await oneDriveState.updateOneDriveFilePath(path))
+    if (isActiveWorkspace(workspaceId)) set(view)
+  },
 }))
+
+useWorkspaceStore.subscribe((state, previous) => {
+  if (state.activeId !== previous.activeId) void useOneDriveStore.getState().loadState()
+})

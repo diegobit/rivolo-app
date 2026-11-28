@@ -1,9 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { getDropboxDailyTarget } from '../../lib/dropbox'
-import { getGoogleDriveDailyTarget } from '../../lib/googleDrive'
 import type { SyncProviderId } from '../../lib/syncState'
-import { getOneDriveState } from '../../lib/oneDriveState'
-import { getDailyState, targetFromState } from '../../lib/oneDriveDailyState'
+import { targetFromState } from '../../lib/oneDriveDailyState'
+import { getActiveWorkspaceProviders, getActiveWorkspaceStorage } from '../../lib/workspaceRuntime'
 import { parseMarkdown } from '../../lib/markdown'
 import { alignLineAttribution, editDayId, readNotebookAttribution, type LineAttribution } from '../../lib/oneDriveBlame'
 import { useSyncStore } from '../../store/useSyncStore'
@@ -49,11 +47,13 @@ export function useDayAttribution(dayId: string, content: string, editedAt: numb
 
 // Reuse the persisted baseline while typing; refresh it after sync or a target change.
 async function loadBaseline(dayId: string, provider: SyncProviderId | null, accountName: string | null) {
-  const oneDrive = provider === 'onedrive' ? await getOneDriveState() : null
-  const target = provider === 'dropbox' ? await getDropboxDailyTarget()
-    : provider === 'google-drive' ? await getGoogleDriveDailyTarget()
+  const { oneDriveState, dropbox, googleDrive } = getActiveWorkspaceProviders()
+  const { dailyState } = getActiveWorkspaceStorage()
+  const oneDrive = provider === 'onedrive' ? await oneDriveState.getOneDriveState() : null
+  const target = provider === 'dropbox' ? await dropbox.getDropboxDailyTarget()
+    : provider === 'google-drive' ? await googleDrive.getGoogleDriveDailyTarget()
       : oneDrive ? targetFromState(oneDrive) : null
-  const dayState = target ? await getDailyState(target, dayId) : null
+  const dayState = target ? await dailyState.getDailyState(target, dayId) : null
   const baseline = dayState?.baseline ?? oneDrive?.mergeBaseContent ?? ''
   const baseDay = parseMarkdown(baseline).days.find((day) => day.dayId === dayId)
   const attribution = await readNotebookAttribution(baseline, dayId)

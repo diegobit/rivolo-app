@@ -9,8 +9,8 @@ import { groupLineAttribution } from '../../lib/editor/blameGutter'
 
 const mocks = vi.hoisted(() => ({ state: vi.fn(), dailyState: vi.fn(), lastSyncAt: 1 }))
 vi.mock('../../lib/oneDriveState', () => ({ getOneDriveState: mocks.state }))
-vi.mock('../../lib/oneDriveDailyState', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../../lib/oneDriveDailyState')>(),
+vi.mock('../../lib/dailySyncState', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../lib/dailySyncState')>(),
   getDailyState: mocks.dailyState,
 }))
 vi.mock('../../store/useSyncStore', () => ({ useSyncStore: (selector: (state: unknown) => unknown) => selector({ activeProvider: 'onedrive', status: { lastSyncAt: mocks.lastSyncAt } }) }))

@@ -1,9 +1,8 @@
-import { startOneDriveAuth } from '../../lib/oneDriveAuth'
 import { useState } from 'react'
-import { startDropboxAuth } from '../../lib/dropbox'
-import { prepareGoogleDriveAuth, startGoogleDriveAuth } from '../../lib/googleDriveAuth'
 import { isImportSafetyError } from '../../lib/importExport'
-import { disconnectProvider, type SyncProviderId } from '../../lib/sync'
+import type { SyncProviderId } from '../../lib/sync'
+import { getActiveWorkspaceProviders } from '../../lib/workspaceRuntime'
+import { prepareGoogleDriveAuth } from '../../lib/googleDriveAuth'
 import { SYNC_PROVIDER_LABELS } from '../../lib/syncState'
 import { claimPrimaryTabForSync } from '../../lib/tabSyncCoordinator'
 import { blockedPushMessage, pullFromSyncAndRefresh, pushToSyncAndRefresh, recordSyncAttention } from '../../store/syncActions'
@@ -72,23 +71,25 @@ export const useSyncProviderActions = ({
       return
     }
     if (!requireSafeSyncTab()) return
+    // Sign-in completes into the notebook shown now, even after a redirect.
+    const { oneDriveAuth, dropboxAuth, googleDriveAuth } = getActiveWorkspaceProviders()
 
     if (provider === 'onedrive') {
-      void startOneDriveAuth().catch((error) => {
+      void oneDriveAuth.startOneDriveAuth().catch((error) => {
         setStatus(error instanceof Error ? error.message : 'OneDrive connect failed.')
       })
       return
     }
 
     if (provider === 'dropbox') {
-      void startDropboxAuth().catch((error) => {
+      void dropboxAuth.startDropboxAuth().catch((error) => {
         setStatus(error instanceof Error ? error.message : 'Dropbox connect failed.')
       })
       return
     }
 
     try {
-      void startGoogleDriveAuth()
+      void googleDriveAuth.startGoogleDriveAuth()
         .then(async () => {
           await loadProviderStates()
           await setActiveProvider('google-drive')
@@ -108,7 +109,7 @@ export const useSyncProviderActions = ({
     setStatus(null)
     if (!requireSafeSyncTab()) return
     try {
-      await disconnectProvider(provider)
+      await getActiveWorkspaceProviders().sync.disconnectProvider(provider)
       await loadProviderStates()
       await loadSyncState()
       setStatus(`${label} disconnected.`)

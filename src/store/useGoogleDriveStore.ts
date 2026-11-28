@@ -1,9 +1,11 @@
 import { create } from 'zustand'
+import { DEFAULT_GOOGLE_DRIVE_FILE_NAME, type getGoogleDriveState } from '../lib/googleDriveState'
 import {
-  DEFAULT_GOOGLE_DRIVE_FILE_NAME,
-  getGoogleDriveState,
-  updateGoogleDriveFileName,
-} from '../lib/googleDriveState'
+  getActiveWorkspaceId,
+  getWorkspaceProviders,
+  isActiveWorkspace,
+  useWorkspaceStore,
+} from '../lib/workspaceRuntime'
 
 export type GoogleDriveViewState = {
   connected: boolean
@@ -45,6 +47,18 @@ export const useGoogleDriveStore = create<GoogleDriveViewState>((set) => ({
   accountEmail: null,
   accountName: null,
 
-  loadState: async () => set(stateToView(await getGoogleDriveState())),
-  updateFileName: async (fileName) => set(stateToView(await updateGoogleDriveFileName(fileName))),
+  loadState: async () => {
+    const workspaceId = getActiveWorkspaceId()
+    const view = stateToView(await getWorkspaceProviders(workspaceId).googleDriveState.getGoogleDriveState())
+    if (isActiveWorkspace(workspaceId)) set(view)
+  },
+  updateFileName: async (fileName) => {
+    const workspaceId = getActiveWorkspaceId()
+    const view = stateToView(await getWorkspaceProviders(workspaceId).googleDriveState.updateGoogleDriveFileName(fileName))
+    if (isActiveWorkspace(workspaceId)) set(view)
+  },
 }))
+
+useWorkspaceStore.subscribe((state, previous) => {
+  if (state.activeId !== previous.activeId) void useGoogleDriveStore.getState().loadState()
+})

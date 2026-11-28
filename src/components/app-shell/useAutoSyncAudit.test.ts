@@ -14,6 +14,19 @@ vi.mock('../../lib/oneDriveEvents', () => events)
 vi.mock('../../lib/sync', () => provider)
 vi.mock('../../lib/tabSyncCoordinator', () => ({ getTabSyncBlockReason: () => null }))
 vi.mock('../../store/syncActions', () => actions)
+// The hook reads the shown notebook's providers; this test runs one notebook.
+vi.mock('../../lib/workspaceRuntime', async () => {
+  const sync = await import('../../lib/sync')
+  const oneDriveState = await import('../../lib/oneDriveState')
+  const oneDriveEvents = await import('../../lib/oneDriveEvents')
+  const editor = await import('../../lib/pendingEditorSaves')
+  return {
+    useWorkspaceStore: (selector: (state: { activeId: string }) => unknown) => selector({ activeId: 'legacy' }),
+    getWorkspaceProviders: () => ({ sync, oneDriveState, oneDriveEvents, dropbox: {}, googleDrive: {} }),
+    getWorkspaceStorage: () => ({ editor }),
+    isActiveWorkspace: () => true,
+  }
+})
 
 const status = { connected: true, targetName: '/Rivolo', notebookChannel: '/drives/owner/items/notebook', localDirty: false }
 const day = (dayId: string): DayEvent => ({ type: 'day-changed', dayId, item: `/drives/owner/items/${dayId}`, revision: 'v2' })

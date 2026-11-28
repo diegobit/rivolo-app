@@ -13,7 +13,7 @@ import LlmSection from '../components/settings/LlmSection'
 import AttentionBanner from '../components/settings/AttentionBanner'
 import McpOAuthPendingBanner from '../components/settings/McpOAuthPendingBanner'
 import SyncSection from '../components/settings/SyncSection'
-import { exportMarkdownFromDb, importMarkdownToDb } from '../lib/importExport'
+import { getActiveWorkspaceStorage } from '../lib/workspaceRuntime'
 import { getBodyFontChoice, getFontPreset } from '../lib/fonts'
 import { shareOrDownload } from '../lib/share'
 import { DEFAULT_DROPBOX_PATH } from '../lib/dropbox'
@@ -309,7 +309,7 @@ export default function Settings() {
 
     const content = await file.text()
     try {
-      const result = await importMarkdownToDb(content)
+      const result = await getActiveWorkspaceStorage().importer.importMarkdownToDb(content)
       await loadTimeline()
       const warningText = result.warnings.length ? ` Warnings: ${result.warnings.join(' ')}` : ''
       setImportStatus(`Imported ${result.imported} day(s).${warningText}`)
@@ -324,7 +324,7 @@ export default function Settings() {
     : (activeSyncStatus.targetName || savedDropboxPath).split('/').pop() || 'inbox.md'
 
   const handleExport = async () => {
-    const content = await exportMarkdownFromDb()
+    const content = await getActiveWorkspaceStorage().importer.exportMarkdownFromDb()
     await shareOrDownload(exportFileName, content)
   }
 
