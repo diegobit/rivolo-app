@@ -98,6 +98,12 @@ export default function AllWorkspacesTimeline() {
     void loadPage({ personal: { oldest: null, done: false }, team: { oldest: null, done: false } })
   }, [loadPage])
 
+  // All opens at its newest notes, not at the previous workspace's offset.
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => window.scrollTo(0, 0))
+    return () => cancelAnimationFrame(frame)
+  }, [])
+
   const hasMore = !cursors.personal.done || !cursors.team.done
 
   useEffect(() => {

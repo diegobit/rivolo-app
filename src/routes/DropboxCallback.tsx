@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { getPendingAuthWorkspaceId } from '../lib/workspaceProviders'
-import { getWorkspaceProviders, isActiveWorkspace, openWorkspaceForCallback, recordProviderSignIn } from '../lib/workspaceRuntime'
+import { getWorkspaceProviders, isActiveWorkspace, openWorkspaceForCallback } from '../lib/workspaceRuntime'
 import { useDropboxStore } from '../store/useDropboxStore'
 import { useSyncStore } from '../store/useSyncStore'
 
@@ -27,8 +27,7 @@ export default function DropboxCallback() {
     void (async () => {
       try {
         await openWorkspaceForCallback(workspaceId)
-        const verifiedAccount = await getWorkspaceProviders(workspaceId).dropboxAuth.completeDropboxAuth(code, state)
-        recordProviderSignIn('dropbox', verifiedAccount)
+        await getWorkspaceProviders(workspaceId).dropboxAuth.completeDropboxAuth(code, state)
         await getWorkspaceProviders(workspaceId).sync.setActiveProviderId('dropbox')
         if (isActiveWorkspace(workspaceId)) {
           await loadDropboxState()

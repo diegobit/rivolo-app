@@ -110,10 +110,14 @@ export default function MobileMenu({
   const sheetRef = useRef<HTMLDivElement | null>(null)
   const menuClosingRef = useRef(false)
 
+  // In All the Sync section is hidden, so its notices are not counted either.
+  const shownAttentionCount = readOnlyView
+    ? attentionItems.filter((item) => item.settingsSectionId !== 'settings-sync').length
+    : attentionItems.length
   const menuStatusId = 'mobile-chat-menu-status'
   const menuStatus = [
-    attentionItems.length > 0
-      ? `${attentionItems.length} ${attentionItems.length === 1 ? 'item needs' : 'items need'} attention`
+    shownAttentionCount > 0
+      ? `${shownAttentionCount} ${shownAttentionCount === 1 ? 'item needs' : 'items need'} attention`
       : '',
     databaseStale ? 'Reload needed' : '',
     syncing ? 'Syncing' : '',
@@ -188,8 +192,8 @@ export default function MobileMenu({
   }, [openMenu])
 
   useEffect(() => {
-    setMenuAttentionCount(attentionItems.length)
-  }, [attentionItems.length, setMenuAttentionCount])
+    setMenuAttentionCount(shownAttentionCount)
+  }, [shownAttentionCount, setMenuAttentionCount])
 
   useEffect(() => () => setMenuAttentionCount(0), [setMenuAttentionCount])
 
@@ -451,12 +455,12 @@ export default function MobileMenu({
         ) : (
           <img src="/menu-lines.svg" alt="" className="h-5 w-5" />
         )}
-        {attentionItems.length > 0 && (
+        {shownAttentionCount > 0 && (
           <span
             aria-hidden="true"
             className="absolute -right-1 -top-1 min-w-5 rounded-full border border-[var(--theme-warning-border)] bg-[var(--theme-warning-soft)] px-1 text-[11px] font-bold text-[var(--theme-warning-text)] shadow-[0_1px_2px_rgb(var(--theme-shadow-color)/0.18)]"
           >
-            {attentionItems.length}
+            {shownAttentionCount}
           </span>
         )}
         {databaseStale && (

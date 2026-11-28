@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { isImportSafetyError } from '../../lib/importExport'
 import type { SyncProviderId } from '../../lib/sync'
-import { getActiveWorkspaceId, getWorkspaceProviders, isActiveWorkspace, isProviderUsedByOtherWorkspace, recordProviderSignIn } from '../../lib/workspaceRuntime'
+import { findProviderUsedElsewhere, getActiveWorkspaceId, getWorkspaceProviders, isActiveWorkspace, isProviderUsedByOtherWorkspace, providerUsedElsewhereMessage } from '../../lib/workspaceRuntime'
 import { prepareGoogleDriveAuth } from '../../lib/googleDriveAuth'
 import { SYNC_PROVIDER_LABELS } from '../../lib/syncState'
 import { claimPrimaryTabForSync } from '../../lib/tabSyncCoordinator'
@@ -36,6 +36,14 @@ export const useSyncProviderActions = ({
 }: UseSyncProviderActionsParams) => {
   const label = SYNC_PROVIDER_LABELS[provider]
   const isActive = activeProvider === provider
+  const [usedElsewhere, setUsedElsewhere] = useState<string | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    void findProviderUsedElsewhere(getActiveWorkspaceId(), provider).then((other) => {
+      if (!cancelled) setUsedElsewhere(other)
+    }, () => undefined)
+    return () => { cancelled = true }
+  }, [provider])
 
   // Real reveal state for the Advanced force buttons: each flag records that
   // the last manual attempt was refused/blocked, and clears once a later sync
@@ -71,6 +79,12 @@ export const useSyncProviderActions = ({
       return
     }
     if (!requireSafeSyncTab()) return
+    // One provider sign-in can serve only one workspace for now. The check
+    // is read ahead of the click so Google's popup still opens synchronously.
+    if (usedElsewhere) {
+      setStatus(providerUsedElsewhereMessage(provider, usedElsewhere))
+      return
+    }
     // Sign-in completes into the notebook shown now, even after a redirect.
     const workspaceId = getActiveWorkspaceId()
     const { oneDriveAuth, dropboxAuth, googleDriveAuth, sync } = getWorkspaceProviders(workspaceId)
@@ -91,8 +105,7 @@ export const useSyncProviderActions = ({
 
     try {
       void googleDriveAuth.startGoogleDriveAuth()
-        .then(async (verifiedAccount) => {
-          recordProviderSignIn('google-drive', verifiedAccount)
+        .then(async () => {
           await sync.setActiveProviderId('google-drive')
           if (!isActiveWorkspace(workspaceId)) return
           await loadProviderStates()

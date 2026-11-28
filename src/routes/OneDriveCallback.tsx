@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { getPendingAuthWorkspaceId } from '../lib/workspaceProviders'
-import { getWorkspaceProviders, isActiveWorkspace, openWorkspaceForCallback, recordProviderSignIn } from '../lib/workspaceRuntime'
+import { getWorkspaceProviders, isActiveWorkspace, openWorkspaceForCallback } from '../lib/workspaceRuntime'
 import { useOneDriveStore } from '../store/useOneDriveStore'
 import { useSyncStore } from '../store/useSyncStore'
 
@@ -27,8 +27,7 @@ export default function OneDriveCallback() {
     void (async () => {
       try {
         await openWorkspaceForCallback(workspaceId)
-        const verifiedAccount = await getWorkspaceProviders(workspaceId).oneDriveAuth.completeOneDriveAuth(code, state)
-        recordProviderSignIn('onedrive', verifiedAccount)
+        await getWorkspaceProviders(workspaceId).oneDriveAuth.completeOneDriveAuth(code, state)
         await getWorkspaceProviders(workspaceId).sync.setActiveProviderId('onedrive')
         if (isActiveWorkspace(workspaceId)) {
           await loadOneDriveState()

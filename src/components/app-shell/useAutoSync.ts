@@ -4,6 +4,7 @@ import { getTabSyncBlockReason } from '../../lib/tabSyncCoordinator'
 import type { SyncProviderId } from '../../lib/sync'
 import { targetFromState } from '../../lib/oneDriveDailyState'
 import {
+  assertWorkspaceCanSync,
   getWorkspaceProviders,
   getWorkspaceStorage,
   isActiveWorkspace,
@@ -200,7 +201,8 @@ export const useAutoSync = (status: AutoSyncStatus, provider: SyncProviderId | n
       : provider === 'dropbox' ? dropbox.getDropboxDailyTarget : googleDrive.getGoogleDriveDailyTarget
     const startEvents = provider === 'onedrive' ? oneDriveEvents.startDailyOneDriveEvents
       : provider === 'dropbox' ? dropbox.startDropboxDailyEvents : googleDrive.startGoogleDriveDailyEvents
-    void resolveTarget().then((target) => {
+    // Live updates use the provider sign-in too, so they pause with sync.
+    void assertWorkspaceCanSync(workspace.id).then(() => resolveTarget()).then((target) => {
       if (cancelled || !target || target.folder !== eventItem) return
       const receive = (event?: DailyEvent) => {
         if (event?.type === 'day-changed') pendingDays.current.add(event.dayId)
