@@ -340,8 +340,8 @@ export const createGoogleDrive = (deps: GoogleDriveProviderDeps) => {
   const getGoogleDriveDailyTarget = dailyGoogleDrive.getTarget
   const startGoogleDriveDailyEvents = dailyGoogleDrive.startEvents
 
-  const disconnectGoogleDrive = async () => {
-    await disconnectGoogleDriveAuth()
+  const disconnectGoogleDrive = async (options?: { keepConnection?: boolean }) => {
+    if (!options?.keepConnection) await disconnectGoogleDriveAuth()
     await updateGoogleDriveState({
       connected: false,
       fileId: null,

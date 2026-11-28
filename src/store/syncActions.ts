@@ -6,7 +6,9 @@ import {
   getWorkspaceStorage,
   isActiveWorkspace,
   registerWorkspaceLeaveHook,
+  useWorkspaceStore,
 } from '../lib/workspaceRuntime'
+import { workspaceIdForRole } from '../lib/workspaceRegistry'
 import { useDaysStore } from './useDaysStore'
 import { useSyncStore } from './useSyncStore'
 
@@ -31,8 +33,10 @@ let autoPushTimer: number | null = null
 let autoPushInFlight: Promise<void> | null = null
 let autoPushRequestedWhileRunning = false
 
-const enqueueSyncOperation = async <T>(operation: SyncQueueOperation, runner: () => Promise<T>) => {
+const enqueueSyncOperation = async <T>(operation: SyncQueueOperation, runner: () => Promise<T>, options: { quiet?: boolean } = {}) => {
   const run = async () => {
+    // A notebook that is not shown syncs without the visible indicator.
+    if (options.quiet) return runner()
     useSyncStore.getState().setSyncing(true, operation)
     try {
       return await runner()
@@ -277,3 +281,32 @@ registerWorkspaceLeaveHook(async () => {
   }
   await syncQueueTail
 })
+
+// Workspaces that are not shown catch up when the app returns to the
+// foreground or reconnects; the shown one syncs through useAutoSync. Their
+// problems surface when the workspace is opened and runs its own sync.
+export const catchUpInactiveWorkspaces = async () => {
+  const { registry, activeId } = useWorkspaceStore.getState()
+  if (!registry || !canRunAutoSync() || !navigator.onLine) return
+  const inactive = (['personal', 'team'] as const)
+    .map((role) => workspaceIdForRole(registry, role))
+    .filter((id) => id !== activeId)
+  for (const id of inactive) {
+    const { sync } = getWorkspaceProviders(id)
+    try {
+      await enqueueSyncOperation('pull', async () => {
+        if (isActiveWorkspace(id) || getTabSyncBlockReason()) return
+        const status = await sync.getActiveProviderStatus()
+        if (!status.connected || !status.targetName) return
+        if (status.localDirty) {
+          const pushed = await sync.pushToSync(false)
+          // A single-file notebook with unpushed edits must not pull over them.
+          if (pushed.status === 'blocked' && !status.daily) return
+        }
+        await sync.pullFromSync({ force: false })
+      }, { quiet: true })
+    } catch (error) {
+      console.warn('[Sync] inactive workspace catch-up failed', { workspaceId: id, error })
+    }
+  }
+}

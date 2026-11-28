@@ -10,6 +10,7 @@ import {
   useWorkspaceStore,
 } from '../../lib/workspaceRuntime'
 import {
+  catchUpInactiveWorkspaces,
   pullFromSyncAndRefresh,
   pushToSyncAndRefresh,
   recordBlockedPush,
@@ -235,7 +236,7 @@ export const useAutoSync = (status: AutoSyncStatus, provider: SyncProviderId | n
   useEffect(() => {
     const handleOnline = () => {
       console.info('[Sync] auto-sync:event', { reason: 'reconnect' })
-      void maybeAutoSync('reconnect')
+      void maybeAutoSync('reconnect').then(() => catchUpInactiveWorkspaces())
     }
     const handleBackground = () => {
       if (backgroundedAt.current === null) {
@@ -255,7 +256,7 @@ export const useAutoSync = (status: AutoSyncStatus, provider: SyncProviderId | n
       }
 
       console.info('[Sync] auto-sync:event', { reason: 'foreground' })
-      void maybeAutoSync('foreground')
+      void maybeAutoSync('foreground').then(() => catchUpInactiveWorkspaces())
     }
     const handleVisibility = () => {
       if (document.visibilityState !== 'visible') {

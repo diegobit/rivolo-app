@@ -52,7 +52,9 @@ export type SyncProvider = {
   getStatus: () => Promise<SyncStatus>
   pull: (options?: SyncPullOptions) => Promise<SyncPullResult>
   push: (force?: boolean) => Promise<SyncPushResult>
-  disconnect: () => Promise<void>
+  // keepConnection detaches this notebook but keeps the provider sign-in,
+  // because another workspace still syncs through it.
+  disconnect: (options?: { keepConnection?: boolean }) => Promise<void>
   migrate?: () => Promise<void>
 }
 
@@ -158,8 +160,8 @@ export const createSync = ({ providers, getSyncState, updateSyncState }: SyncRou
     return trackPush(provider.push(force))
   }
 
-  const disconnectProvider = async (providerId: SyncProviderId) => {
-    await providers[providerId].disconnect()
+  const disconnectProvider = async (providerId: SyncProviderId, options?: { keepConnection?: boolean }) => {
+    await providers[providerId].disconnect(options)
     if ((await getActiveProviderId()) === providerId) {
       await setActiveProviderId(null)
     }

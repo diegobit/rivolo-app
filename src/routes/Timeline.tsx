@@ -570,7 +570,11 @@ export default function Timeline() {
   const setChatSending = useUIStore((state) => state.setChatSending)
   const setTimelineEmpty = useUIStore((state) => state.setTimelineEmpty)
   const messages = useChatStore((state) => state.messages)
-  const setMessages = useChatStore((state) => state.setMessages)
+  const setWorkspaceMessages = useChatStore((state) => state.setWorkspaceMessages)
+  const setMessages = useCallback(
+    (next: Parameters<typeof setWorkspaceMessages>[1]) => setWorkspaceMessages(workspace.id, next),
+    [setWorkspaceMessages, workspace.id],
+  )
 
   // Mode-specific Input State
   const [searchText, setSearchText] = useState('')

@@ -12,6 +12,7 @@ import type { createDayRepository } from './dayRepository'
 import type { createSettingsRepository } from './settingsRepository'
 import type { createPendingEditorSaves } from './pendingEditorSaves'
 import { fixedWorkspacesEnabled } from './deploymentPolicy'
+import type { SyncProviderId } from './syncState'
 import {
   initializeWorkspaceRegistry,
   loadWorkspaceRegistry,
@@ -225,4 +226,22 @@ export const openWorkspaceForCallback = async (workspaceId: string) => {
   const { registry, status } = useWorkspaceStore.getState()
   const role = workspaceRoleOf(registry, workspaceId)
   if (status === 'ready' && role && !isActiveWorkspace(workspaceId)) await store.selectView(role)
+}
+
+// Provider sign-ins are shared by every workspace on this device. Disconnecting
+// one notebook revokes the sign-in only when no other workspace uses it.
+export const isProviderUsedByOtherWorkspace = async (workspaceId: string, provider: SyncProviderId) => {
+  const { registry } = useWorkspaceStore.getState()
+  if (!registry) return false
+  const others = (['personal', 'team'] as const)
+    .map((role) => workspaceIdForRole(registry, role))
+    .filter((id) => id !== workspaceId)
+  for (const id of others) {
+    const providers = getWorkspaceProviders(id)
+    const connected = provider === 'onedrive' ? (await providers.oneDriveState.getOneDriveState()).connected
+      : provider === 'dropbox' ? (await providers.dropboxState.getDropboxState()).connected
+        : (await providers.googleDriveState.getGoogleDriveState()).connected
+    if (connected) return true
+  }
+  return false
 }

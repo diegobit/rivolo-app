@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { isImportSafetyError } from '../../lib/importExport'
 import type { SyncProviderId } from '../../lib/sync'
-import { getActiveWorkspaceProviders } from '../../lib/workspaceRuntime'
+import { getActiveWorkspaceId, getWorkspaceProviders, getActiveWorkspaceProviders, isProviderUsedByOtherWorkspace } from '../../lib/workspaceRuntime'
 import { prepareGoogleDriveAuth } from '../../lib/googleDriveAuth'
 import { SYNC_PROVIDER_LABELS } from '../../lib/syncState'
 import { claimPrimaryTabForSync } from '../../lib/tabSyncCoordinator'
@@ -109,7 +109,9 @@ export const useSyncProviderActions = ({
     setStatus(null)
     if (!requireSafeSyncTab()) return
     try {
-      await getActiveWorkspaceProviders().sync.disconnectProvider(provider)
+      const workspaceId = getActiveWorkspaceId()
+      const keepConnection = await isProviderUsedByOtherWorkspace(workspaceId, provider)
+      await getWorkspaceProviders(workspaceId).sync.disconnectProvider(provider, { keepConnection })
       await loadProviderStates()
       await loadSyncState()
       setStatus(`${label} disconnected.`)
