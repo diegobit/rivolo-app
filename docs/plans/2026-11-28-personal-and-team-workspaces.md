@@ -95,7 +95,7 @@ Each milestone is one PR into `dev`. After each one, get a design, UX, and inter
 | # | Milestone | Scope | Status |
 | --- | --- | --- | --- |
 | A | Workspace runtime and chooser | Provider and sync modules become per-workspace factories. `workspaceRuntime` owns the active workspace per tab and drains saves and sync before a switch. Startup provisions the registry. The title badge chooser, the shortcut, and the read-only All timeline are gated on the AIT deployment. | in progress |
-| B | Settings → Workspaces | Workspaces card with Personal and Team rows, the Personal palette, the prefilled Team OneDrive connection, target overlap and probe checks, the role prompt for populated installations, and workspace-scoped attention, Data, and Agent actions. | planned |
+| B | OneDrive setup and Settings → Workspaces | The AIT hero offers **Connect OneDrive** first and **Start Today** below it. One Microsoft sign-in binds Personal to `/Rivolo` and Team to the deployment's shared folder. Settings gets the Workspaces card with Personal and Team rows, the Personal palette, Team setup, and target overlap checks. Workspaces may share a provider sign-in only when both are bound to the same verified account. | in progress |
 | C | Second accounts | Per-connection OAuth credential slots for OneDrive, Dropbox, and Google Drive, connection reuse, and reference-counted disconnect. | planned |
 | D | Copy to Team | Selected-text copy with preview and exactly-once append. | planned |
 | E | AIT Assistant | Managed AI route, membership check, quotas, and the default provider choice. | planned |
@@ -108,6 +108,13 @@ Each milestone is one PR into `dev`. After each one, get a design, UX, and inter
 - App-wide settings (AI, Appearance, Settings view) stay in the LEGACY database. Notebook data and sync settings live in each workspace database.
 - OAuth tokens stay per provider in their cookies. An auth callback updates the workspace that started it. That workspace ID is recorded with the OAuth state.
 - Until milestone C adds separate sign-ins, each provider syncs at most one workspace. Settings refuses a second binding, and every sync run and live-update subscription checks the rule. A shared sign-in would otherwise let one notebook reach the other's account or files.
+
+### Milestone B design
+
+- The hero CTA appears in the AIT build while the open notebook has no sync provider. **Connect OneDrive** records a setup request in this tab, sets Personal's target to `/Rivolo`, and starts the Microsoft sign-in from Personal. The callback completes into Personal, then binds Team to `VITE_TEAM_ONEDRIVE_FOLDER` with the same account when that folder is configured and Team has no provider. Both notebooks use OneDrive, and the app returns to the timeline.
+- A sign-in marks its provider `pending` on this device before the exchange. When it completes, the marker becomes the verified account ID, or `unverified` if the account could not be read. Two workspaces may share a provider only when the marker is a verified ID and both bindings use that account. Otherwise both stop before any request, including during a sign-in. A cancelled sign-in restores the previous marker.
+- Each sync run also checks that the two notebooks are not the same or nested target.
+- Without `VITE_TEAM_ONEDRIVE_FOLDER`, setup binds only Personal. Team connects from its row in Settings.
 
 ## Verification and release
 
