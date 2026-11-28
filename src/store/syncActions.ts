@@ -4,6 +4,7 @@ import {
   getActiveWorkspaceId,
   getWorkspaceProviders,
   getWorkspaceStorage,
+  assertWorkspaceCanSync,
   isActiveWorkspace,
   registerWorkspaceLeaveHook,
   useWorkspaceStore,
@@ -15,9 +16,27 @@ import { useSyncStore } from './useSyncStore'
 // Every queued operation names the notebook it was started for. Results only
 // refresh the visible stores while that notebook is still shown.
 const bindWorkspace = (id = getActiveWorkspaceId()) => {
+  const sync = getWorkspaceProviders(id).sync
+  // Every remote operation first checks that this notebook may sync now: its
+  // workspaces are open and the device's provider sign-in is its account.
+  const guarded = {
+    ...sync,
+    pullFromSync: async (...args: Parameters<typeof sync.pullFromSync>) => {
+      await assertWorkspaceCanSync(id)
+      return sync.pullFromSync(...args)
+    },
+    pushToSync: async (...args: Parameters<typeof sync.pushToSync>) => {
+      await assertWorkspaceCanSync(id)
+      return sync.pushToSync(...args)
+    },
+    migrateActiveNotebook: async () => {
+      await assertWorkspaceCanSync(id)
+      return sync.migrateActiveNotebook()
+    },
+  }
   return {
     id,
-    sync: getWorkspaceProviders(id).sync,
+    sync: guarded,
     editor: getWorkspaceStorage(id).editor,
     isActive: () => isActiveWorkspace(id),
   }
@@ -179,34 +198,41 @@ const autoPushTimers = new Map<string, number>()
 const autoPushRuns = new Map<string, Promise<void>>()
 const autoPushRequested = new Set<string>()
 
+const pushOnce = (workspaceId: string) => pushToSyncAndRefresh(false, workspaceId).then(
+  (result) => {
+    if (result.status === 'blocked' && isActiveWorkspace(workspaceId)) {
+      recordBlockedPush(result.reason)
+    }
+  },
+  (error: unknown) => {
+    if (!isActiveWorkspace(workspaceId)) return
+    recordSyncAttention(
+      'push',
+      error instanceof Error ? error.message : 'Automatic push failed.',
+    )
+  },
+)
+
+// One drain per notebook covers follow-up pushes requested while it runs, so
+// a flush resolves only after the last requested push has finished.
 const runAutoPush = (workspaceId: string): Promise<void> => {
   if (!canRunAutoSync()) {
     return Promise.resolve()
   }
 
-  const inFlight = autoPushRuns.get(workspaceId)
-  if (inFlight) {
+  const drain = autoPushRuns.get(workspaceId)
+  if (drain) {
     autoPushRequested.add(workspaceId)
-    return inFlight.then(() => autoPushRuns.get(workspaceId))
+    return drain
   }
 
-  autoPushRequested.delete(workspaceId)
-  const run = pushToSyncAndRefresh(false, workspaceId).then(
-    (result) => {
-      if (result.status === 'blocked' && isActiveWorkspace(workspaceId)) {
-        recordBlockedPush(result.reason)
-      }
-    },
-    (error: unknown) => {
-      if (!isActiveWorkspace(workspaceId)) return
-      recordSyncAttention(
-        'push',
-        error instanceof Error ? error.message : 'Automatic push failed.',
-      )
-    },
-  ).finally(() => {
+  const run = (async () => {
+    do {
+      autoPushRequested.delete(workspaceId)
+      await pushOnce(workspaceId)
+    } while (autoPushRequested.has(workspaceId))
+  })().finally(() => {
     autoPushRuns.delete(workspaceId)
-    if (autoPushRequested.delete(workspaceId)) void runAutoPush(workspaceId)
   })
   autoPushRuns.set(workspaceId, run)
   return run
@@ -293,7 +319,7 @@ export const catchUpInactiveWorkspaces = async () => {
     .map((role) => workspaceIdForRole(registry, role))
     .filter((id) => id !== activeId)
   for (const id of inactive) {
-    const { sync } = getWorkspaceProviders(id)
+    const { sync } = bindWorkspace(id)
     try {
       await enqueueSyncOperation('pull', async () => {
         if (isActiveWorkspace(id) || getTabSyncBlockReason()) return

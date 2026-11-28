@@ -27,8 +27,8 @@ export default function DropboxCallback() {
     void (async () => {
       try {
         await openWorkspaceForCallback(workspaceId)
-        await getWorkspaceProviders(workspaceId).dropboxAuth.completeDropboxAuth(code, state)
-        await recordProviderSignIn(workspaceId, 'dropbox')
+        const verifiedAccount = await getWorkspaceProviders(workspaceId).dropboxAuth.completeDropboxAuth(code, state)
+        recordProviderSignIn('dropbox', verifiedAccount)
         await getWorkspaceProviders(workspaceId).sync.setActiveProviderId('dropbox')
         if (isActiveWorkspace(workspaceId)) {
           await loadDropboxState()

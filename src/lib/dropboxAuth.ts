@@ -153,10 +153,11 @@ export type DropboxAuthState = {
 }
 
 // StrictMode replays the callback effect; both runs share one exchange.
-let completion: { code: string; state: string | null; promise: Promise<void> } | null = null
+let completion: { code: string; state: string | null; promise: Promise<string | null> } | null = null
 
 export const createDropboxAuth = ({ getDropboxState, updateDropboxState }: DropboxAuthState, workspaceId?: string) => {
-  const completeAuth = async (code: string, returnedState: string | null) => {
+  // Resolves with the verified Dropbox account, or null when it could not be read.
+  const completeAuth = async (code: string, returnedState: string | null): Promise<string | null> => {
     const oauthSession = loadOAuthSession()
     if (!oauthSession) {
       throw new Error('Dropbox login expired. Please try again.')
@@ -175,8 +176,10 @@ export const createDropboxAuth = ({ getDropboxState, updateDropboxState }: Dropb
         accountEmail: account.email,
         accountName: account.name.display_name,
       })
+      return account.account_id
     } catch {
       // Account metadata is optional; the Dropbox grant itself is enough to sync.
+      return null
     }
   }
 

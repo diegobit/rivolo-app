@@ -91,8 +91,8 @@ export const useSyncProviderActions = ({
 
     try {
       void googleDriveAuth.startGoogleDriveAuth()
-        .then(async () => {
-          await recordProviderSignIn(workspaceId, 'google-drive')
+        .then(async (verifiedAccount) => {
+          recordProviderSignIn('google-drive', verifiedAccount)
           await sync.setActiveProviderId('google-drive')
           if (!isActiveWorkspace(workspaceId)) return
           await loadProviderStates()

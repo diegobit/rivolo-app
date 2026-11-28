@@ -27,8 +27,8 @@ export default function OneDriveCallback() {
     void (async () => {
       try {
         await openWorkspaceForCallback(workspaceId)
-        await getWorkspaceProviders(workspaceId).oneDriveAuth.completeOneDriveAuth(code, state)
-        await recordProviderSignIn(workspaceId, 'onedrive')
+        const verifiedAccount = await getWorkspaceProviders(workspaceId).oneDriveAuth.completeOneDriveAuth(code, state)
+        recordProviderSignIn('onedrive', verifiedAccount)
         await getWorkspaceProviders(workspaceId).sync.setActiveProviderId('onedrive')
         if (isActiveWorkspace(workspaceId)) {
           await loadOneDriveState()
