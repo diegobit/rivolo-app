@@ -88,6 +88,26 @@ Primary entry points are [LlmSection.tsx](../../src/components/settings/LlmSecti
 - Use [AppLogo.tsx](../../src/components/AppLogo.tsx) and [AppShell.tsx](../../src/components/AppShell.tsx) for the title control. Add the phone sheet to the timeline where the desktop header is absent. Keep the switcher above the timeline with the editor keyboard open. Implement the All read projection through the workspace repositories and share existing date presentation. Scope upserts and editor keys to workspace plus day so switching cannot reuse the wrong editor or its undo history.
 - Wire the selected-text copy through the destination day repository and normal merge path. Commit the copy's operation ID, local content, and sync intent together so a repeated confirmation or a retry after interruption cannot append it twice. A queued copy always names its target workspace and can sync only to its verified binding. If a binding changes before publication, pause for review.
 
+## Delivery milestones
+
+Each milestone is one PR into `dev`. After each one, get a design, UX, and interaction review from Gemini 4 Neon and a code review from GPT-6.2 Astra on Codex AIT or Codex DG. Resolve both before merging.
+
+| # | Milestone | Scope | Status |
+| --- | --- | --- | --- |
+| A | Workspace runtime and chooser | Provider and sync modules become per-workspace factories. `workspaceRuntime` owns the active workspace per tab and drains saves and sync before a switch. Startup provisions the registry. The title badge chooser, the shortcut, and the read-only All timeline are gated on the AIT deployment. | in progress |
+| B | Settings → Workspaces | Workspaces card with Personal and Team rows, the Personal palette, the prefilled Team OneDrive connection, target overlap and probe checks, the role prompt for populated installations, and workspace-scoped attention, Data, and Agent actions. | planned |
+| C | Second accounts | Per-connection OAuth credential slots for OneDrive, Dropbox, and Google Drive, connection reuse, and reference-counted disconnect. | planned |
+| D | Copy to Team | Selected-text copy with preview and exactly-once append. | planned |
+| E | AIT Assistant | Managed AI route, membership check, quotas, and the default provider choice. | planned |
+
+### Milestone A design
+
+- LEGACY storage keeps its module-level exports. Tests mock those modules, so the LEGACY bundle reuses the module namespaces. Other workspaces build the same modules from factories over their own `DatabaseRuntime`.
+- Each provider module (`*State`, `*Auth`, daily sync, migration, events, `cloudDailyNotebook`, `syncDirty`, `syncState`, `sync`) exports a factory that takes workspace storage. It also keeps its current named exports, bound to LEGACY.
+- UI code resolves `getActiveWorkspace()` once at the start of an action and uses that bundle until the action finishes. A switch flushes editor saves, awaits the sync queue, persists the database, and then changes the active ID and reloads the stores.
+- App-wide settings (AI, Appearance, Settings view) stay in the LEGACY database. Notebook data and sync settings live in each workspace database.
+- OAuth tokens stay per provider in their cookies. An auth callback updates the workspace that started it. That workspace ID is recorded with the OAuth state.
+
 ## Verification and release
 
 Read [test ownership](../../tests/AGENTS.md) and build on [existing verification guidance](../verification.md). Give each regression test one primary owner. Use synthetic content and disposable cloud notebooks.
