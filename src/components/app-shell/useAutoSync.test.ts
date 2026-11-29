@@ -19,6 +19,7 @@ const syncActions = vi.hoisted(() => ({
   recordSyncAttention: vi.fn(),
   clearSyncIssue: vi.fn(),
   catchUpInactiveWorkspaces: vi.fn(async () => undefined),
+  pullHiddenWorkspace: vi.fn(async () => undefined),
 }))
 
 vi.mock('../../lib/tabSyncCoordinator', () => coordinator)
@@ -68,7 +69,7 @@ describe('useAutoSync tab coordination', () => {
       pending = []
       providerState.getActiveProviderStatus.mockResolvedValue({ localDirty: true })
       await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
-      expect(syncActions.pushToSyncAndRefresh).toHaveBeenCalledWith(false)
+      expect(syncActions.pushToSyncAndRefresh).toHaveBeenCalledWith(false, 'legacy')
     } finally { unregister(); hook.unmount() }
   })
 
@@ -155,7 +156,7 @@ describe('useAutoSync tab coordination', () => {
     )
 
     await waitFor(() => {
-      expect(syncActions.pushToSyncAndRefresh).toHaveBeenCalledWith(false)
+      expect(syncActions.pushToSyncAndRefresh).toHaveBeenCalledWith(false, 'legacy')
     })
     expect(syncActions.pullFromSyncAndRefresh).not.toHaveBeenCalled()
   })

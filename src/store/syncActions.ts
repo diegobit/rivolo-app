@@ -298,16 +298,45 @@ export const migrateActiveNotebookAndRefresh = () => {
   })
 }
 
-// Before another notebook is shown, push this one's saved edits and let its
-// queued sync finish, so no timer or queued run outlives its notebook.
-registerWorkspaceLeaveHook(async (workspaceId) => {
-  try {
-    await flushAutoPushToSync(workspaceId)
-  } catch (error) {
-    console.error('[Sync] push before workspace switch failed', { error })
-  }
-  await syncQueueTail
+// Before another notebook is shown, start pushing this one's saved edits.
+// The switch does not wait for the network: pushes and queued syncs are bound
+// to their workspace and finish in the background.
+registerWorkspaceLeaveHook((workspaceId) => {
+  void flushAutoPushToSync(workspaceId).catch((error: unknown) => {
+    console.error('[Sync] push after leaving a workspace failed', { error })
+  })
 }, 'sync')
+
+// A remote change for a workspace that is not shown is pulled into it
+// quietly, so it is current when opened. If it was opened meanwhile, the pull
+// refreshes the timeline like any other.
+// Resolves false when the change could not be pulled, so the workspace is no
+// longer known to be current.
+export const pullHiddenWorkspace = async (workspaceId: string, dayIds?: string[]) => {
+  if (!canRunAutoSync() || !navigator.onLine) return false
+  if (isActiveWorkspace(workspaceId)) {
+    return pullFromSyncAndRefresh(dayIds?.length ? { dayIds } : {}).then(() => true, (error: unknown) => {
+      console.warn('[Sync] remote change pull failed', { workspaceId, error })
+      return false
+    })
+  }
+  const { sync } = bindWorkspace(workspaceId)
+  try {
+    return await enqueueSyncOperation('pull', async () => {
+      if (getTabSyncBlockReason()) return false
+      const result = await sync.pullFromSync({ force: false, ...(dayIds?.length ? { dayIds } : {}) })
+      // Opened while the pull ran: show what it brought.
+      if (isActiveWorkspace(workspaceId) && result.status === 'pulled') {
+        await useDaysStore.getState().loadTimeline({ preserveWindow: true })
+        await useSyncStore.getState().loadState()
+      }
+      return true
+    }, { quiet: true })
+  } catch (error) {
+    console.warn('[Sync] hidden workspace pull failed', { workspaceId, error })
+    return false
+  }
+}
 
 // Workspaces that are not shown catch up when the app returns to the
 // foreground or reconnects; the shown one syncs through useAutoSync. Their

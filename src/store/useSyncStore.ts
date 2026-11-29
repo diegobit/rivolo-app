@@ -20,6 +20,8 @@ export type SyncAttention = {
 }
 
 export type SyncViewState = {
+  // The workspace the status below belongs to; it lags a switch until loaded.
+  statusWorkspaceId: string | null
   activeProvider: SyncProviderId | null
   status: SyncStatus
   syncing: boolean
@@ -34,6 +36,7 @@ export type SyncViewState = {
 }
 
 export const useSyncStore = create<SyncViewState>((set) => ({
+  statusWorkspaceId: null,
   activeProvider: null,
   status: getEmptySyncStatus(),
   syncing: false,
@@ -47,7 +50,7 @@ export const useSyncStore = create<SyncViewState>((set) => ({
     const activeProvider = await sync.getActiveProviderId()
     const status = await sync.getActiveProviderStatus()
     if (!isActiveWorkspace(workspaceId)) return
-    set((current) => ({ activeProvider, status,
+    set((current) => ({ statusWorkspaceId: workspaceId, activeProvider, status,
       syncAttention: current.activeProvider === activeProvider && current.status.targetName === status.targetName ? current.syncAttention : null,
       syncIssues: current.activeProvider === activeProvider && current.status.targetName === status.targetName ? current.syncIssues : {},
     }))
@@ -59,7 +62,7 @@ export const useSyncStore = create<SyncViewState>((set) => ({
     await sync.setActiveProviderId(providerId)
     const status = providerId ? await sync.getActiveProviderStatus() : getEmptySyncStatus()
     if (!isActiveWorkspace(workspaceId)) return
-    set((current) => ({ activeProvider: providerId, status,
+    set((current) => ({ statusWorkspaceId: workspaceId, activeProvider: providerId, status,
       syncAttention: current.activeProvider === providerId && current.status.targetName === status.targetName ? current.syncAttention : null,
       syncIssues: current.activeProvider === providerId && current.status.targetName === status.targetName ? current.syncIssues : {},
     }))
