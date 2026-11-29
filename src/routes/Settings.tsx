@@ -53,6 +53,9 @@ const formatSyncTime = (timestamp: number | null) => {
   }).format(new Date(timestamp))
 }
 
+// How long a kept place is held while late banners settle.
+const SETTINGS_PLACE_SETTLE_MS = 1500
+
 export default function Settings() {
   const location = useLocation()
   const loadTimeline = useDaysStore((state) => state.loadTimeline)
@@ -186,10 +189,14 @@ export default function Settings() {
     if (!place) window.scrollTo(0, 0)
   }, [place])
 
-  // Waits for the first load, because the banners it brings sit above the
-  // sections and move them down.
+  const pageRef = useRef<HTMLDivElement>(null)
+
+  // Starts after the first load. Banners that arrive a little later still sit
+  // above the sections and move them down, so the place is held while the page
+  // settles, until the person scrolls, taps or types.
   useEffect(() => {
     if (!place || !initialLoadDone) return
+    let stop = () => {}
     const frame = window.requestAnimationFrame(() => {
       dropSettingsPlace()
       const anchor = document.getElementById(place.anchorId)
@@ -197,12 +204,32 @@ export default function Settings() {
       if (!anchor || !section) return
       // Something that was above the header lands just below it instead.
       const headerClearance = Number.parseFloat(getComputedStyle(section).scrollMarginTop) || 0
-      window.scrollBy(0, anchor.getBoundingClientRect().top - Math.max(place.top, headerClearance))
+      const targetTop = Math.max(place.top, headerClearance)
+      const hold = () => {
+        if (anchor.isConnected) window.scrollBy(0, anchor.getBoundingClientRect().top - targetTop)
+      }
+      hold()
       // The tapped row, or the section's first control.
       const target = anchor.matches('button') ? anchor : section.querySelector<HTMLElement>('button, input, a[href]')
       target?.focus({ preventScroll: true })
+
+      const page = pageRef.current
+      if (!page || typeof ResizeObserver === 'undefined') return
+      const observer = new ResizeObserver(hold)
+      observer.observe(page)
+      const release = window.setTimeout(() => stop(), SETTINGS_PLACE_SETTLE_MS)
+      const inputs = ['wheel', 'touchstart', 'keydown', 'pointerdown'] as const
+      stop = () => {
+        observer.disconnect()
+        window.clearTimeout(release)
+        for (const input of inputs) window.removeEventListener(input, stop)
+      }
+      for (const input of inputs) window.addEventListener(input, stop, { passive: true })
     })
-    return () => window.cancelAnimationFrame(frame)
+    return () => {
+      window.cancelAnimationFrame(frame)
+      stop()
+    }
   }, [initialLoadDone, place])
 
   useEffect(() => {
@@ -711,7 +738,7 @@ export default function Settings() {
   )
 
   return (
-    <div className="space-y-4">
+    <div ref={pageRef} className="space-y-4">
       <div className="space-y-4">
         <header className="flex items-center justify-between px-3 pt-1">
           <h1 className="text-2xl font-bold tracking-normal text-slate-700">Settings</h1>
