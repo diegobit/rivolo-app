@@ -18,6 +18,7 @@ import { writeDailyStateInDatabase, writeDayInDatabase, targetKey, persistDailyC
 import * as legacyGraph from './oneDriveGraph'
 import { childAtPath, itemAddress, requireFolder, DEFAULT_ONEDRIVE_PATH, type DriveItem } from './oneDriveGraph'
 import { lazy } from './lazy'
+import { fixedWorkspacesEnabled } from './deploymentPolicy'
 import { LEGACY_WORKSPACE_ID } from './workspaceIds'
 import { assertWorkspaceSyncGate } from './workspaceSyncGate'
 
@@ -59,8 +60,9 @@ export const createOneDriveMigration = (deps: OneDriveMigrationDeps) => {
     downloadItem, ensureDayParent, ensureFolder, getItem, graphRequest, inventoryDays, resolveTarget, uploadDay, deleteItem, listChildren,
   } = deps.graph
   // Folders containing `item`, nearest first, up to the drive root or the
-  // first one this account cannot read. A sharing link can then be compared
-  // with the other workspace's folder by ancestry, not by path text.
+  // first one this account may not read. A sharing link can then be compared
+  // with the other workspace's folder by ancestry, not by path text. Any other
+  // failure throws, so a partial chain is never saved; sync retries later.
   const folderAncestors = async (item: DriveItem) => {
     const ancestors: string[] = []
     let current: DriveItem | null = item
@@ -69,12 +71,15 @@ export const createOneDriveMigration = (deps: OneDriveMigrationDeps) => {
       ancestors.push(address)
       try {
         current = await getItem(address, true)
-      } catch {
-        break
+      } catch (error) {
+        if ((error as { status?: number }).status === 403) break
+        throw error
       }
     }
     return ancestors
   }
+  // Only a build with two workspaces compares folders.
+  const ancestorsFor = (item: DriveItem) => assertFolderAvailable ? folderAncestors(item) : Promise.resolve([])
   const registryRequest = async (source: string, action: 'lookup' | 'claim' | 'complete' | 'renew', destination?: string, generation?: number, lease?: string) => {
     const response = await authorizedOneDriveFetch(REGISTRY, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XmlHttpRequest' },
       body: JSON.stringify({ source, action, destination, generation, lease }) })
@@ -208,7 +213,7 @@ export const createOneDriveMigration = (deps: OneDriveMigrationDeps) => {
       } else folder = await ensureFolder(`/drives/${encodeURIComponent(sourceItem.parentReference.driveId)}/items/${encodeURIComponent(sourceItem.parentReference.id)}`, folderName(sourceItem))
     }
     const destination = itemAddress(folder)
-    const destinationAncestors = await folderAncestors(folder)
+    const destinationAncestors = await ancestorsFor(folder)
     await assertFolderAvailable?.(destination, destinationAncestors)
     await assertContext(state)
     if (registration.status !== 'complete') {
@@ -371,7 +376,7 @@ export const createOneDriveMigration = (deps: OneDriveMigrationDeps) => {
           if (source?.file) return await migrateOneDriveFile(state, source, choice, item)
         }
         const folder = itemAddress(item)
-        const ancestors = await folderAncestors(item)
+        const ancestors = await ancestorsFor(item)
         await assertFolderAvailable?.(folder, ancestors)
         await assertContext(state)
         await updateOneDriveState({ folderId: folder, folderAncestors: ancestors, migrationStatus: 'complete', migrationMessage: null, lastRemoteRev: null })
@@ -414,5 +419,7 @@ export const { migrateOneDriveFile, prepareOneDriveNotebook } = createOneDriveMi
   getPendingEditorDayIds: lazy(() => getPendingEditorDayIds),
   markSyncLocalDirty: lazy(() => markSyncLocalDirty),
   persistDailyCheckpoint: lazy(() => persistDailyCheckpoint),
-  assertFolderAvailable: (folder, ancestors) => assertWorkspaceSyncGate(LEGACY_WORKSPACE_ID, 'onedrive', { ids: [folder], ancestors }),
+  assertFolderAvailable: fixedWorkspacesEnabled()
+    ? (folder, ancestors) => assertWorkspaceSyncGate(LEGACY_WORKSPACE_ID, 'onedrive', { ids: [folder], ancestors })
+    : undefined,
 })
