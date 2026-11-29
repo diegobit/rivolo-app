@@ -96,7 +96,7 @@ Each milestone is one PR into `dev`. After each one, get a design, UX, and inter
 | --- | --- | --- | --- |
 | A | Workspace runtime and chooser | Provider and sync modules become per-workspace factories. `workspaceRuntime` owns the active workspace per tab and drains saves and sync before a switch. Startup provisions the registry. The title badge chooser, the shortcut, and the read-only All timeline are gated on the AIT deployment. | in progress |
 | B | OneDrive setup and Settings → Workspaces | The AIT hero offers **Connect OneDrive** first and **Start Today** below it. One Microsoft sign-in binds Personal to `/Rivolo` and Team to the deployment's shared folder. Settings gets the Workspaces card with Personal and Team rows, the Personal palette, Team setup, and target overlap checks. Workspaces may share a provider sign-in only when both are bound to the same verified account. | in progress |
-| C | Second accounts | Per-connection OAuth credential slots for OneDrive, Dropbox, and Google Drive, connection reuse, and reference-counted disconnect. | planned |
+| C | Separate sign-ins | Each workspace keeps its own OAuth credential for OneDrive, Dropbox, and Google Drive. One sign-in can fill both slots during first-run setup. Disconnect never revokes a grant the other workspace still uses. Ships with A and B as the third stacked PR. | in progress |
 | D | Copy to Team | Selected-text copy with preview and exactly-once append. | planned |
 | E | AIT Assistant | Managed AI route, membership check, quotas, and the default provider choice. | planned |
 
@@ -127,6 +127,19 @@ Each milestone is one PR into `dev`. After each one, get a design, UX, and inter
 - The first-run setup request belongs to the sign-in attempt that made it. A later sign-in from Settings in the same tab cannot complete a cancelled setup.
 - Settings → Data names its workspace. Opened from All, it asks which workspace to use before offering import, export, or restore.
 - Without `VITE_TEAM_ONEDRIVE_FOLDER`, setup binds only Personal. Team connects from its row in Settings.
+
+### Milestone C design
+
+Round 7 of the A+B review showed that one credential per provider cannot be shared safely between workspaces. A token refresh already in flight can put back the previous account's cookie after another sign-in was confirmed, and the browser cannot see that. C therefore replaces the shared sign-in and its localStorage marker with one credential slot per workspace. It ships with A and B.
+
+- **Slots.** The slot is the workspace ID. The original notebook (LEGACY) keeps today's cookie names, so existing installations and Rivolo builds are unchanged. Other workspaces use `<cookie>__<workspace ID>`. The client names its slot in an `X-Rivolo-Connection` header. The server accepts only `[A-Za-z0-9_-]{1,64}` and treats a missing header as LEGACY. Cookie paths stay per provider.
+- **Server.** A shared helper picks the cookie config for the request's slot. All twelve endpoints that read or write provider cookies use it: `token`, `exchange`, `disconnect`, and `mcp-enable` for each provider. Relay and daily-event endpoints take bearer tokens and need no change.
+- **Client.** Each provider auth factory (`createOneDriveAuth`, `createDropboxAuth`, `createGoogleDriveAuth`) keeps its own access-token cache and sends its slot on token, exchange, and disconnect requests. The module-level exports stay bound to LEGACY. Agent access sends the owning workspace's slot to `mcp-enable`.
+- **One sign-in, two slots.** The OneDrive exchange accepts `alsoConnect`: further slots to receive the same refresh token. First-run setup asks for Team's slot when it binds Team. The setup request is bound to the OAuth `state` of the sign-in that created it, so another sign-in cannot complete it. Each slot refreshes on its own afterwards, which Microsoft, Dropbox, and Google refresh tokens allow.
+- **Disconnect.** Clearing a slot only clears that workspace's cookie. Google's disconnect revokes the grant, which would sign out every slot for that Google account. The client therefore asks the server to keep the grant when the other workspace is connected to the same provider and account. Dropbox and OneDrive clear only the cookie.
+- **Removed.** The connection marker (`beginProviderSignIn` and its relatives), `findProviderSharingProblem`, the account checks, and `keepConnection` on disconnect all go. Workspaces may use the same provider and account freely. The target checks (same, nested, or ancestor folders; Google names; Dropbox default path) and the relay and sync gate stay.
+- **Upgrade.** A non-LEGACY workspace that synced through the shared cookie on a dev build finds its slot empty. It asks to reconnect, and its local notes stay. Production never shipped the shared cookie.
+- **Tests.** Server tests prove each endpoint reads and writes only its slot's cookie and rejects a malformed slot. Client tests prove two workspaces keep separate token caches and headers, setup fills both slots in one exchange, and Google disconnect keeps a shared grant. The browser journeys sign in through the built app with routed provider HTTP.
 
 ## Verification and release
 
