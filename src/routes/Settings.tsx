@@ -529,11 +529,11 @@ export default function Settings() {
     const googleFile = googleDriveFileId ?? dailyFolderId
     const oneDriveFolder = activeProvider === 'onedrive' ? oneDrive.notebookFolder : null
     const enabled = selectedSyncProvider === 'dropbox'
-      ? await agentAccess.enable({ provider: 'dropbox', path: savedDropboxPath, dailyFolderId })
+      ? await agentAccess.enable({ provider: 'dropbox', path: savedDropboxPath, dailyFolderId }, settingsWorkspaceId)
       : selectedSyncProvider === 'google-drive' && googleFile
-        ? await agentAccess.enable({ provider: 'google-drive', fileId: googleFile, dailyFolderId })
+        ? await agentAccess.enable({ provider: 'google-drive', fileId: googleFile, dailyFolderId }, settingsWorkspaceId)
         : selectedSyncProvider === 'onedrive' && oneDriveFolder
-          ? await agentAccess.enable({ provider: 'onedrive', folder: oneDriveFolder })
+          ? await agentAccess.enable({ provider: 'onedrive', folder: oneDriveFolder }, settingsWorkspaceId)
           : false
     if (!enabled) {
       restoreOwner()

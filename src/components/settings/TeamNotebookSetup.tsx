@@ -4,8 +4,6 @@ import { validateOneDriveTarget } from '../../lib/oneDrive'
 import { claimPrimaryTabForSync } from '../../lib/tabSyncCoordinator'
 import { buttonPrimary, buttonSecondary } from '../../lib/ui'
 import {
-  beginProviderSignIn,
-  cancelProviderSignIn,
   findNotebookTargetConflict,
   getActiveWorkspaceId,
   getWorkspaceProviders,
@@ -50,12 +48,8 @@ export default function TeamNotebookSetup({ notebook, online }: TeamNotebookSetu
       if (conflict) throw new Error(conflict)
       if (!isActiveWorkspace(teamId)) throw new Error('Open Team to connect its notebook.')
       await oneDriveState.updateOneDriveFilePath(target)
-      // Microsoft sign-in redirects back and completes into Team.
-      const attemptId = beginProviderSignIn('onedrive')
-      await oneDriveAuth.startOneDriveAuth().catch((error: unknown) => {
-        cancelProviderSignIn('onedrive', attemptId)
-        throw error
-      })
+      // Microsoft sign-in redirects back and completes into Team's own credential.
+      await oneDriveAuth.startOneDriveAuth()
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'Could not connect the Team notebook.')
       setBusy(false)

@@ -5,6 +5,7 @@ import {
 } from './googleDriveState'
 import { createAuthorizedFetch, parseApiError } from './syncAuth'
 import { lazy } from './lazy'
+import { connectionHeaders } from './connectionSlot'
 
 const GOOGLE_IDENTITY_SCRIPT = 'https://accounts.google.com/gsi/client'
 const ACCESS_TOKEN_REFRESH_BUFFER = 60_000
@@ -53,7 +54,6 @@ declare global {
 
 let preparePromise: Promise<void> | null = null
 let googleClientId: string | null = null
-let memoryToken: TokenPayload | null = null
 
 const loadGoogleIdentityScript = async () => {
   if (window.google?.accounts.oauth2) return
@@ -95,19 +95,19 @@ export const prepareGoogleDriveAuth = () => {
   return preparePromise
 }
 
-const exchangeAuthorizationCode = async (code: string) => {
+const exchangeAuthorizationCode = async (code: string, workspaceId?: string) => {
   const response = await fetch('/api/google-drive/exchange', {
     method: 'POST',
     credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       'X-Requested-With': 'XmlHttpRequest',
+      ...connectionHeaders(workspaceId),
     },
     body: JSON.stringify({ code }),
   })
   if (!response.ok) throw await parseApiError(response, 'Google Drive connect failed.')
-  memoryToken = (await response.json()) as TokenPayload
-  return memoryToken
+  return (await response.json()) as TokenPayload
 }
 
 const fetchGoogleDriveUser = async (accessToken: string) => {
@@ -125,12 +125,11 @@ export type GoogleDriveAuthState = {
   markGoogleDriveLocalDirty: typeof markGoogleDriveLocalDirty
 }
 
-// Google sign-in completes in a popup inside the calling workspace. The token
-// cache belongs to the provider connection and is shared by every workspace.
-export const createGoogleDriveAuth = ({ getGoogleDriveState, updateGoogleDriveState, markGoogleDriveLocalDirty }: GoogleDriveAuthState) => {
-  // onExchange runs once Google returns a code, before it replaces the
-  // stored credential; a failure after that point leaves the account unknown.
-  const startGoogleDriveAuth = (options: { onExchange?: () => void } = {}) => {
+// Google sign-in completes in a popup inside the calling workspace. Each
+// workspace has its own sign-in, so its own access token cache.
+export const createGoogleDriveAuth = ({ getGoogleDriveState, updateGoogleDriveState, markGoogleDriveLocalDirty }: GoogleDriveAuthState, workspaceId?: string) => {
+  let memoryToken: TokenPayload | null = null
+  const startGoogleDriveAuth = () => {
     if (!googleClientId || !window.google?.accounts.oauth2) {
       throw new Error('Google sign-in is still loading. Try again.')
     }
@@ -147,14 +146,9 @@ export const createGoogleDriveAuth = ({ getGoogleDriveState, updateGoogleDriveSt
             reject(new Error(response.error_description || response.error || 'Google authorization was cancelled.'))
             return
           }
-          try {
-            options.onExchange?.()
-          } catch (error) {
-            reject(error)
-            return
-          }
-          void exchangeAuthorizationCode(response.code)
+          void exchangeAuthorizationCode(response.code, workspaceId)
             .then(async (token) => {
+              memoryToken = token
               const current = await getGoogleDriveState()
               await updateGoogleDriveState({ connected: true })
               let verified: string | null = null
@@ -202,7 +196,7 @@ export const createGoogleDriveAuth = ({ getGoogleDriveState, updateGoogleDriveSt
     const response = await fetch('/api/google-drive/token', {
       method: 'POST',
       credentials: 'include',
-      headers: { 'X-Requested-With': 'XmlHttpRequest' },
+      headers: { 'X-Requested-With': 'XmlHttpRequest', ...connectionHeaders(workspaceId) },
     })
     if (!response.ok) {
       if (response.status === 401) {
@@ -217,12 +211,15 @@ export const createGoogleDriveAuth = ({ getGoogleDriveState, updateGoogleDriveSt
 
   const authorizedGoogleDriveFetch = createAuthorizedFetch(getGoogleDriveAccessToken)
 
-  const disconnectGoogleDriveAuth = async () => {
+  // Google revokes a grant for the whole account. `keepGrant` leaves it for
+  // another workspace that still syncs with the same Google account.
+  const disconnectGoogleDriveAuth = async (options: { keepGrant?: boolean } = {}) => {
     try {
       await fetch('/api/google-drive/disconnect', {
         method: 'POST',
         credentials: 'include',
-        headers: { 'X-Requested-With': 'XmlHttpRequest' },
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XmlHttpRequest', ...connectionHeaders(workspaceId) },
+        body: JSON.stringify({ keepGrant: options.keepGrant === true }),
       }).catch(() => undefined)
     } finally {
       memoryToken = null

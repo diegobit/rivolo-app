@@ -262,18 +262,16 @@ export const openWorkspaceForCallback = async (workspaceId: string) => {
 
 // Provider sign-ins are shared by every workspace on this device. Disconnecting
 // one notebook revokes the sign-in only when no other workspace uses it.
-export const isProviderUsedByOtherWorkspace = async (workspaceId: string, provider: SyncProviderId) => {
-  const { registry } = useWorkspaceStore.getState()
-  if (!registry) return false
-  const others = (['personal', 'team'] as const)
-    .map((role) => workspaceIdForRole(registry, role))
-    .filter((id) => id !== workspaceId)
-  for (const id of others) {
-    const providers = getWorkspaceProviders(id)
-    const connected = provider === 'onedrive' ? (await providers.oneDriveState.getOneDriveState()).connected
-      : provider === 'dropbox' ? (await providers.dropboxState.getDropboxState()).connected
-        : (await providers.googleDriveState.getGoogleDriveState()).connected
-    if (connected) return true
+// Whether the other workspace is connected to this provider with the same
+// account. Google then keeps its grant when this workspace disconnects,
+// because revoking it would sign out both.
+export const isProviderAccountSharedWithOtherWorkspace = async (workspaceId: string, provider: SyncProviderId) => {
+  if (!fixedWorkspacesEnabled()) return false
+  const own = await readNotebookIdentity(workspaceId, provider)
+  if (!own.account) return true
+  for (const otherId of await otherWorkspaceIds(workspaceId)) {
+    const theirs = await readNotebookIdentity(otherId, provider)
+    if (theirs.connected && (!theirs.account || theirs.account === own.account)) return true
   }
   return false
 }
@@ -385,250 +383,17 @@ export const assertDistinctNotebook = async (workspaceId: string, candidate?: No
   }
 }
 
-// A provider has one sign-in per device until separate sign-ins ship
-// (milestone C). Two workspaces may share it only while both are bound to
-// the verified account behind that sign-in; otherwise one notebook's
-// requests could reach the other's account or files.
 const PROVIDER_LABELS: Record<SyncProviderId, string> = { onedrive: 'OneDrive', dropbox: 'Dropbox', 'google-drive': 'Google Drive' }
-const connectionKey = (provider: SyncProviderId) => `rivolo.connection-account.${provider}`
-const attemptKey = (provider: SyncProviderId) => `rivolo.sign-in-attempt.${provider}`
-const UNVERIFIED_ACCOUNT = 'unverified'
-// An abandoned redirect must not pause sync for ever. An attempt that reached
-// its code exchange never expires back to the previous account.
-const PENDING_SIGN_IN_MS = 10 * 60_000
-
-type ConnectionRecord =
-  | { state: 'verified'; account: string }
-  | { state: 'unverified' }
-  | { state: 'pending' }
-  | { state: 'none' }
-
-// Several sign-ins can overlap, in tabs or popups. Each has its own entry,
-// and the account is known again only when the last one settles.
-type Attempt = { since: number; exchanging: boolean }
-type SignInMarker = { attempts: Record<string, Attempt>; previous: string | null; finished: string[] }
-
-const readRawConnection = (provider: SyncProviderId): { ok: true; raw: string | null } | { ok: false } => {
-  try {
-    return { ok: true, raw: window.localStorage.getItem(connectionKey(provider)) }
-  } catch {
-    return { ok: false }
-  }
-}
-
-// Throws unless the value is stored: a sign-in must not start while its pause
-// is only in memory.
-const writeRawConnection = (provider: SyncProviderId, value: string | null) => {
-  const key = connectionKey(provider)
-  try {
-    if (value === null) window.localStorage.removeItem(key)
-    else window.localStorage.setItem(key, value)
-    if (window.localStorage.getItem(key) === value) return
-  } catch {
-    // Reported below.
-  }
-  throw new Error('Rivolo could not save the sign-in state on this device. Allow site storage, then try again.')
-}
-
-const parseMarker = (raw: string): SignInMarker | null => {
-  try {
-    const value = JSON.parse(raw) as Partial<SignInMarker> & { pending?: unknown; since?: unknown }
-    const previous = typeof value.previous === 'string' ? value.previous : null
-    // The marker written before attempts had IDs.
-    if (value.pending === true && typeof value.since === 'number') {
-      return { attempts: { earlier: { since: value.since, exchanging: false } }, previous, finished: [] }
-    }
-    if (!value.attempts || typeof value.attempts !== 'object') return null
-    const attempts: Record<string, Attempt> = {}
-    for (const [id, attempt] of Object.entries(value.attempts)) {
-      if (attempt && typeof attempt.since === 'number') attempts[id] = { since: attempt.since, exchanging: attempt.exchanging === true }
-    }
-    const finished = Array.isArray(value.finished) ? value.finished.filter((entry): entry is string => typeof entry === 'string') : []
-    return { attempts, previous, finished }
-  } catch {
-    return null
-  }
-}
-
-// Drops abandoned attempts. One that was exchanging when it was abandoned may
-// have replaced the credential, so it settles as unverified.
-const pruneMarker = (marker: SignInMarker, now = Date.now()): SignInMarker => {
-  const attempts: Record<string, Attempt> = {}
-  const finished = [...marker.finished]
-  for (const [id, attempt] of Object.entries(marker.attempts)) {
-    if (now - attempt.since < PENDING_SIGN_IN_MS) attempts[id] = attempt
-    else if (attempt.exchanging) finished.push(UNVERIFIED_ACCOUNT)
-  }
-  return { attempts, previous: marker.previous, finished }
-}
-
-// The stored value once no attempt is in progress.
-const settledValue = (marker: SignInMarker) => {
-  if (!marker.finished.length) return marker.previous
-  const [first] = marker.finished
-  return marker.finished.every((account) => account === first) ? first : UNVERIFIED_ACCOUNT
-}
-
-const parseConnection = (raw: string | null): ConnectionRecord => {
-  if (!raw) return { state: 'none' }
-  if (raw === UNVERIFIED_ACCOUNT) return { state: 'unverified' }
-  if (raw.startsWith('{')) {
-    const marker = parseMarker(raw)
-    if (!marker) return { state: 'unverified' }
-    const pruned = pruneMarker(marker)
-    if (Object.keys(pruned.attempts).length) return { state: 'pending' }
-    const settled = settledValue(pruned)
-    return settled?.startsWith('{') ? { state: 'unverified' } : parseConnection(settled)
-  }
-  return { state: 'verified', account: raw }
-}
-
-// A storage read failure is not a legacy installation without a record.
-const readConnection = (provider: SyncProviderId): ConnectionRecord => {
-  const read = readRawConnection(provider)
-  return read.ok ? parseConnection(read.raw) : { state: 'unverified' }
-}
-
-const currentMarker = (provider: SyncProviderId): SignInMarker => {
-  const read = readRawConnection(provider)
-  if (!read.ok) throw new Error('Rivolo could not read the sign-in state on this device. Allow site storage, then try again.')
-  const marker = read.raw?.startsWith('{') ? parseMarker(read.raw) : null
-  if (marker) return pruneMarker(marker)
-  if (read.raw?.startsWith('{')) return { attempts: {}, previous: UNVERIFIED_ACCOUNT, finished: [] }
-  return { attempts: {}, previous: read.raw, finished: [] }
-}
-
-const saveMarker = (provider: SyncProviderId, marker: SignInMarker) => {
-  if (Object.keys(marker.attempts).length) writeRawConnection(provider, JSON.stringify(marker))
-  else writeRawConnection(provider, settledValue(marker))
-}
-
-const rememberAttempt = (provider: SyncProviderId, attemptId: string | null) => {
-  try {
-    if (attemptId) window.sessionStorage.setItem(attemptKey(provider), attemptId)
-    else window.sessionStorage.removeItem(attemptKey(provider))
-  } catch {
-    // The callback then starts its own attempt before exchanging.
-  }
-}
-
-// The attempt this tab started before a redirect, for its callback.
-export const providerSignInAttempt = (provider: SyncProviderId) => {
-  try {
-    return window.sessionStorage.getItem(attemptKey(provider))
-  } catch {
-    return null
-  }
-}
-
-// Before a provider sign-in: sync on that provider pauses in every workspace
-// that shares it until the new account is confirmed. Throws when the pause
-// cannot be stored. Returns the attempt ID that settles it.
-export const beginProviderSignIn = (provider: SyncProviderId) => {
-  if (!fixedWorkspacesEnabled()) return ''
-  const attemptId = crypto.randomUUID()
-  const marker = currentMarker(provider)
-  marker.attempts[attemptId] = { since: Date.now(), exchanging: false }
-  saveMarker(provider, marker)
-  rememberAttempt(provider, attemptId)
-  return attemptId
-}
-
-// Right before an authorization code is exchanged. From here on the shared
-// credential may change, so this attempt can no longer restore the previous
-// account. Throws when that cannot be stored; the code must not be exchanged.
-export const markProviderExchange = (provider: SyncProviderId, attemptId: string | null) => {
-  if (!fixedWorkspacesEnabled()) return ''
-  const id = attemptId || crypto.randomUUID()
-  const marker = currentMarker(provider)
-  marker.attempts[id] = { since: Date.now(), exchanging: true }
-  saveMarker(provider, marker)
-  return id
-}
-
-const settleAttempt = (provider: SyncProviderId, attemptId: string, outcome: string | null) => {
-  if (!fixedWorkspacesEnabled()) return
-  try {
-    const marker = currentMarker(provider)
-    const attempt = marker.attempts[attemptId]
-    delete marker.attempts[attemptId]
-    // A cancelled attempt that already exchanged its code is not a cancel.
-    const result = outcome ?? (attempt?.exchanging ? UNVERIFIED_ACCOUNT : null)
-    if (result) marker.finished.push(result)
-    saveMarker(provider, marker)
-  } catch {
-    // The attempt stays pending until it expires, so sync stays paused.
-  }
-  if (providerSignInAttempt(provider) === attemptId) rememberAttempt(provider, null)
-}
-
-export const finishProviderSignIn = (provider: SyncProviderId, attemptId: string, verifiedAccountId: string | null) =>
-  settleAttempt(provider, attemptId, verifiedAccountId ?? UNVERIFIED_ACCOUNT)
-
-// The sign-in ended before any code was exchanged.
-export const cancelProviderSignIn = (provider: SyncProviderId, attemptId: string | null) => {
-  if (attemptId) settleAttempt(provider, attemptId, null)
-}
-
-// A sign-in that failed after its code exchange may already have replaced the
-// shared credential, so the account behind it is no longer known.
-export const failProviderSignIn = (provider: SyncProviderId, attemptId: string) =>
-  settleAttempt(provider, attemptId, UNVERIFIED_ACCOUNT)
-
-// An expired or disconnected binding cannot sync, so it does not hold the
-// sign-in; reconnecting it records a new account.
-const readProviderBinding = async (workspaceId: string, provider: SyncProviderId) => {
-  const providers = getWorkspaceProviders(workspaceId)
-  const state = provider === 'onedrive' ? await providers.oneDriveState.getOneDriveState()
-    : provider === 'dropbox' ? await providers.dropboxState.getDropboxState()
-      : await providers.googleDriveState.getGoogleDriveState()
-  return { uses: state.connected, account: state.accountId }
-}
 
 const roleName = (workspaceId: string) => {
   const role = workspaceRoleOf(useWorkspaceStore.getState().registry, workspaceId)
   return role === 'team' ? 'Team' : role === 'personal' ? 'Personal' : 'this notebook'
 }
 
-// Why this workspace may not use the provider right now, or null.
-export const findProviderSharingProblem = async (workspaceId: string, provider: SyncProviderId) => {
-  if (!fixedWorkspacesEnabled()) return null
-  const label = PROVIDER_LABELS[provider]
-  const record = readConnection(provider)
-  const own = await readProviderBinding(workspaceId, provider)
-  for (const otherId of await otherWorkspaceIds(workspaceId)) {
-    const other = await readProviderBinding(otherId, provider)
-    if (!other.uses) continue
-    if (record.state === 'pending') return `Finish signing in to ${label} to keep syncing.`
-    if (record.state !== 'verified') {
-      return `Rivolo could not confirm which ${label} account is signed in. Reconnect ${label} in ${roleName(workspaceId)} to keep syncing.`
-    }
-    if (own.account !== record.account) {
-      return `${label} is signed in with the account ${roleName(otherId)} uses. Reconnect ${roleName(workspaceId)} with that account to keep syncing.`
-    }
-    if (other.account !== record.account) {
-      return `${label} is signed in with another account than ${roleName(otherId)} uses. Both workspaces sync with one ${label} account for now.`
-    }
-  }
-  if (!own.uses) return null
-  // A sign-in in progress for another workspace could hand this one a new token.
-  if (record.state === 'pending') return `Finish signing in to ${label} to keep syncing.`
-  // The sign-in can belong to another account even with no other user, for
-  // example after the workspace that signed in last disconnects.
-  if (own.account && record.state === 'verified' && record.account !== own.account) {
-    return `${label} is signed in with another account than ${roleName(workspaceId)} uses. Reconnect ${label} in ${roleName(workspaceId)} to keep syncing.`
-  }
-  if (own.account && record.state === 'unverified') {
-    return `Rivolo could not confirm which ${label} account is signed in. Reconnect ${label} in ${roleName(workspaceId)} to keep syncing.`
-  }
-  return null
-}
-
 // Every sync run and live-update subscription checks that its workspaces are
-// open, that its provider is not shared with the other workspace, and that
-// its notebook is its own.
-// A relay names the provider it uses: it may run only while that provider is
-// the workspace's active one.
+// open and that its notebook is its own. Each workspace has its own provider
+// sign-in, so sharing a provider or account is fine. A relay names the
+// provider it uses: it may run only while that provider is active.
 export const assertWorkspaceCanSync = async (workspaceId: string, relayProvider?: SyncProviderId, candidate?: NotebookCandidate) => {
   const status = useWorkspaceStore.getState().status
   if (status === 'loading' || status === 'error') {
@@ -642,8 +407,6 @@ export const assertWorkspaceCanSync = async (workspaceId: string, relayProvider?
     throw new Error(`This notebook no longer syncs with ${PROVIDER_LABELS[relayProvider]}.`)
   }
   if (!provider) return
-  const problem = await findProviderSharingProblem(workspaceId, provider)
-  if (problem) throw new Error(problem)
   await assertDistinctNotebook(workspaceId, candidate)
 }
 setWorkspaceSyncGate(assertWorkspaceCanSync)

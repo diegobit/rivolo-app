@@ -11,6 +11,7 @@ import {
   jsonResponse,
   readStoredToken,
   validateMutationRequest,
+  requestCookieConfig,
 } from '../../_lib/tokenCookie'
 
 export const onRequestPost: PagesFunction<GoogleOAuthEnv> = async ({ request, env }) => {
@@ -22,7 +23,8 @@ export const onRequestPost: PagesFunction<GoogleOAuthEnv> = async ({ request, en
     return jsonResponse({ code: 'INVALID_REQUEST', message: 'Missing Google authorization code.' }, 400)
   }
 
-  const config = googleCookieConfig(env)
+  const config = requestCookieConfig(request, googleCookieConfig(env))
+  if (config instanceof Response) return config
   try {
     const token = await exchangeGoogleCode(body.code, new URL(request.url).origin, env)
     const refreshToken = token.refresh_token ?? (await readStoredToken(request, config))

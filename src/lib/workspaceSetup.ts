@@ -1,12 +1,7 @@
 import { teamNotebookDefault } from './deploymentPolicy'
 import { DEFAULT_ONEDRIVE_PATH } from './oneDriveGraphApi'
 import { workspaceIdForRole } from './workspaceRegistry'
-import {
-  beginProviderSignIn,
-  cancelProviderSignIn,
-  getWorkspaceProviders,
-  useWorkspaceStore,
-} from './workspaceRuntime'
+import { getWorkspaceProviders, useWorkspaceStore } from './workspaceRuntime'
 
 // One Microsoft sign-in sets up both AIT workspaces: Personal syncs with the
 // person's own Rivolo folder and Team with the deployment's shared folder.
@@ -18,18 +13,18 @@ type SetupRequest = {
   team: { id: string; folder: string } | null
 }
 
-// The request belongs to the sign-in attempt that made it, so a later sign-in
-// from Settings in the same tab cannot complete a cancelled setup.
-type StoredRequest = SetupRequest & { attemptId: string }
+// The request belongs to the sign-in that made it, by its OAuth state, so a
+// later sign-in from Settings in the same tab cannot complete a cancelled setup.
+type StoredRequest = SetupRequest & { oauthState: string }
 
 const readRequest = (): StoredRequest | null => {
   try {
     const raw = window.sessionStorage.getItem(SETUP_KEY)
     if (!raw) return null
     const value = JSON.parse(raw) as Partial<StoredRequest>
-    if (typeof value.attemptId !== 'string' || !value.attemptId) return null
+    if (typeof value.oauthState !== 'string' || !value.oauthState) return null
     return {
-      attemptId: value.attemptId,
+      oauthState: value.oauthState,
       personalId: typeof value.personalId === 'string' ? value.personalId : null,
       team: value.team && typeof value.team.id === 'string' && typeof value.team.folder === 'string' ? value.team : null,
     }
@@ -75,27 +70,39 @@ export const startOneDriveSetup = async () => {
   if (!request.personalId && request.team) {
     await getWorkspaceProviders(request.team.id).oneDriveState.updateOneDriveFilePath(request.team.folder)
   }
-  const attemptId = beginProviderSignIn('onedrive')
   try {
-    window.sessionStorage.setItem(SETUP_KEY, JSON.stringify({ ...request, attemptId }))
-  } catch {
-    // The sign-in still connects the workspace that starts it.
-  }
-  try {
-    await getWorkspaceProviders(signInId).oneDriveAuth.startOneDriveAuth()
+    await getWorkspaceProviders(signInId).oneDriveAuth.startOneDriveAuth((oauthState) => {
+      try {
+        window.sessionStorage.setItem(SETUP_KEY, JSON.stringify({ ...request, oauthState }))
+      } catch {
+        // The sign-in still connects the workspace that starts it.
+      }
+    })
   } catch (error) {
-    cancelProviderSignIn('onedrive', attemptId)
     discardOneDriveSetup()
     throw error
   }
 }
 
-// After the sign-in completed into one workspace, bind the other requested
-// workspace to the same account. Returns whether a setup was in progress.
-export const finishOneDriveSetup = async (signedInWorkspaceId: string, attemptId: string | null) => {
+const matchingRequest = (oauthState: string | null) => {
   const request = readRequest()
+  return request && oauthState && request.oauthState === oauthState ? request : null
+}
+
+// Before the code exchange: the other workspaces this sign-in also connects.
+// Each gets its own copy of the sign-in.
+export const oneDriveSetupConnections = async (signedInWorkspaceId: string, oauthState: string | null) => {
+  const team = matchingRequest(oauthState)?.team
+  if (!team || team.id === signedInWorkspaceId) return []
+  return (await getWorkspaceProviders(team.id).sync.getActiveProviderId()) ? [] : [team.id]
+}
+
+// After the sign-in completed into one workspace and its copy reached Team,
+// bind Team to the same account. Returns whether a setup was in progress.
+export const finishOneDriveSetup = async (signedInWorkspaceId: string, oauthState: string | null) => {
+  const request = matchingRequest(oauthState)
   discardOneDriveSetup()
-  if (!request || !attemptId || request.attemptId !== attemptId) return false
+  if (!request) return false
   const signedIn = await getWorkspaceProviders(signedInWorkspaceId).oneDriveState.getOneDriveState()
   const team = request.team
   if (team && team.id !== signedInWorkspaceId && signedIn.connected && signedIn.accountId) {

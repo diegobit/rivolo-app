@@ -52,9 +52,9 @@ export type SyncProvider = {
   getStatus: () => Promise<SyncStatus>
   pull: (options?: SyncPullOptions) => Promise<SyncPullResult>
   push: (force?: boolean) => Promise<SyncPushResult>
-  // keepConnection detaches this notebook but keeps the provider sign-in,
-  // because another workspace still syncs through it.
-  disconnect: (options?: { keepConnection?: boolean }) => Promise<void>
+  // Disconnect clears this workspace's own sign-in. keepGrant leaves a Google
+  // grant in place that the other workspace's sign-in shares.
+  disconnect: (options?: { keepGrant?: boolean }) => Promise<void>
   migrate?: () => Promise<void>
 }
 
@@ -160,7 +160,7 @@ export const createSync = ({ providers, getSyncState, updateSyncState }: SyncRou
     return trackPush(provider.push(force))
   }
 
-  const disconnectProvider = async (providerId: SyncProviderId, options?: { keepConnection?: boolean }) => {
+  const disconnectProvider = async (providerId: SyncProviderId, options?: { keepGrant?: boolean }) => {
     await providers[providerId].disconnect(options)
     if ((await getActiveProviderId()) === providerId) {
       await setActiveProviderId(null)
