@@ -1461,12 +1461,18 @@ export default function Timeline() {
   // AIT: an empty notebook without sync offers one Microsoft sign-in that
   // sets up Personal and, when the deployment names it, the Team folder.
   const [setupPlan, setSetupPlan] = useState<Awaited<ReturnType<typeof planOneDriveSetup>>>(null)
+  // The hero holds its buttons until the plan is known, so a tap on Start
+  // Today never lands on Connect OneDrive when the plan arrives mid-tap.
+  const [setupPlanKnown, setSetupPlanKnown] = useState(() => !fixedWorkspacesEnabled())
   const [setupBusy, setSetupBusy] = useState(false)
   const [setupError, setSetupError] = useState<string | null>(null)
   useEffect(() => {
     if (!hasNoNotes || !fixedWorkspacesEnabled()) return
     let cancelled = false
-    void planOneDriveSetup().then((plan) => { if (!cancelled) setSetupPlan(plan) }, () => undefined)
+    void planOneDriveSetup().then(
+      (plan) => { if (!cancelled) { setSetupPlan(plan); setSetupPlanKnown(true) } },
+      () => { if (!cancelled) setSetupPlanKnown(true) },
+    )
     return () => { cancelled = true }
   }, [hasNoNotes])
   const setupCoversThisWorkspace = Boolean(setupPlan && (setupPlan.personalId === workspace.id || setupPlan.team?.id === workspace.id))
@@ -1488,11 +1494,6 @@ export default function Timeline() {
     })
   }, [])
   const oneDriveSetup = setupPlan && setupCoversThisWorkspace ? {
-    description: setupPlan.personalId && setupPlan.team
-      ? 'Sign in with your work Microsoft account to sync Personal and Team notes.'
-      : setupPlan.team
-        ? 'Sign in with your work Microsoft account to load the Team notebook.'
-        : 'Sign in with Microsoft to sync your Personal notes.',
     busy: setupBusy,
     error: setupError,
     onConnect: handleConnectOneDrive,
@@ -2234,6 +2235,7 @@ export default function Timeline() {
           heroLogoRef={heroLogoRef}
           personalWorkspace={workspaceRoleOf(useWorkspaceStore.getState().registry, workspace.id) === 'personal'}
           oneDriveSetup={oneDriveSetup}
+          actionsReady={setupPlanKnown}
         />
       )}
 
