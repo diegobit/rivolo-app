@@ -28,9 +28,9 @@ import { SEARCH_FILTER_LABELS } from '../lib/searchFilters'
 import { debugLog, startDebugTimer } from '../lib/debugLogs'
 import type { Day, DaySearchResult, SearchFilter } from '../lib/dayRepository'
 import { getActiveWorkspaceStorage, getWorkspaceProviders, registerWorkspaceLeaveHook, useWorkspaceStore, workspaceRoleOf } from '../lib/workspaceRuntime'
-import { planOneDriveSetup, startOneDriveSetup } from '../lib/workspaceSetup'
+import { startOneDriveSetup } from '../lib/workspaceSetup'
 import { claimPrimaryTabForSync } from '../lib/tabSyncCoordinator'
-import { fixedWorkspacesEnabled } from '../lib/deploymentPolicy'
+import { fixedWorkspacesEnabled, teamNotebookDefault } from '../lib/deploymentPolicy'
 import { rememberWorkspaceScroll, takeWorkspaceDayRequest, takeWorkspaceScroll } from '../lib/workspacePresentation'
 import { searchDaysInMemory } from '../lib/notesCore'
 import { useSearchAuthors } from './timeline/useSearchAuthors'
@@ -1460,22 +1460,25 @@ export default function Timeline() {
 
   // AIT: an empty notebook without sync offers one Microsoft sign-in that
   // sets up Personal and, when the deployment names it, the Team folder.
-  const [setupPlan, setSetupPlan] = useState<Awaited<ReturnType<typeof planOneDriveSetup>>>(null)
-  // The hero holds its buttons until the plan is known, so a tap on Start
-  // Today never lands on Connect OneDrive when the plan arrives mid-tap.
-  const [setupPlanKnown, setSetupPlanKnown] = useState(() => !fixedWorkspacesEnabled())
+  // Whether it applies depends only on this notebook, so the hero never opens
+  // the other workspace's database; the setup plans both when it starts.
+  const [setupApplies, setSetupApplies] = useState<boolean | null>(() => (fixedWorkspacesEnabled() ? null : false))
   const [setupBusy, setSetupBusy] = useState(false)
   const [setupError, setSetupError] = useState<string | null>(null)
   useEffect(() => {
     if (!hasNoNotes || !fixedWorkspacesEnabled()) return
     let cancelled = false
-    void planOneDriveSetup().then(
-      (plan) => { if (!cancelled) { setSetupPlan(plan); setSetupPlanKnown(true) } },
-      () => { if (!cancelled) setSetupPlanKnown(true) },
+    const role = workspaceRoleOf(useWorkspaceStore.getState().registry, workspace.id)
+    const eligible = role === 'personal' || (role === 'team' && Boolean(teamNotebookDefault()))
+    void getWorkspaceProviders(workspace.id).sync.getActiveProviderId().then(
+      (provider) => { if (!cancelled) setSetupApplies(eligible && !provider) },
+      () => { if (!cancelled) setSetupApplies(false) },
     )
     return () => { cancelled = true }
-  }, [hasNoNotes])
-  const setupCoversThisWorkspace = Boolean(setupPlan && (setupPlan.personalId === workspace.id || setupPlan.team?.id === workspace.id))
+  }, [hasNoNotes, workspace])
+  // The hero holds its buttons until this is known, so a tap on Start Today
+  // never lands on Connect OneDrive when the answer arrives mid-tap.
+  const setupPlanKnown = setupApplies !== null
   const handleConnectOneDrive = useCallback(() => {
     setSetupError(null)
     if (!navigator.onLine) {
@@ -1493,7 +1496,7 @@ export default function Timeline() {
       setSetupError(error instanceof Error ? error.message : 'Could not open Microsoft sign-in.')
     })
   }, [])
-  const oneDriveSetup = setupPlan && setupCoversThisWorkspace ? {
+  const oneDriveSetup = setupApplies ? {
     busy: setupBusy,
     error: setupError,
     onConnect: handleConnectOneDrive,

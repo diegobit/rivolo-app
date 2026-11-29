@@ -251,9 +251,12 @@ test('J6: actual streamed chat preserves a reader, follows reflow, navigates gro
     await page.reload()
     await expect(note(page)).toContainText('Context line 1')
     // CodeMirror renders only its viewport; the durable inserted text is below
-    // the first screen. Real document scrolling brings it into the DOM.
-    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
-    await expect(note(page)).toContainText('Citation destination café')
+    // the first screen. Real document scrolling brings it into the DOM. The
+    // page can still grow while it settles, so scroll until the end renders.
+    await expect(async () => {
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
+      await expect(note(page)).toContainText('Citation destination café', { timeout: 1000 })
+    }).toPass()
     await expect(note(page)).toContainText('Requested safe note')
     await expect(note(page)).not.toContainText('Forbidden literal mutation')
     if (mobile(page)) await page.getByRole('button', { name: /^Menu(?:,|$)/ }).click()
