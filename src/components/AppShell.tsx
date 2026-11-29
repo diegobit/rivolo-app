@@ -9,7 +9,7 @@ import { SYNC_PROVIDER_LABELS } from '../lib/syncState'
 
 const DISCONNECTED_SYNC_STATUS = { connected: false, targetName: null, localDirty: false }
 import WorkspaceChooser from './workspaces/WorkspaceChooser'
-import { otherWorkspaceHasContent, useWorkspaceStore, workspaceRoleOf } from '../lib/workspaceRuntime'
+import { otherWorkspaceHasContent, usePersonalWorkspaceShown, useWorkspaceStore, workspaceRoleOf } from '../lib/workspaceRuntime'
 import { WORKSPACE_LABELS } from '../lib/workspacePresentation'
 import { fixedWorkspacesEnabled } from '../lib/deploymentPolicy'
 import { TIMELINE_SCROLL_TODAY_EVENT } from '../lib/timelineEvents'
@@ -131,7 +131,8 @@ export default function AppShell() {
   const showLauncherButtons = !isNarrowViewportMode
   const launcherSpread = !isNarrowViewportMode
   const showDesktopShortcutsButton = isHome && !isNarrowViewportMode
-  const showDesktopAuthorsButton = showDesktopShortcutsButton && (activeProvider === 'onedrive' || syncStatus.daily)
+  const personalShown = usePersonalWorkspaceShown()
+  const showDesktopAuthorsButton = showDesktopShortcutsButton && (activeProvider === 'onedrive' || syncStatus.daily) && !personalShown
   const showDesktopThemeButton = !isNarrowViewportMode && location.pathname !== '/settings'
   const syncDirection = syncOperation === 'push' ? 'up' : 'down'
   const setupNotices = attentionLoaded
@@ -551,9 +552,10 @@ export default function AppShell() {
       aria-label="Home"
       onClick={handleLogoClick}
     >
-      {/* The AIT build keeps its own branding in the header; the App icon
-          choice only changes the installed icon and name. */}
-      <AppLogo identity={fixedWorkspacesEnabled() ? 'ait' : appIdentity} signature={!showWorkspaceChooser} />
+      {/* With workspaces the AIT artwork lives on the Team badge, so the
+          header shows the plain wordmark everywhere; the App icon choice only
+          changes the installed icon and name. */}
+      <AppLogo identity={fixedWorkspacesEnabled() ? 'rivolo' : appIdentity} signature={!showWorkspaceChooser} />
       <svg
         className="logo-current"
         viewBox="0 0 120 12"

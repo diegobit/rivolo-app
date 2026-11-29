@@ -45,3 +45,16 @@ it('asks people viewing All to open a workspace first', () => {
   expect(screen.getByText(/You are viewing All, which is read-only/)).toBeInTheDocument()
   expect(screen.queryByText('Sync controls')).toBeNull()
 })
+
+it('closes and reopens the shown workspace row without switching workspace', () => {
+  render(<WorkspacesSection refreshKey={0}><p>Sync controls</p></WorkspacesSection>)
+  const personal = screen.getByRole('button', { name: /Personal/ })
+
+  fireEvent.click(personal)
+  expect(personal).toHaveAttribute('aria-expanded', 'false')
+  expect(screen.queryByText('Sync controls')).toBeNull()
+  fireEvent.click(personal)
+  expect(personal).toHaveAttribute('aria-expanded', 'true')
+  expect(screen.getByText('Sync controls')).toBeInTheDocument()
+  expect(selectView).not.toHaveBeenCalled()
+})

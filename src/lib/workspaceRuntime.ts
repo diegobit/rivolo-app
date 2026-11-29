@@ -284,6 +284,11 @@ export const workspaceRoleOf = (registry: WorkspaceRegistry | null, workspaceId:
   return null
 }
 
+// Personal notes have a single author, so the AIT build shows no line authors
+// while Personal is shown.
+export const usePersonalWorkspaceShown = () => useWorkspaceStore((state) =>
+  fixedWorkspacesEnabled() && state.view === 'personal' && workspaceRoleOf(state.registry, state.activeId) === 'personal')
+
 export type { PersonalColor, WorkspaceRegistry, WorkspaceRole }
 
 // An OAuth callback completes into the notebook that started it, and shows it.

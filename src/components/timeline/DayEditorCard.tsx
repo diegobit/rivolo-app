@@ -14,6 +14,7 @@ import { DayBlameDetails } from './DayBlame'
 import { useDayAttribution } from './useDayAttribution'
 import { blameGutter, type BlameGroup } from '../../lib/editor/blameGutter'
 import { hashtagCompletion } from '../../lib/editor/hashtagCompletion'
+import { usePersonalWorkspaceShown } from '../../lib/workspaceRuntime'
 
 type DayEditorCardProps = {
   day: Day
@@ -260,7 +261,8 @@ const DayEditorCard = memo(({
   // windows show them unless turned off, and widen the cards to make up for it.
   const narrowViewport = useIsNarrowViewport()
   const authors = useSettingsStore((state) => narrowViewport ? state.mobileAuthors : state.desktopAuthors)
-  const showBlame = usesAuthors && authors
+  const personalShown = usePersonalWorkspaceShown()
+  const showBlame = usesAuthors && authors && !personalShown
   const loadAttribution = showBlame && shouldMountEditor
   const containerRef = useRef<HTMLDivElement | null>(null)
   const detailsRef = useRef<HTMLDivElement | null>(null)

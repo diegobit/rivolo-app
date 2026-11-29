@@ -14,7 +14,14 @@ test('an unconnected Team notebook connects before anyone writes in it', async (
   const headings = await page.locator('main h2').allTextContents()
   expect(headings[0]).toBe('Workspaces')
 
-  await page.locator('#settings-sync').getByRole('button', { name: /^Team/ }).click()
+  // Choosing Team inside Settings keeps the Workspaces card where it was.
+  const teamRow = page.locator('#settings-sync').getByRole('button', { name: /^Team/ })
+  await page.evaluate(() => window.scrollTo(0, 0))
+  await teamRow.scrollIntoViewIfNeeded()
+  const before = await page.locator('#settings-sync').evaluate((element) => element.getBoundingClientRect().top)
+  await teamRow.click()
+  await expect(page.locator('#settings-sync').getByRole('button', { name: /^Team/ })).toHaveAttribute('aria-expanded', 'true')
+  await expect.poll(() => page.locator('#settings-sync').evaluate((element) => Math.round(element.getBoundingClientRect().top))).toBeCloseTo(before, -1)
   await page.goto('/')
   await expect(page.getByRole('link', { name: 'Connect the Team notebook' })).toBeVisible()
   await expect(page.getByRole('button', { name: /Start Today/ })).toHaveCount(0)

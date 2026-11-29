@@ -154,7 +154,9 @@ test('switching between two connected OneDrive workspaces', async ({ page }, tes
     expect(graphCalls, `Graph requests switching to ${target}`).toEqual([])
     expect(pulls, `sync passes switching to ${target}`).toEqual([])
     expect(blinks.drops, `author badges dropping after switching to ${target}`).toBe(0)
-    expect(blinks.badges, `author badges shown in ${target}`).toBeGreaterThan(0)
+    // Personal notes have a single author, so only Team shows line authors.
+    if (target === 'Team') expect(blinks.badges, 'author badges shown in Team').toBeGreaterThan(0)
+    else expect(blinks.badges, 'author badges shown in Personal').toBe(0)
   }
   // Switching back right after arriving, while the arrival's sync runs.
   for (const [first, back] of [['Personal', 'Team'], ['Team', 'Personal']]) {

@@ -2506,8 +2506,9 @@ html[data-theme='dark'] .workspace-tone[data-tone='blue'] { --ws-bg: #1a3550; --
 
 /* The AIT artwork keeps its brand colours, so its badge stays light. */
 .workspace-badge[data-artwork='ait'] { background: #e7f1fc; }
-html[data-theme='dark'] .workspace-badge[data-artwork='ait'] { background: #deebf6; }
-html[data-theme='dark'] .workspace-badge[data-artwork='ait'] .ait-brain { filter: none; }
+/* In dark mode the Team badge is a dark circle with the AIT mark in white. */
+html[data-theme='dark'] .workspace-badge[data-artwork='ait'] { background: #0f1b2d; }
+html[data-theme='dark'] .workspace-badge[data-artwork='ait'] .ait-brain { filter: brightness(0) invert(1); }
 
 .workspace-badge-enter { animation: workspace-badge-enter 160ms ease-out; }
 @keyframes workspace-badge-enter { from { opacity: 0.55; transform: scale(0.85); } }

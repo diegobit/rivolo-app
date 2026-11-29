@@ -19,6 +19,7 @@ import { useSettingsStore } from '../../store/useSettingsStore'
 import { useSyncStore } from '../../store/useSyncStore'
 import { useUIStore } from '../../store/useUIStore'
 import SegmentedCapsule from '../SegmentedCapsule'
+import { usePersonalWorkspaceShown } from '../../lib/workspaceRuntime'
 
 type MobileMenuProps = {
   databaseStale: boolean
@@ -96,6 +97,7 @@ export default function MobileMenu({
   const themePreference = useSettingsStore((state) => state.themePreference)
   const updateThemePreference = useSettingsStore((state) => state.updateThemePreference)
   const mobileAuthors = useSettingsStore((state) => state.mobileAuthors)
+  const personalShown = usePersonalWorkspaceShown()
   const updateMobileAuthors = useSettingsStore((state) => state.updateMobileAuthors)
   const activeSyncProvider = useSyncStore((state) => state.activeProvider)
   const syncStatus = useSyncStore((state) => state.status)
@@ -552,7 +554,7 @@ export default function MobileMenu({
                 <span className={menuTileLabelClass}>Clear chat</span>
                 {chatSending && <span className={menuTileMetaClass}>Replying…</span>}
               </button>}
-              {!readOnlyView && (activeSyncProvider === 'onedrive' || syncStatus.daily) && (
+              {!readOnlyView && !personalShown && (activeSyncProvider === 'onedrive' || syncStatus.daily) && (
                 <button
                   type="button"
                   className={menuTileClass}

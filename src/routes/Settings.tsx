@@ -177,15 +177,15 @@ export default function Settings() {
         : null
 
   useEffect(() => {
-    const sectionId = takeSettingsPlace()
-    if (!sectionId) {
+    const place = takeSettingsPlace()
+    if (!place) {
       window.scrollTo(0, 0)
       return
     }
     const frame = window.requestAnimationFrame(() => {
-      const section = document.getElementById(sectionId)
+      const section = document.getElementById(place.sectionId)
       if (!section) return
-      section.scrollIntoView({ block: 'start' })
+      window.scrollBy(0, section.getBoundingClientRect().top - place.top)
       // The open workspace row, or the section's first control.
       const target = section.querySelector<HTMLElement>('button[aria-expanded="true"]') ??
         section.querySelector<HTMLElement>('button, input, a[href]')

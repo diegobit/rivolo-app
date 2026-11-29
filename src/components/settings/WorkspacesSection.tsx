@@ -121,7 +121,11 @@ export default function WorkspacesSection({ children, refreshKey, teamSetup }: W
   const [colorError, setColorError] = useState<string | null>(null)
   const baseId = useId()
   const personalColor = registry?.personalColor ?? 'green'
-  const openRole: WorkspaceRole | null = view === 'all' ? null : view
+  const shownRole: WorkspaceRole | null = view === 'all' ? null : view
+  // The shown workspace's row opens by default and can be closed; opening the
+  // other row switches workspace.
+  const [closedRole, setClosedRole] = useState<WorkspaceRole | null>(null)
+  const openRole = shownRole && closedRole !== shownRole ? shownRole : null
 
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4" aria-labelledby={`${baseId}-title`}>
@@ -129,7 +133,7 @@ export default function WorkspacesSection({ children, refreshKey, teamSetup }: W
         <h2 id={`${baseId}-title`} className="text-lg font-bold text-slate-700">Workspaces</h2>
         <p className="mt-1 text-xs text-slate-500">Notebooks and cloud sync</p>
       </div>
-      {openRole === null && (
+      {shownRole === null && (
         <p className="mt-3 rounded-xl border border-[var(--theme-border)] bg-[var(--theme-surface-soft)] px-3 py-2 text-sm text-slate-600">
           You are viewing All, which is read-only. Open a workspace to change its sync.
         </p>
@@ -148,7 +152,10 @@ export default function WorkspacesSection({ children, refreshKey, teamSetup }: W
                 aria-controls={panelId}
                 disabled={switching}
                 onClick={() => {
-                  if (open) return
+                  if (role === shownRole) {
+                    setClosedRole(open ? role : null)
+                    return
+                  }
                   keepSettingsPlace('settings-sync')
                   void selectView(role)
                 }}

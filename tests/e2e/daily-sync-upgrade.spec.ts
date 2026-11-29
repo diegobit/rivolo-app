@@ -73,6 +73,13 @@ test('Dropbox upgrade keeps the original and enables daily sync', async ({ page 
     await page.goto('/')
     await page.getByRole('button', { name: /^Menu(?:,|$)/ }).click()
     const authors = page.getByRole('button', { name: /Authors/ })
+    // With workspaces this notebook is Personal, which has a single author and
+    // so offers no line authors; a single-notebook build offers them.
+    if (await page.getByRole('button', { name: /^Change workspace/ }).count()) {
+      await expect(page.getByRole('button', { name: /^Clear chat/ })).toBeVisible()
+      await expect(authors).toHaveCount(0)
+      return
+    }
     await expect(authors).toBeVisible()
     await authors.tap()
     await expect(authors).toHaveAttribute('aria-pressed', 'true')
