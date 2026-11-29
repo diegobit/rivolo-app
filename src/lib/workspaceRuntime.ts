@@ -466,6 +466,17 @@ export const assertWorkspaceCanSync = async (workspaceId: string, relayProvider?
 }
 setWorkspaceSyncGate(assertWorkspaceCanSync)
 
+// Team notes are shared, so an AIT Team notebook with no sync binding and no
+// notes takes none. Checked when a write lands, not when it was requested:
+// Team may have been disconnected in the meantime.
+export const assertWorkspaceTakesNotes = async (workspaceId: string) => {
+  if (!fixedWorkspacesEnabled()) return
+  if (workspaceRoleOf(useWorkspaceStore.getState().registry, workspaceId) !== 'team') return
+  if (await getWorkspaceProviders(workspaceId).sync.getActiveProviderId()) return
+  if ((await getWorkspaceStorage(workspaceId).days.listDays(1)).length) return
+  throw new Error('Connect the Team notebook before adding notes to it.')
+}
+
 // Agent access is one profile per browser. In the AIT build it belongs to the
 // workspace that enabled it; a profile from before workspaces belongs to the
 // original notebook.

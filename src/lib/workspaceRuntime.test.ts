@@ -335,6 +335,27 @@ it('records the Agent access owner before enabling, and hides it when storage fa
   expect(agentAccessWorkspaceId()).toBeNull()
 })
 
+it('lets an unconnected Team notebook take notes only once it has some or connects', async () => {
+  const { useWorkspaceStore, getWorkspaceProviders, getWorkspaceStorage, assertWorkspaceTakesNotes } = await loadRuntime()
+  await useWorkspaceStore.getState().initialize()
+  const personalId = useWorkspaceStore.getState().activeId
+  await useWorkspaceStore.getState().selectView('team')
+  const teamId = useWorkspaceStore.getState().activeId
+
+  // Checked when the write lands: Team may have disconnected since.
+  await expect(assertWorkspaceTakesNotes(teamId)).rejects.toThrow('Connect the Team notebook')
+  await expect(assertWorkspaceTakesNotes(personalId)).resolves.toBeUndefined()
+
+  await getWorkspaceProviders(teamId).sync.setActiveProviderId('onedrive')
+  await expect(assertWorkspaceTakesNotes(teamId)).resolves.toBeUndefined()
+  await getWorkspaceProviders(teamId).sync.setActiveProviderId(null)
+  await expect(assertWorkspaceTakesNotes(teamId)).rejects.toThrow('Connect the Team notebook')
+
+  // Local Team notes from before stay editable.
+  await getWorkspaceStorage(teamId).days.saveDay('2026-11-29', 'Earlier team note')
+  await expect(assertWorkspaceTakesNotes(teamId)).resolves.toBeUndefined()
+})
+
 it('pauses sync in a tab still asking for a role once another tab sets up workspaces', async () => {
   await storage.repository.saveDay('2026-11-28', 'Existing note')
   await storage.db.flushDatabaseSave()

@@ -29,7 +29,7 @@ import { addDays, formatHumanDate, getTodayId, parseDayId } from '../lib/dates'
 import { SEARCH_FILTER_LABELS } from '../lib/searchFilters'
 import { debugLog, startDebugTimer } from '../lib/debugLogs'
 import type { Day, DaySearchResult, SearchFilter } from '../lib/dayRepository'
-import { getActiveWorkspaceStorage, getWorkspaceProviders, registerWorkspaceLeaveHook, useWorkspaceStore, workspaceRoleOf } from '../lib/workspaceRuntime'
+import { assertWorkspaceTakesNotes, getActiveWorkspaceStorage, getWorkspaceProviders, registerWorkspaceLeaveHook, useWorkspaceStore, workspaceRoleOf } from '../lib/workspaceRuntime'
 import { startOneDriveSetup } from '../lib/workspaceSetup'
 import { claimPrimaryTabForSync } from '../lib/tabSyncCoordinator'
 import { fixedWorkspacesEnabled, teamNotebookDefault } from '../lib/deploymentPolicy'
@@ -1084,6 +1084,7 @@ export default function Timeline() {
   const handleChatInsertNote = useCallback(
     async (targetDay: string, text: string) => {
       if (teamNeedsConnectionRef.current) throw new Error('Connect the Team notebook before adding notes to it.')
+      await assertWorkspaceTakesNotes(workspace.id)
       await workspace.days.appendToDay(targetDay, text)
       await loadTimeline()
       await handleAutoPush()

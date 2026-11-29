@@ -13,7 +13,7 @@ import LlmSection from '../components/settings/LlmSection'
 import AttentionBanner from '../components/settings/AttentionBanner'
 import McpOAuthPendingBanner from '../components/settings/McpOAuthPendingBanner'
 import SyncSection from '../components/settings/SyncSection'
-import { agentAccessWorkspaceId, claimAgentAccessWorkspace, findNotebookTargetConflict, getActiveWorkspaceId, getActiveWorkspaceStorage, isActiveWorkspace, useWorkspaceStore, workspaceRoleOf } from '../lib/workspaceRuntime'
+import { agentAccessWorkspaceId, assertWorkspaceTakesNotes, claimAgentAccessWorkspace, findNotebookTargetConflict, getActiveWorkspaceId, getActiveWorkspaceStorage, isActiveWorkspace, useWorkspaceStore, workspaceRoleOf } from '../lib/workspaceRuntime'
 import { WORKSPACE_LABELS } from '../lib/workspacePresentation'
 import { keepSettingsPlace, takeSettingsPlace } from '../lib/settingsPlace'
 import { fixedWorkspacesEnabled, teamNotebookDefault } from '../lib/deploymentPolicy'
@@ -342,8 +342,10 @@ export default function Settings() {
   const handleImport = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
     if (!file) return
-    // Team notes are shared, so an unconnected Team notebook takes none.
-    if (fixedWorkspacesEnabled() && workspaceRoleOf(workspaceRegistry, settingsWorkspaceId) === 'team' && !activeProvider) {
+    // Team notes are shared, so an unconnected, empty Team notebook takes none.
+    try {
+      await assertWorkspaceTakesNotes(settingsWorkspaceId)
+    } catch {
       setImportStatus('Connect the Team notebook before importing notes into it.')
       event.target.value = ''
       return
