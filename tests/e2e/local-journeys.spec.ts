@@ -172,8 +172,8 @@ test('J4: appearance changes persist; fonts render; controls and preview stay co
   })
   await openSyncReminder.click()
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBeCloseTo(syncScrollPosition, 0)
-  // The AIT build keeps sync inside the Workspaces card.
-  await insideViewport(page, page.locator('#settings-sync').getByRole('heading', { name: 'Workspaces', exact: true }))
+  // The AIT build keeps sync inside the Workspaces card; Rivolo builds show Cloud sync.
+  await insideViewport(page, page.locator('#settings-sync').getByRole('heading', { name: /^(Workspaces|Cloud sync)$/ }))
   await page.getByRole('button', { name: 'Dismiss Cloud sync is off', exact: true }).click()
   await page.getByRole('button', { name: 'Advanced', exact: true }).click()
   await expect(page.getByLabel('Body font', { exact: true })).toHaveValue('iawriter')
