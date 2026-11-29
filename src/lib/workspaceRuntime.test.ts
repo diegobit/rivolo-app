@@ -112,6 +112,35 @@ it('reopens All on the same writable notebook after a reload', async () => {
   expect(reloaded.useWorkspaceStore.getState()).toMatchObject({ status: 'ready', view: 'all', activeId: teamId })
 })
 
+it('makes the original notebook reconnect when the old shared sign-in was last made for another account', async () => {
+  const values = new Map<string, string>()
+  Object.assign(window, {
+    localStorage: {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => { values.set(key, value) },
+      removeItem: (key: string) => { values.delete(key) },
+    },
+  })
+  const runtime = await loadRuntime()
+  await runtime.useWorkspaceStore.getState().initialize()
+  const legacy = runtime.getWorkspaceProviders(storage.db.LEGACY_WORKSPACE_ID)
+  await legacy.dropboxState.updateDropboxState({ connected: true, accountId: 'alice' })
+  await legacy.oneDriveState.updateOneDriveState({ connected: true, accountId: 'alice' })
+  await runtime.getWorkspaceStorage(storage.db.LEGACY_WORKSPACE_ID).database.flushDatabaseSave()
+  // An earlier build recorded who signed in last on each shared sign-in:
+  // Team as Bob on Dropbox, Alice herself on OneDrive.
+  values.set('rivolo.connection-account.dropbox', 'bob')
+  values.set('rivolo.connection-account.onedrive', 'alice')
+
+  vi.resetModules()
+  const reloaded = await import('./workspaceRuntime')
+  await reloaded.useWorkspaceStore.getState().initialize()
+  const providers = reloaded.getWorkspaceProviders(storage.db.LEGACY_WORKSPACE_ID)
+  expect((await providers.dropboxState.getDropboxState()).connected).toBe(false)
+  expect((await providers.oneDriveState.getOneDriveState()).connected).toBe(true)
+  expect([...values.keys()].filter((key) => key.startsWith('rivolo.connection-account.'))).toEqual([])
+})
+
 it('saves the open editor before All reads the same notebook', async () => {
   const { useWorkspaceStore, registerWorkspaceLeaveHook } = await loadRuntime()
   await useWorkspaceStore.getState().initialize()

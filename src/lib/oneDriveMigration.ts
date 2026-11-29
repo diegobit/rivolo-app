@@ -334,7 +334,20 @@ export const createOneDriveMigration = (deps: OneDriveMigrationDeps) => {
         await updateOneDriveState({ accountId: account.id, accountName: account.displayName ?? null, accountEmail: account.mail ?? account.userPrincipalName ?? null })
         state = await getOneDriveState()
       }
-      if (state.folderId && state.migrationStatus === 'complete') return { provider: 'onedrive', folder: state.folderId, account: state.accountId, generation: state.targetGeneration }
+      if (state.folderId && state.migrationStatus === 'complete') {
+        // A folder saved before its containing folders were recorded is
+        // checked once against the other workspace, then remembered.
+        if (state.folderAncestors === undefined && assertFolderAvailable) {
+          const item = await getItem(state.folderId, true)
+          if (item) {
+            const ancestors = await folderAncestors(item)
+            await assertFolderAvailable(state.folderId, ancestors)
+            await assertContext(state)
+            await updateOneDriveState({ folderAncestors: ancestors })
+          }
+        }
+        return { provider: 'onedrive', folder: state.folderId, account: state.accountId, generation: state.targetGeneration }
+      }
       if (getPendingEditorDayIds().size) throw new Error('OneDrive is waiting for your drafts to be saved before preparing the notebook.')
       try {
         const target = state.filePath || DEFAULT_ONEDRIVE_PATH

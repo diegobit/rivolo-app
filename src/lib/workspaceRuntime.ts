@@ -139,6 +139,40 @@ const isLegacyNotebookBlank = async () => {
 
 let initializing: Promise<void> | null = null
 
+// Builds before separate sign-ins kept one sign-in per provider, shared by
+// both workspaces, and recorded whose account it was under this key. That
+// sign-in now belongs to the original notebook. When it was last made for the
+// other workspace's account, or the account was never confirmed, the original
+// notebook reconnects instead of syncing with someone else's account.
+const SHARED_SIGN_IN_KEY = (provider: SyncProviderId) => `rivolo.connection-account.${provider}`
+
+const retireSharedSignIns = async () => {
+  for (const provider of ['onedrive', 'dropbox', 'google-drive'] as const) {
+    let raw: string | null
+    try {
+      raw = window.localStorage.getItem(SHARED_SIGN_IN_KEY(provider))
+    } catch {
+      continue
+    }
+    if (raw === null) continue
+    const verified = raw !== 'unverified' && !raw.startsWith('{') ? raw : null
+    const legacy = getWorkspaceProviders(LEGACY_WORKSPACE_ID)
+    const state = provider === 'onedrive' ? await legacy.oneDriveState.getOneDriveState()
+      : provider === 'dropbox' ? await legacy.dropboxState.getDropboxState()
+        : await legacy.googleDriveState.getGoogleDriveState()
+    if (state.connected && (!verified || verified !== state.accountId)) {
+      if (provider === 'onedrive') await legacy.oneDriveState.updateOneDriveState({ connected: false })
+      else if (provider === 'dropbox') await legacy.dropboxState.updateDropboxState({ connected: false })
+      else await legacy.googleDriveState.updateGoogleDriveState({ connected: false })
+    }
+    try {
+      window.localStorage.removeItem(SHARED_SIGN_IN_KEY(provider))
+    } catch {
+      // Checked again on the next start.
+    }
+  }
+}
+
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
   const applyRegistry = (registry: WorkspaceRegistry) => {
     const view = readTabView() ?? 'personal'
@@ -166,6 +200,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         try {
           const saved = await loadWorkspaceRegistry()
           if (saved) {
+            await retireSharedSignIns()
             applyRegistry(saved)
             return
           }
