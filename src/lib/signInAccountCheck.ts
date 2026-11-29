@@ -23,6 +23,6 @@ export const createSignInAccountCheck = ({ label, recordedAccount, accountOf, di
     if (!actual) throw new Error(`Rivolo could not confirm the ${label} account. Sync will retry.`)
     if (actual !== recorded) {
       await disconnect()
-      throw new Error(`${label} is signed in with another account than this workspace uses. Reconnect ${label} to keep syncing.`)
+      throw new Error(`${label} is signed in to a different account than this workspace uses. Reconnect ${label} with this workspace's account to keep syncing.`)
     }
   }

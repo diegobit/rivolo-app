@@ -67,7 +67,7 @@ it('makes a workspace reconnect when its refreshed sign-in belongs to another ac
   const team = createAuth({ getOneDriveState: vi.fn(async () => ({ accountId: 'alice' })), updateOneDriveState } as never, TEAM)
 
   // Team recorded Alice, but its credential now belongs to Bob.
-  await expect(team.getOneDriveAccessToken()).rejects.toThrow('signed in with another account than this workspace uses')
+  await expect(team.getOneDriveAccessToken()).rejects.toThrow('signed in to a different account than this workspace uses')
   expect(updateOneDriveState).toHaveBeenCalledWith({ connected: false })
 
   // Alice's credential is used, and every refresh is checked again: a cookie
@@ -76,7 +76,7 @@ it('makes a workspace reconnect when its refreshed sign-in belongs to another ac
   expect(await team.getOneDriveAccessToken(true)).toBe('team-token')
   expect(await team.getOneDriveAccessToken()).toBe('team-token')
   signedInAs = 'carol'
-  await expect(team.getOneDriveAccessToken(true)).rejects.toThrow('signed in with another account')
+  await expect(team.getOneDriveAccessToken(true)).rejects.toThrow('signed in to a different account')
   expect(fetchMock.mock.calls.filter(([url]) => !String(url).endsWith('/api/onedrive/token'))).toHaveLength(3)
 
   // An answer without an account is retried, not a reason to disconnect.

@@ -200,7 +200,7 @@ it('tells Google Drive notebooks apart by file, not by the shared Rivolo folder'
   }
 
   // Both would discover the default inbox.md in the same folder.
-  await expect(assertWorkspaceCanSync(teamId)).rejects.toThrow('Choose a separate folder for each workspace')
+  await expect(assertWorkspaceCanSync(teamId)).rejects.toThrow('Choose a separate file name for each workspace')
   expect(await findNotebookTargetConflict('google-drive', 'Inbox.md')).toContain('Personal already syncs')
   expect(await findNotebookTargetConflict('google-drive', 'team.md')).toBeNull()
 
@@ -209,11 +209,11 @@ it('tells Google Drive notebooks apart by file, not by the shared Rivolo folder'
   await team.googleDriveState.updateGoogleDriveState({ fileId: 'file-team', folderId: 'rivolo-folder', fileName: 'team.md' })
   await expect(assertWorkspaceCanSync(teamId)).resolves.toBeUndefined()
   await team.googleDriveState.updateGoogleDriveState({ fileId: 'file-personal' })
-  await expect(assertWorkspaceCanSync(teamId)).rejects.toThrow('Choose a separate folder for each workspace')
+  await expect(assertWorkspaceCanSync(teamId)).rejects.toThrow('Choose a separate file name for each workspace')
 
   // Drive allows two files with one name; their daily folders would collide.
   await team.googleDriveState.updateGoogleDriveState({ fileId: 'file-team', fileName: 'inbox.md' })
-  await expect(assertWorkspaceCanSync(teamId)).rejects.toThrow('Choose a separate folder for each workspace')
+  await expect(assertWorkspaceCanSync(teamId)).rejects.toThrow('Choose a separate file name for each workspace')
 })
 
 it('treats an empty Dropbox path as the default file it will resolve to', async () => {

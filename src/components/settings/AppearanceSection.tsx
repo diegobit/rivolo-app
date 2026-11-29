@@ -133,24 +133,26 @@ export default function AppearanceSection({
             follows the open workspace, so this is only a device choice. */}
         <div className="py-3">
           <p id={appIconLabelId} className="text-sm font-medium text-slate-700">App icon</p>
+          {/* Native radios: arrow keys and a single tab stop come for free. */}
           <div role="radiogroup" aria-labelledby={appIconLabelId} className="mt-2 grid grid-cols-2 gap-2">
             {(['rivolo', 'ait'] as const).map((option) => {
               const choice = appIdentities[option]
-              const selected = appIdentity === option
               return (
-                <button
+                <label
                   key={option}
-                  type="button"
-                  role="radio"
-                  aria-checked={selected}
-                  onClick={() => onAppIdentityChange(option)}
-                  className={`flex min-h-11 items-center gap-3 rounded-xl border p-2 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--theme-accent-rgb)/0.42)] ${
-                    selected ? 'border-[var(--theme-accent)] bg-[rgb(var(--theme-accent-rgb)/0.08)]' : 'border-slate-200 hover:bg-slate-50'
-                  }`}
+                  className="relative flex min-h-11 cursor-pointer items-center gap-3 rounded-xl border border-slate-200 p-2 transition hover:bg-slate-50 has-[:checked]:border-[var(--theme-accent)] has-[:checked]:bg-[rgb(var(--theme-accent-rgb)/0.08)] has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-[rgb(var(--theme-accent-rgb)/0.42)]"
                 >
+                  <input
+                    type="radio"
+                    name={appIconLabelId}
+                    value={option}
+                    checked={appIdentity === option}
+                    onChange={() => onAppIdentityChange(option)}
+                    className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                  />
                   <img src={choice.icon} alt="" className="h-12 w-12 shrink-0 rounded-xl border border-slate-200" />
                   <span className="min-w-0 text-sm font-semibold text-slate-700">{choice.name}</span>
-                </button>
+                </label>
               )
             })}
           </div>

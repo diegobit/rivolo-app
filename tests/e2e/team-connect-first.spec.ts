@@ -14,7 +14,7 @@ test('an unconnected Team notebook connects before anyone writes in it', async (
   const headings = await page.locator('main h2').allTextContents()
   expect(headings[0]).toBe('Workspaces')
 
-  await page.getByRole('button', { name: /^Team/ }).click()
+  await page.locator('#settings-sync').getByRole('button', { name: /^Team/ }).click()
   await page.goto('/')
   await expect(page.getByRole('link', { name: 'Connect the Team notebook' })).toBeVisible()
   await expect(page.getByRole('button', { name: /Start Today/ })).toHaveCount(0)

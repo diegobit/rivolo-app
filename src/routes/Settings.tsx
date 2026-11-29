@@ -15,6 +15,7 @@ import McpOAuthPendingBanner from '../components/settings/McpOAuthPendingBanner'
 import SyncSection from '../components/settings/SyncSection'
 import { agentAccessWorkspaceId, claimAgentAccessWorkspace, findNotebookTargetConflict, getActiveWorkspaceId, getActiveWorkspaceStorage, isActiveWorkspace, useWorkspaceStore, workspaceRoleOf } from '../lib/workspaceRuntime'
 import { WORKSPACE_LABELS } from '../lib/workspacePresentation'
+import { keepSettingsPlace, takeSettingsPlace } from '../lib/settingsPlace'
 import { fixedWorkspacesEnabled, teamNotebookDefault } from '../lib/deploymentPolicy'
 import WorkspacesSection from '../components/settings/WorkspacesSection'
 import TeamNotebookSetup from '../components/settings/TeamNotebookSetup'
@@ -78,6 +79,8 @@ export default function Settings() {
   const aiLanguage = useSettingsStore((state) => state.aiLanguage)
   const themePreference = useSettingsStore((state) => state.themePreference)
   const appIdentity = useSettingsStore((state) => state.appIdentity)
+  // The AIT build names its own fork and source; the App icon is cosmetic.
+  const deploymentIdentity = fixedWorkspacesEnabled() ? 'ait' : appIdentity
   const updateAppIdentity = useSettingsStore((state) => state.updateAppIdentity)
   const wallpaper = useSettingsStore((state) => state.wallpaper)
   const highlightInputMode = useSettingsStore((state) => state.highlightInputMode)
@@ -174,7 +177,21 @@ export default function Settings() {
         : null
 
   useEffect(() => {
-    window.scrollTo(0, 0)
+    const sectionId = takeSettingsPlace()
+    if (!sectionId) {
+      window.scrollTo(0, 0)
+      return
+    }
+    const frame = window.requestAnimationFrame(() => {
+      const section = document.getElementById(sectionId)
+      if (!section) return
+      section.scrollIntoView({ block: 'start' })
+      // The open workspace row, or the section's first control.
+      const target = section.querySelector<HTMLElement>('button[aria-expanded="true"]') ??
+        section.querySelector<HTMLElement>('button, input, a[href]')
+      target?.focus({ preventScroll: true })
+    })
+    return () => window.cancelAnimationFrame(frame)
   }, [])
 
   useEffect(() => {
@@ -559,14 +576,21 @@ export default function Settings() {
   // force action it calls for) while that provider's panel is the one shown.
   const selectedAttention = activeProvider === selectedSyncProvider ? syncAttention : null
 
+  // As in the app shell: with workspaces, only an unconnected Team needs
+  // setup (Personal may stay on the device), and sync problems name their
+  // workspace.
   const setupNotices = getSetupNotices({
     aiNeedsSetup: !isProviderReady(provider, providerSettings, llmSecrets),
-    syncNeedsSetup: activeProvider === null,
+    syncNeedsSetup: activeProvider === null && (!workspacesReady || workspaceView === 'team'),
     dismissed: dismissedSetupNotices,
+    syncNotice: workspacesReady ? 'team' : 'default',
   })
+  const settingsRole = workspaceRoleOf(workspaceRegistry, settingsWorkspaceId)
   const attentionItems = buildAttentionItems({
     persistFailureMessage,
-    syncAttentionMessage: syncAttention?.message ?? null,
+    syncAttentionMessage: syncAttention?.message
+      ? workspacesReady && settingsRole ? `${WORKSPACE_LABELS[settingsRole].name}: ${syncAttention.message}` : syncAttention.message
+      : null,
     activeSyncProvider: activeProvider,
     setupNotices,
   })
@@ -591,6 +615,7 @@ export default function Settings() {
           const syncSection = (
         <SyncSection
           embedded={workspacesReady}
+          providers={workspacesReady && workspaceView === 'team' && !activeProvider ? ['dropbox', 'google-drive'] : undefined}
           activeProvider={activeProvider}
           provider={selectedSyncProvider}
           openRequest={syncOpenRequest}
@@ -802,7 +827,10 @@ export default function Settings() {
           })()}
           chooseTarget={workspacesReady && workspaceView === 'all' ? {
             options: (['personal', 'team'] as const).map((role) => ({ id: role, name: WORKSPACE_LABELS[role].name })),
-            onChoose: (role) => { void selectWorkspaceView(role as 'personal' | 'team') },
+            onChoose: (role) => {
+              keepSettingsPlace('settings-data')
+              void selectWorkspaceView(role as 'personal' | 'team')
+            },
           } : null}
           onRestored={async () => {
             await loadTimeline()
@@ -813,20 +841,20 @@ export default function Settings() {
       </div>
 
       <p className="text-center text-xs text-slate-400">
-        {appIdentities[appIdentity].name} v{__APP_VERSION__} •{' '}
+        {appIdentities[deploymentIdentity].name} v{__APP_VERSION__} •{' '}
         <Link to="/privacy" className="underline hover:text-slate-600">
           Privacy Policy
         </Link>{' '}
         •{' '}
         <a
-          href={appIdentities[appIdentity].source}
+          href={appIdentities[deploymentIdentity].source}
           target="_blank"
           rel="noreferrer"
           className="underline hover:text-slate-600"
         >
           Open source
         </a>{' '}
-        • {appIdentity === 'ait' ? 'Original by' : 'Made by'}{' '}
+        • {deploymentIdentity === 'ait' ? 'Original by' : 'Made by'}{' '}
         <a
           href="https://diegobit.com"
           target="_blank"

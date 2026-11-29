@@ -46,7 +46,12 @@ export default function TeamNotebookSetup({ notebook, online }: TeamNotebookSetu
     const teamId = getActiveWorkspaceId()
     const { oneDriveState, oneDriveAuth } = getWorkspaceProviders(teamId)
     try {
-      const target = validateOneDriveTarget(folder)
+      // A folder typed but not yet applied is the one meant.
+      const target = validateOneDriveTarget(editing ? draft : folder)
+      if (editing) {
+        setFolder(target)
+        setEditing(false)
+      }
       const conflict = await findNotebookTargetConflict('onedrive', target, teamId)
       if (conflict) throw new Error(conflict)
       if (!isActiveWorkspace(teamId)) throw new Error('Open Team to connect its notebook.')
@@ -60,7 +65,7 @@ export default function TeamNotebookSetup({ notebook, online }: TeamNotebookSetu
   }
 
   return (
-    <div className="space-y-3 rounded-xl bg-slate-50 p-3">
+    <div className="space-y-3 rounded-xl border border-[var(--theme-border)] bg-[var(--theme-surface-soft)] p-3">
       <div>
         <p className="text-sm font-semibold text-slate-700">{notebook?.label ?? 'Team notebook'}</p>
         <p className="mt-1 text-sm text-slate-600">
@@ -71,13 +76,13 @@ export default function TeamNotebookSetup({ notebook, online }: TeamNotebookSetu
         )}
       </div>
       <div className="flex flex-wrap gap-2">
-        <button type="button" className={buttonPrimary} disabled={busy || !folder} onClick={() => void connect()}>
+        <button type="button" className={`${buttonPrimary} !h-auto min-h-11`} disabled={busy || !(editing ? draft.trim() : folder)} onClick={() => void connect()}>
           {busy ? 'Opening Microsoft sign-in…' : 'Connect Team OneDrive'}
         </button>
         {defaultFolder && (
           <button
             type="button"
-            className={buttonSecondary}
+            className={`${buttonSecondary} !h-auto min-h-11`}
             aria-expanded={editing}
             aria-controls={formId}
             onClick={() => setEditing((open) => !open)}
@@ -108,17 +113,17 @@ export default function TeamNotebookSetup({ notebook, online }: TeamNotebookSetu
               inputMode="url"
               autoComplete="off"
               spellCheck={false}
-              className="mt-1 block min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-800 outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--theme-accent-rgb)/0.42)]"
+              className="mt-1 block min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-base text-slate-800 outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--theme-accent-rgb)/0.42)]"
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
             />
           </label>
           <div className="flex flex-wrap gap-2">
-            <button type="submit" className={buttonSecondary}>Use this folder</button>
+            <button type="submit" className={`${buttonSecondary} !h-auto min-h-11`}>Use this folder</button>
             {defaultFolder && (
               <button
                 type="button"
-                className={buttonSecondary}
+                className={`${buttonSecondary} !h-auto min-h-11`}
                 onClick={() => {
                   setDraft(defaultFolder)
                   setFolder(defaultFolder)

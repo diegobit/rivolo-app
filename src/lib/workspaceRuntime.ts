@@ -397,7 +397,7 @@ const otherWorkspaceIds = async (workspaceId: string) => {
 const conflictMessage = (workspaceId: string, provider: SyncProviderId) => {
   const role = workspaceRoleOf(useWorkspaceStore.getState().registry, workspaceId)
   const other = role === 'team' ? 'Personal' : 'Team'
-  return `${other} already syncs with this ${provider === 'onedrive' ? 'OneDrive folder' : provider === 'dropbox' ? 'Dropbox location' : 'Google Drive notebook'}. Choose a separate folder for each workspace.`
+  return `${other} already syncs with this ${provider === 'onedrive' ? 'OneDrive folder' : provider === 'dropbox' ? 'Dropbox location' : 'Google Drive notebook'}. Choose a separate ${provider === 'google-drive' ? 'file name' : 'folder'} for each workspace.`
 }
 
 // Checks a target typed for the shown workspace against the other one.

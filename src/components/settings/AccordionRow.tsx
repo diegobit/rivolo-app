@@ -34,7 +34,8 @@ export default function AccordionRow({
       >
         {isActive !== undefined && (
           <svg
-            className={`h-4 w-4 shrink-0 text-[var(--theme-accent)] ${isActive ? '' : 'invisible'}`}
+            // Phones skip the alignment spacer so the provider name keeps its width.
+            className={`h-4 w-4 shrink-0 text-[var(--theme-accent)] ${isActive ? '' : 'hidden sm:invisible sm:block'}`}
             viewBox="0 0 20 20"
             fill="currentColor"
             aria-hidden="true"

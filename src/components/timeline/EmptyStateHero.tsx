@@ -15,6 +15,8 @@ type EmptyStateHeroProps = {
   copy: 'rivolo' | 'personal' | 'team'
   // A Team notebook is shared, so it connects before anyone writes in it.
   requireConnection?: boolean
+  // One line under Connect OneDrive saying what the sign-in sets up.
+  setupNote?: string | null
   // AIT workspaces offer OneDrive first; Start Today stays below it.
   oneDriveSetup?: {
     busy: boolean
@@ -34,6 +36,7 @@ export default function EmptyStateHero({
   brand,
   copy,
   requireConnection = false,
+  setupNote = null,
   oneDriveSetup = null,
   actionsReady = true,
 }: EmptyStateHeroProps) {
@@ -71,13 +74,22 @@ export default function EmptyStateHero({
       ) : oneDriveSetup ? (
         <div key="onedrive" className="flex flex-col items-center gap-3">
           <button
-            className={`${buttonPrimaryClassName} px-6 py-3 text-base`}
+            className={`${buttonPrimaryClassName} !h-auto min-h-12 px-6 py-3 text-base`}
             type="button"
             disabled={oneDriveSetup.busy}
             onClick={oneDriveSetup.onConnect}
           >
             {oneDriveSetup.busy ? 'Opening Microsoft sign-in…' : 'Connect OneDrive'}
           </button>
+          {setupNote && <p className="max-w-xs text-sm text-slate-500">{setupNote}</p>}
+          {requireConnection && (
+            <Link
+              className="inline-flex min-h-11 items-center rounded-full px-4 text-sm font-semibold text-[var(--theme-accent-text)] transition hover:bg-[rgb(var(--theme-accent-rgb)/0.10)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--theme-accent-rgb)/0.42)]"
+              to="/settings#settings-sync"
+            >
+              Other options in Settings
+            </Link>
+          )}
           {oneDriveSetup.error && <p role="alert" className="max-w-xs text-sm text-rose-600">{oneDriveSetup.error}</p>}
           {!requireConnection && <button
             className="mt-2 inline-flex min-h-11 items-center rounded-full px-4 text-sm font-semibold text-[var(--theme-accent-text)] transition hover:bg-[rgb(var(--theme-accent-rgb)/0.10)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--theme-accent-rgb)/0.42)]"
@@ -90,14 +102,14 @@ export default function EmptyStateHero({
       ) : requireConnection ? (
         // Without a deployment folder, Team connects from its Settings row.
         <div key="team-settings" className="flex flex-col items-center gap-3">
-          <Link className={`${buttonPrimaryClassName} px-6 py-3 text-base`} to="/settings#settings-sync">
+          <Link className={`${buttonPrimaryClassName} !h-auto min-h-12 px-6 py-3 text-base`} to="/settings#settings-sync">
             Connect the Team notebook
           </Link>
           <p className="max-w-xs text-sm text-slate-500">Team notes are shared, so they sync before you write.</p>
         </div>
       ) : (
         <div key="local" className="flex flex-col items-center gap-4">
-          <button className={`${buttonPrimaryClassName} px-6 py-3 text-base`} type="button" onClick={onStartToday}>
+          <button className={`${buttonPrimaryClassName} !h-auto min-h-12 px-6 py-3 text-base`} type="button" onClick={onStartToday}>
             Start Today
           </button>
           <p></p>

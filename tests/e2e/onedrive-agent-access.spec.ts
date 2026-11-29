@@ -121,7 +121,7 @@ test('OneDrive Agent access follows the daily folder and revokes before changing
   const rivoloIcon = page.getByRole('radio', { name: 'Rivolo', exact: true })
   if (testInfo.project.name === 'webkit-mobile') await rivoloIcon.tap()
   else await rivoloIcon.click()
-  await expect(rivoloIcon).toHaveAttribute('aria-checked', 'true')
+  await expect(rivoloIcon).toBeChecked()
   await page.goto('/privacy')
   await expect(page.getByText(/Microsoft's Files.ReadWrite.All permission/)).toBeVisible()
   await checkWidth()

@@ -1515,11 +1515,11 @@ export default function Timeline() {
       return
     }
     setSetupBusy(true)
-    void startOneDriveSetup().catch((error: unknown) => {
+    void startOneDriveSetup(workspace.id).catch((error: unknown) => {
       setSetupBusy(false)
       setSetupError(error instanceof Error ? error.message : 'Could not open Microsoft sign-in.')
     })
-  }, [])
+  }, [workspace.id])
   const oneDriveSetup = setupApplies ? {
     busy: setupBusy,
     error: setupError,
@@ -2263,6 +2263,11 @@ export default function Timeline() {
           brand={heroBrand}
           copy={fixedWorkspacesEnabled() ? (workspaceRole === 'team' ? 'team' : 'personal') : appIdentity === 'ait' ? 'team' : 'rivolo'}
           requireConnection={teamNeedsConnection}
+          setupNote={workspaceRole === 'team'
+            ? 'Team notes are shared, so they sync before you write.'
+            : workspaceRole === 'personal' && teamNotebookDefault()
+              ? 'Connects your Personal and Team notebooks with one Microsoft sign-in.'
+              : null}
           oneDriveSetup={oneDriveSetup}
           actionsReady={setupPlanKnown}
         />
@@ -2322,6 +2327,17 @@ export default function Timeline() {
             onToggleTodo={handleToggleMatchedLineTodo}
           />
         </div>
+      )}
+
+      {teamUnsynced && !loading && !hasNoNotes && !hasSearchIntent && (
+        <Link
+          role="status"
+          to="/settings#settings-sync"
+          className="mx-3 mb-3 flex min-h-11 items-center gap-2 rounded-xl border border-[var(--theme-warning-border)] bg-[var(--theme-warning-soft)] px-3 py-2 text-sm text-[var(--theme-warning-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--theme-accent-rgb)/0.42)] sm:mx-0"
+        >
+          <span className="min-w-0 flex-1">Team notes stay on this device until you connect the Team notebook.</span>
+          <span className="shrink-0 font-semibold underline">Connect</span>
+        </Link>
       )}
 
       {!loading && !hasNoNotes && !showMatchedLineResults && activeItems.length > 0 && (
@@ -2445,13 +2461,6 @@ export default function Timeline() {
             )
           })}
         </div>
-      )}
-
-      {teamUnsynced && !loading && !hasNoNotes && !hasSearchIntent && (
-        <p role="status" className="mx-3 mb-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 sm:mx-0">
-          Team notes stay on this device until you connect the Team notebook.{' '}
-          <Link className="font-semibold underline" to="/settings#settings-sync">Connect</Link>
-        </p>
       )}
 
       {!loading && !hasNoNotes && isTimelineVisible && visibleDays.length > 0 && (
