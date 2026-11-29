@@ -315,7 +315,9 @@ export const isProviderAccountSharedWithOtherWorkspace = async (workspaceId: str
 // that contain it, when known. A notebook inside the other one's folder, or
 // the same folder reached through a sharing link, shares an ID with them.
 export type NotebookCandidate = { ids: string[]; ancestors: string[] }
-type NotebookIdentity = NotebookCandidate & { path: string | null; account: string | null; connected: boolean }
+// `alsoPaths` are further locations the notebook writes, such as Dropbox's
+// daily folder beside its Markdown file.
+type NotebookIdentity = NotebookCandidate & { path: string | null; alsoPaths?: string[]; account: string | null; connected: boolean }
 
 const normalizePath = (path: string | null | undefined) =>
   path ? path.trim().replace(/\/+$/, '').toLowerCase() || '/' : null
@@ -335,7 +337,7 @@ const readNotebookIdentity = async (workspaceId: string, provider: SyncProviderI
   if (provider === 'dropbox') {
     // An empty path syncs the default file once the first pull resolves it.
     const state = await providers.dropboxState.getDropboxState()
-    return { ids: [], ancestors: [], path: normalizePath(state.filePath?.trim() || DEFAULT_DROPBOX_PATH), account: state.accountId, connected: state.connected }
+    return { ...dropboxNotebookPaths(state.filePath?.trim() || DEFAULT_DROPBOX_PATH), ids: [], ancestors: [], account: state.accountId, connected: state.connected }
   }
   // Every Google notebook lives in the shared Rivolo folder, and its daily
   // folder is chosen there by file name. Two files with one name collide even
@@ -350,20 +352,33 @@ const readNotebookIdentity = async (workspaceId: string, provider: SyncProviderI
   }
 }
 
+// A Dropbox notebook is its Markdown file and, once upgraded, the daily
+// folder Rivolo creates beside it (`inbox.md` → `inbox.rivolo-daily`).
+const dropboxNotebookPaths = (filePath: string) => {
+  const path = normalizePath(filePath)
+  return { path, alsoPaths: path?.endsWith('.md') ? [`${path.slice(0, -3)}.rivolo-daily`] : [] }
+}
+
 const googleNotebookPath = (fileName: string) =>
   normalizePath(`/${DEFAULT_GOOGLE_DRIVE_FOLDER_NAME}/${fileName.trim() || DEFAULT_GOOGLE_DRIVE_FILE_NAME}`)
 
 // Identical notebooks and nested folders in the same account would let one
 // workspace's sync overwrite the other's notes.
+const pathsOverlap = (left: string, right: string, sameAccount: boolean) => {
+  if (!left.startsWith('/') || !right.startsWith('/')) return left === right && sameAccount
+  const [shorter, longer] = left.length <= right.length ? [left, right] : [right, left]
+  return longer === shorter || longer.startsWith(`${shorter}/`)
+}
+
 const overlaps = (left: NotebookIdentity, right: NotebookIdentity) => {
   if (left.ids.some((id) => right.ids.includes(id) || right.ancestors.includes(id))) return true
   if (right.ids.some((id) => left.ancestors.includes(id))) return true
-  if (!left.path || !right.path || !left.path.startsWith('/') || !right.path.startsWith('/')) {
-    return Boolean(left.path && left.path === right.path && left.account === right.account)
-  }
+  // Paths in two different accounts never meet.
   if (left.account && right.account && left.account !== right.account) return false
-  const [shorter, longer] = left.path.length <= right.path.length ? [left.path, right.path] : [right.path, left.path]
-  return longer === shorter || longer.startsWith(`${shorter}/`)
+  const sameAccount = left.account === right.account
+  const leftPaths = [left.path, ...left.alsoPaths ?? []].filter((path): path is string => Boolean(path))
+  const rightPaths = [right.path, ...right.alsoPaths ?? []].filter((path): path is string => Boolean(path))
+  return leftPaths.some((one) => rightPaths.some((other) => pathsOverlap(one, other, sameAccount)))
 }
 
 // A tab still waiting for the role prompt has no registry in memory, but
@@ -386,10 +401,15 @@ const conflictMessage = (workspaceId: string, provider: SyncProviderId) => {
 }
 
 // Checks a target typed for the shown workspace against the other one.
+// The workspace's own account applies: the same path in another account is
+// another notebook.
 export const findNotebookTargetConflict = async (provider: SyncProviderId, target: string, workspaceId = getActiveWorkspaceId()) => {
+  const { account } = await readNotebookIdentity(workspaceId, provider)
   const candidate: NotebookIdentity = provider === 'google-drive'
-    ? { ids: [], ancestors: [], path: googleNotebookPath(target), account: null, connected: true }
-    : { ids: target.startsWith('/drives/') ? [target] : [], ancestors: [], path: normalizePath(target), account: null, connected: true }
+    ? { ids: [], ancestors: [], path: googleNotebookPath(target), account, connected: true }
+    : provider === 'dropbox'
+      ? { ...dropboxNotebookPaths(target), ids: [], ancestors: [], account, connected: true }
+      : { ids: target.startsWith('/drives/') ? [target] : [], ancestors: [], path: normalizePath(target), account, connected: true }
   for (const otherId of await otherWorkspaceIds(workspaceId)) {
     if ((await getWorkspaceProviders(otherId).sync.getActiveProviderId()) !== provider) continue
     if (overlaps(candidate, await readNotebookIdentity(otherId, provider))) return conflictMessage(workspaceId, provider)
