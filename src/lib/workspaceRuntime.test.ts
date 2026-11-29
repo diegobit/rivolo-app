@@ -288,7 +288,7 @@ it('treats an empty Dropbox path as the default file it will resolve to', async 
       removeItem: (key: string) => { values.delete(key) },
     },
   })
-  const { useWorkspaceStore, getWorkspaceProviders, assertWorkspaceCanSync } = await loadRuntime()
+  const { useWorkspaceStore, getWorkspaceProviders, assertWorkspaceCanSync, findNotebookTargetConflict } = await loadRuntime()
   await useWorkspaceStore.getState().initialize()
   const personalId = useWorkspaceStore.getState().activeId
   await useWorkspaceStore.getState().selectView('team')
@@ -300,6 +300,16 @@ it('treats an empty Dropbox path as the default file it will resolve to', async 
   await team.dropboxState.updateDropboxState({ connected: true, accountId: 'alice', filePath: null })
   await team.sync.setActiveProviderId('dropbox')
   await expect(assertWorkspaceCanSync(teamId)).rejects.toThrow('Choose a separate folder for each workspace')
+
+  // A day file inside Personal's daily folder is Personal's notebook too.
+  const dayFile = '/inbox.rivolo-daily/2026/11/2026-11-29.md'
+  expect(await findNotebookTargetConflict('dropbox', dayFile, teamId)).toContain('Personal already syncs')
+  await team.dropboxState.updateDropboxState({ filePath: dayFile })
+  await expect(assertWorkspaceCanSync(teamId)).rejects.toThrow('Choose a separate folder for each workspace')
+
+  // The same path in another Dropbox account is another notebook.
+  await team.dropboxState.updateDropboxState({ accountId: 'bob', filePath: '/team.md' })
+  expect(await findNotebookTargetConflict('dropbox', '/inbox.md', teamId)).toBeNull()
 })
 
 it('waits for the other folder before syncing a OneDrive sharing link, and relays only their own provider', async () => {
