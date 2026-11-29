@@ -21,7 +21,7 @@ export function useDayAttribution(dayId: string, content: string, editedAt: numb
     state.activeProvider, state.status.lastSyncAt, state.status.lastRemoteVersion, state.status.targetName, state.status.connected,
     state.status.accountName, state.status.accountEmail, state.status.notebookChannel,
   ]))
-  const [result, setResult] = useState<{ key: string; baselineKey: string; attribution: LineAttribution[]; failed?: boolean } | null>(null)
+  const [result, setResult] = useState<{ key: string; baselineKey: string; content: string; attribution: LineAttribution[]; failed?: boolean } | null>(null)
   const baselineKey = `${dayId}:${sourceKey}`
   const cached = useRef<{ key: string; value: ReturnType<typeof loadBaseline> } | null>(null)
   const key = `${baselineKey}:${editedAt}:${content}`
@@ -35,13 +35,13 @@ export function useDayAttribution(dayId: string, content: string, editedAt: numb
       const aligned = alignLineAttribution(baseline.content, content, baseline.attribution,
         { author: baseline.author, date: baseline.author ? editDayId(editedAt) : null })
       shownAttribution.set(memoryKey, { content, attribution: aligned })
-      setResult({ key, baselineKey, attribution: aligned })
+      setResult({ key, baselineKey, content, attribution: aligned })
     }
     const timer = setTimeout(() => {
       void align().catch(() => {
         if (!cancelled) {
           cached.current = null
-          setResult({ key, baselineKey, attribution: [], failed: true })
+          setResult({ key, baselineKey, content, attribution: [], failed: true })
         }
       })
     }, 160)
@@ -49,7 +49,9 @@ export function useDayAttribution(dayId: string, content: string, editedAt: numb
   }, [accountName, baselineKey, content, dayId, editedAt, enabled, key, memoryKey, provider])
   const current = enabled && result?.baselineKey === baselineKey && !result.failed ? result.attribution : null
   return {
-    attribution: enabled ? current ?? (result?.failed ? null : result?.attribution ?? rememberedFor(memoryKey, content)) : null,
+    // While a sync refreshes the baseline, the authors already shown stay only
+    // for the very text they describe; changed text waits for its own.
+    attribution: enabled ? current ?? (!result?.failed && result?.content === content ? result.attribution : rememberedFor(memoryKey, content)) : null,
     loading: enabled && result?.key !== key,
     failed: enabled && result?.key === key && Boolean(result.failed),
   }

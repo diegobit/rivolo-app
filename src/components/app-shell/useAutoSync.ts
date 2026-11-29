@@ -17,7 +17,7 @@ import {
   recordSyncAttention,
   clearSyncIssue,
 } from '../../store/syncActions'
-import { followWorkspace, isFollowingLive, releaseForeground, stopFollowing } from '../../store/workspaceRelays'
+import { followWorkspace, isWorkspaceCurrent, markNotCurrent, noteFullCheck, releaseForeground, stopFollowing } from '../../store/workspaceRelays'
 import { workspaceIdForRole } from '../../lib/workspaceRegistry'
 import { fixedWorkspacesEnabled } from '../../lib/deploymentPolicy'
 
@@ -65,8 +65,9 @@ export const useAutoSync = (status: AutoSyncStatus, provider: SyncProviderId | n
     return () => { mounted.current = false; clearTimeout(retryTimer.current) }
   }, [])
   const lastAutoSyncAt = useRef(0)
-  const autoSyncInFlight = useRef(false)
-  const autoSyncRequestedWhileRunning = useRef(false)
+  // One reconciliation loop per workspace: a request for the shown workspace
+  // is never consumed by the loop of the one just left.
+  const autoSyncRuns = useRef(new Map<string, { requested: boolean }>())
   const backgroundedAt = useRef<number | null>(null)
 
   useEffect(() => {
@@ -86,7 +87,7 @@ export const useAutoSync = (status: AutoSyncStatus, provider: SyncProviderId | n
     const dayIds = pendingInventory.current ? undefined : [...pendingDays.current]
     pendingDays.current.clear()
     pendingInventory.current = false
-    void pullHiddenWorkspace(workspaceId, dayIds)
+    void pullHiddenWorkspace(workspaceId, dayIds).then((pulled) => { if (!pulled) markNotCurrent(workspaceId) })
   }, [workspaceId])
 
   const reconcileOnce = useCallback(
@@ -108,6 +109,9 @@ export const useAutoSync = (status: AutoSyncStatus, provider: SyncProviderId | n
       }
 
       lastAutoSyncAt.current = now
+      // After every wait the workspace may have been left: its loop then stops
+      // before it touches the shown workspace's retries, notices or stores.
+      const stillShown = () => mounted.current && isActiveWorkspace(workspace.id)
       const failed = () => {
         if (daily) {
           failures.current += 1
@@ -121,6 +125,7 @@ export const useAutoSync = (status: AutoSyncStatus, provider: SyncProviderId | n
       if (daily) {
         try { localDirty = (await workspace.providers.sync.getActiveProviderStatus()).localDirty }
         catch (error) {
+          if (!stillShown()) return
           failed()
           recordSyncAttention('pull', error instanceof Error ? error.message : 'Unable to read sync state.')
           return
@@ -130,12 +135,14 @@ export const useAutoSync = (status: AutoSyncStatus, provider: SyncProviderId | n
       if (localDirty) {
         console.info('[Sync] auto-push:trigger', { reason })
         try {
-          const result = await pushToSyncAndRefresh(false)
+          const result = await pushToSyncAndRefresh(false, workspace.id)
+          if (!stillShown()) return
           succeeded()
           if (result.status === 'blocked') {
             recordBlockedPush(result.reason)
           }
         } catch (error: unknown) {
+          if (!stillShown()) return
           failed()
           recordSyncAttention(
             'push',
@@ -147,7 +154,8 @@ export const useAutoSync = (status: AutoSyncStatus, provider: SyncProviderId | n
 
       // A workspace whose live updates stayed connected while hidden already
       // holds every remote change; arriving there needs no full check.
-      if (daily && reason === 'start' && isFollowingLive(workspace.id) && !pendingInventory.current && !pendingDays.current.size) {
+      if (!stillShown()) return
+      if (daily && reason === 'start' && isWorkspaceCurrent(workspace.id) && !pendingInventory.current && !pendingDays.current.size) {
         succeeded()
         return
       }
@@ -163,16 +171,24 @@ export const useAutoSync = (status: AutoSyncStatus, provider: SyncProviderId | n
         let result
         try { result = await pullFromSyncAndRefresh({ force: false, ...(daily && !full ? { dayIds } : {}) }) }
         catch (error) {
+          if (!stillShown()) {
+            // The notices belong to the workspace just left; it pulls them itself.
+            void pullHiddenWorkspace(workspace.id, full ? undefined : dayIds).then((pulled) => { if (!pulled) markNotCurrent(workspace.id) })
+            return
+          }
           for (const id of dayIds) pendingDays.current.add(id)
           pendingInventory.current ||= inventory
           throw error
         }
+        if (full) noteFullCheck(workspace.id)
+        if (!stillShown()) return
         succeeded()
         if (daily && (result.deferredDayIds?.length || workspace.editor.getPendingEditorDayIds().size)) {
           for (const id of result.deferredDayIds ?? []) pendingDays.current.add(id)
           scheduleRetry(1000, 'draft-wait')
         }
       } catch (error: unknown) {
+        if (!stillShown()) return
         failed()
         recordSyncAttention(
           'pull',
@@ -185,24 +201,26 @@ export const useAutoSync = (status: AutoSyncStatus, provider: SyncProviderId | n
 
   const maybeAutoSync = useCallback(
     async (reason: AutoSyncReason) => {
-      if (autoSyncInFlight.current) {
-        autoSyncRequestedWhileRunning.current = true
+      const running = autoSyncRuns.current.get(workspace.id)
+      if (running) {
+        running.requested = true
         return
       }
 
-      autoSyncInFlight.current = true
+      const run = { requested: false }
+      autoSyncRuns.current.set(workspace.id, run)
       try {
         let nextReason = reason
         do {
-          autoSyncRequestedWhileRunning.current = false
+          run.requested = false
           await reconcileOnce(nextReason)
           nextReason = 'queued'
-        } while (autoSyncRequestedWhileRunning.current)
+        } while (run.requested && isActiveWorkspace(workspace.id))
       } finally {
-        autoSyncInFlight.current = false
+        autoSyncRuns.current.delete(workspace.id)
       }
     },
-    [reconcileOnce],
+    [reconcileOnce, workspace.id],
   )
 
   useEffect(() => { reconcileRef.current = maybeAutoSync }, [maybeAutoSync])

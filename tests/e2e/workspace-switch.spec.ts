@@ -10,15 +10,20 @@ const folders = {
   '/v1.0/me/drive/root:/Team': { id: 'team-folder', name: 'Team' },
 } as const
 
-type Remote = { sockets: { send: (message: string) => void }[]; edits: Map<string, string> }
+// Each workspace's relay socket, the days edited remotely, and a download
+// held open to switch while it is in flight.
+type Remote = { sockets: Map<string, { send: (message: string) => void }>; edits: Map<string, string>; hold: Promise<void> | null }
 
 const routeOneDrive = async (page: Page, graphCalls: string[], remote: Remote) => {
   // The relay's ticket comes from Pages, which checks the folder with Graph on
   // the server side; the socket itself is simulated below.
-  await page.route('**/api/onedrive/daily-events', (route) => route.request().method() === 'POST'
-    ? route.fulfill({ json: { ticket: 'fixture-ticket' } }) : route.fallback())
+  await page.route('**/api/onedrive/daily-events', (route) => {
+    if (route.request().method() !== 'POST') return route.fallback()
+    const { folder } = route.request().postDataJSON() as { folder: string }
+    return route.fulfill({ json: { ticket: `ticket-${folder.split('/').pop()}` } })
+  })
   await page.routeWebSocket('wss://**/api/onedrive/daily-events?**', (socket) => {
-    remote.sockets.push(socket)
+    remote.sockets.set(new URL(socket.url()).searchParams.get('ticket')!.replace('ticket-', ''), socket)
     socket.send(JSON.stringify({ type: 'ready' }))
     socket.onMessage((message) => { if (message === 'ping') socket.send('pong') })
   })
@@ -45,8 +50,9 @@ const routeOneDrive = async (page: Page, graphCalls: string[], remote: Remote) =
     }
     return null
   }
-  await page.context().route('https://fixture-download.test/**', (route) => {
+  await page.context().route('https://fixture-download.test/**', async (route) => {
     const [, folder, day] = new URL(route.request().url()).pathname.split('/')
+    if (remote.edits.has(`${folder}-${day}`) && remote.hold) await remote.hold
     const text = remote.edits.get(`${folder}-${day}`) ?? `${folder === 'team-folder' ? 'Team' : 'Personal'} note on ${day}`
     return route.fulfill({ headers: { 'Access-Control-Allow-Origin': '*' }, body: `<!-- day:${day} -->\n${day}\n---\n\n${text}\n` })
   })
@@ -75,7 +81,7 @@ test('switching between two connected OneDrive workspaces', async ({ page }, tes
   test.skip(testInfo.project.name !== 'chromium-desktop', 'Measured on the desktop chooser')
   const graphCalls: string[] = []
   const pulls: string[] = []
-  const remote: Remote = { sockets: [], edits: new Map() }
+  const remote: Remote = { sockets: new Map(), edits: new Map(), hold: null }
   page.on('console', (message) => {
     if (message.text().includes('auto-pull:trigger')) pulls.push(message.text())
     if (message.text().startsWith('PERF')) console.log(message.text())
@@ -148,6 +154,7 @@ test('switching between two connected OneDrive workspaces', async ({ page }, tes
     expect(graphCalls, `Graph requests switching to ${target}`).toEqual([])
     expect(pulls, `sync passes switching to ${target}`).toEqual([])
     expect(blinks.drops, `author badges dropping after switching to ${target}`).toBe(0)
+    expect(blinks.badges, `author badges shown in ${target}`).toBeGreaterThan(0)
   }
   // Switching back right after arriving, while the arrival's sync runs.
   for (const [first, back] of [['Personal', 'Team'], ['Team', 'Personal']]) {
@@ -167,18 +174,21 @@ test('switching between two connected OneDrive workspaces', async ({ page }, tes
   console.log(`SWITCH ${results.join(' | ')}`)
 
   // A teammate edits a Team day while Personal is shown. Team's live updates
-  // stay connected in the background, so the change is there on arrival with
-  // no catch-up.
+  // stay connected in the background and pull the change. The person opens
+  // Team while that download is still in flight: the change appears once it
+  // lands, with no catch-up pass.
   await expect(page.getByRole('button', { name: 'Change workspace · Personal' })).toBeVisible()
   remote.edits.set('team-folder-2026-11-24', 'Team note edited by a teammate')
-  for (const socket of remote.sockets) {
-    socket.send(JSON.stringify({ type: 'day-changed', item: '/drives/fixture-drive/items/team-folder-2026-11-24', dayId: '2026-11-24', revision: 'v2', sender: 'teammate' }))
-  }
-  await page.waitForTimeout(2000)
+  let release!: () => void
+  remote.hold = new Promise((resolve) => { release = resolve })
+  remote.sockets.get('team-folder')!.send(JSON.stringify({ type: 'day-changed', item: '/drives/fixture-drive/items/team-folder-2026-11-24', dayId: '2026-11-24', revision: 'v2', sender: 'teammate' }))
+  await page.waitForTimeout(1500)
   pulls.length = 0
   await page.getByRole('button', { name: /^Change workspace/ }).click()
   await page.getByRole('menuitemradio', { name: /^Team/ }).click()
+  await expect(page.locator('.cm-content').filter({ hasText: 'Team note on 2026-11-24' })).toBeVisible()
+  release()
   await expect(page.locator('.cm-content').filter({ hasText: 'Team note edited by a teammate' })).toBeVisible()
-  await page.waitForTimeout(2000)
+  await page.waitForTimeout(1000)
   expect(pulls).toEqual([])
 })

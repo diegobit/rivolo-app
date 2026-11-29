@@ -324,7 +324,12 @@ export const pullHiddenWorkspace = async (workspaceId: string, dayIds?: string[]
   try {
     return await enqueueSyncOperation('pull', async () => {
       if (getTabSyncBlockReason()) return false
-      await sync.pullFromSync({ force: false, ...(dayIds?.length ? { dayIds } : {}) })
+      const result = await sync.pullFromSync({ force: false, ...(dayIds?.length ? { dayIds } : {}) })
+      // Opened while the pull ran: show what it brought.
+      if (isActiveWorkspace(workspaceId) && result.status === 'pulled') {
+        await useDaysStore.getState().loadTimeline({ preserveWindow: true })
+        await useSyncStore.getState().loadState()
+      }
       return true
     }, { quiet: true })
   } catch (error) {
