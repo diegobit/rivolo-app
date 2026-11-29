@@ -21,6 +21,12 @@ test('an unconnected Team notebook connects before anyone writes in it', async (
 
   await page.getByRole('link', { name: 'Connect the Team notebook' }).click()
   await expect(page).toHaveURL(/\/settings/)
+
+  // Importing would create local-only Team notes, so it waits for the connection.
+  await page.locator('input[type="file"]').first().setInputFiles({
+    name: 'team.md', mimeType: 'text/markdown', buffer: Buffer.from('<!-- day:2026-11-29 -->\nImported team note\n'),
+  })
+  await expect(page.getByText('Connect the Team notebook before importing notes into it.')).toBeVisible()
   await expect(page.getByRole('button', { name: 'Connect Team OneDrive' })).toBeDisabled()
   await page.getByLabel('OneDrive folder link or path').fill('/Team notebook')
   await page.getByRole('button', { name: 'Use this folder' }).click()

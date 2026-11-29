@@ -1076,6 +1076,11 @@ export default function Timeline() {
 
   // --- Handlers ---
 
+  // Whether this notebook may take new notes; set below once Team's binding
+  // is known (an unconnected Team notebook takes none).
+  const teamNeedsConnectionRef = useRef(false)
+  const canCreateDay = useCallback(() => !teamNeedsConnectionRef.current, [])
+
   const handleChatInsertNote = useCallback(
     async (targetDay: string, text: string) => {
       if (teamNeedsConnectionRef.current) throw new Error('Connect the Team notebook before adding notes to it.')
@@ -1382,6 +1387,7 @@ export default function Timeline() {
     days,
     editorRefs,
     loadDay,
+    canCreateDay,
     pinDayForEditorMount,
     revealDay,
     setHighlightedQuote,
@@ -1490,8 +1496,10 @@ export default function Timeline() {
   // an expired sign-in keeps its binding, so it stays editable too.
   const teamUnsynced = fixedWorkspacesEnabled() && workspaceRole === 'team' && ownProvider === null
   const teamNeedsConnection = teamUnsynced && hasNoNotes
-  const teamNeedsConnectionRef = useRef(teamNeedsConnection)
-  teamNeedsConnectionRef.current = teamNeedsConnection
+  // Writes are refused until Team's binding is known to exist, including
+  // while the timeline or the binding is still loading.
+  const teamWriteBlocked = fixedWorkspacesEnabled() && workspaceRole === 'team' && !ownProvider && visibleDays.length === 0
+  teamNeedsConnectionRef.current = teamWriteBlocked
   // In the AIT build the wordmark follows the open workspace: Personal is
   // Rivolo, Team is Rivolo × AIT. The app icon is a separate device choice.
   const heroBrand: AppIdentity = fixedWorkspacesEnabled() ? (workspaceRole === 'team' ? 'ait' : 'rivolo') : appIdentity

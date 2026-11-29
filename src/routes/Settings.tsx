@@ -325,6 +325,12 @@ export default function Settings() {
   const handleImport = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
     if (!file) return
+    // Team notes are shared, so an unconnected Team notebook takes none.
+    if (fixedWorkspacesEnabled() && workspaceRoleOf(workspaceRegistry, settingsWorkspaceId) === 'team' && !activeProvider) {
+      setImportStatus('Connect the Team notebook before importing notes into it.')
+      event.target.value = ''
+      return
+    }
     // The file goes to the notebook shown when it was chosen.
     const workspace = getActiveWorkspaceStorage()
     const blockedReason = claimPrimaryTabForSync()
