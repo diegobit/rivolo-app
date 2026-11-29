@@ -19,6 +19,7 @@ import { useSettingsStore } from '../../store/useSettingsStore'
 import { useSyncStore } from '../../store/useSyncStore'
 import { useUIStore } from '../../store/useUIStore'
 import SegmentedCapsule from '../SegmentedCapsule'
+import { usePersonalWorkspaceShown } from '../../lib/workspaceRuntime'
 
 type MobileMenuProps = {
   databaseStale: boolean
@@ -96,9 +97,11 @@ export default function MobileMenu({
   const themePreference = useSettingsStore((state) => state.themePreference)
   const updateThemePreference = useSettingsStore((state) => state.updateThemePreference)
   const mobileAuthors = useSettingsStore((state) => state.mobileAuthors)
+  const personalShown = usePersonalWorkspaceShown()
   const updateMobileAuthors = useSettingsStore((state) => state.updateMobileAuthors)
   const activeSyncProvider = useSyncStore((state) => state.activeProvider)
   const syncStatus = useSyncStore((state) => state.status)
+  const showAuthorsTile = !readOnlyView && !personalShown && (activeSyncProvider === 'onedrive' || syncStatus.daily)
   const syncOperation = useSyncStore((state) => state.syncOperation)
   const syncPushBlocked = useSyncStore((state) => state.syncAttention?.blocked ?? false)
   const [online, setOnline] = useState(() => navigator.onLine)
@@ -534,7 +537,7 @@ export default function MobileMenu({
               }}
             />}
 
-            <div className={`grid items-start gap-2 py-1 ${readOnlyView ? 'grid-cols-2' : activeSyncProvider === 'onedrive' ? 'grid-cols-4' : 'grid-cols-3'}`}>
+            <div className={`grid items-start gap-2 py-1 ${readOnlyView ? 'grid-cols-2' : showAuthorsTile ? 'grid-cols-4' : 'grid-cols-3'}`}>
               {!readOnlyView && <button
                 type="button"
                 className={menuTileClass}
@@ -552,7 +555,7 @@ export default function MobileMenu({
                 <span className={menuTileLabelClass}>Clear chat</span>
                 {chatSending && <span className={menuTileMetaClass}>Replying…</span>}
               </button>}
-              {!readOnlyView && (activeSyncProvider === 'onedrive' || syncStatus.daily) && (
+              {showAuthorsTile && (
                 <button
                   type="button"
                   className={menuTileClass}

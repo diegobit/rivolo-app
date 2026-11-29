@@ -1,14 +1,43 @@
 // Settings remounts for each workspace. A workspace chosen from inside
-// Settings returns to the section it was chosen from, with focus there,
-// instead of jumping to the top of the page. Choosing the workspace that is
-// already open remounts nothing, so the request expires on its own.
+// Settings keeps what was tapped where it was on screen, with focus there,
+// instead of jumping. Only the Settings page of the chosen workspace uses the
+// request, and only shortly after it was made.
 const PLACE_TTL_MS = 3000
-let pending: { sectionId: string; at: number } | null = null
 
-export const keepSettingsPlace = (sectionId: string) => { pending = { sectionId, at: Date.now() } }
+export type SettingsPlace = {
+  // The element that stays put: the tapped workspace row, or a whole section.
+  anchorId: string
+  // The section the anchor sits in. Its scroll margin clears the page header.
+  sectionId: string
+  top: number
+  workspaceId: string
+  at: number
+}
 
-export const takeSettingsPlace = () => {
-  const place = pending
+let pending: SettingsPlace | null = null
+
+export const keepSettingsPlace = (place: Pick<SettingsPlace, 'anchorId' | 'sectionId' | 'workspaceId'>) => {
+  const top = document.getElementById(place.anchorId)?.getBoundingClientRect().top ?? 0
+  pending = { ...place, top, at: Date.now() }
+}
+
+export const peekSettingsPlace = (workspaceId: string) =>
+  pending && pending.workspaceId === workspaceId && Date.now() - pending.at < PLACE_TTL_MS ? pending : null
+
+export const dropSettingsPlace = () => {
   pending = null
-  return place && Date.now() - place.at < PLACE_TTL_MS ? place.sectionId : null
+}
+
+// Switches workspace from inside Settings, keeping the place only when the
+// switch remounts Settings.
+export const switchWorkspaceFromSettings = (
+  place: Pick<SettingsPlace, 'anchorId' | 'sectionId'>,
+  from: string,
+  to: string | null,
+  select: () => Promise<boolean>,
+) => {
+  if (to && to !== from) keepSettingsPlace({ ...place, workspaceId: to })
+  void select().then((switched) => {
+    if (!switched) dropSettingsPlace()
+  }, dropSettingsPlace)
 }

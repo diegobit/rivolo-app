@@ -2504,10 +2504,13 @@ html[data-theme='dark'] .workspace-tone[data-tone='teal'] { --ws-bg: #123735; --
 html[data-theme='dark'] .workspace-tone[data-tone='slate'] { --ws-bg: #252d38; --ws-ink: #c3cedb; --ws-ring: #435063; }
 html[data-theme='dark'] .workspace-tone[data-tone='blue'] { --ws-bg: #1a3550; --ws-ink: #b0d6f5; --ws-ring: #31597f; }
 
-/* The AIT artwork keeps its brand colours, so its badge stays light. */
+/* In light mode the AIT artwork keeps its brand colours on a light badge. */
 .workspace-badge[data-artwork='ait'] { background: #e7f1fc; }
-html[data-theme='dark'] .workspace-badge[data-artwork='ait'] { background: #deebf6; }
-html[data-theme='dark'] .workspace-badge[data-artwork='ait'] .ait-brain { filter: none; }
+/* In dark mode the Team badge is a dark circle with the white AIT mark. */
+html[data-theme='dark'] .workspace-badge[data-artwork='ait'] { background: #0f1b2d; }
+.workspace-badge .ait-brain-white { display: none; }
+html[data-theme='dark'] .workspace-badge .ait-brain-white { display: block; filter: none; }
+html[data-theme='dark'] .workspace-badge .ait-brain-light { display: none; }
 
 .workspace-badge-enter { animation: workspace-badge-enter 160ms ease-out; }
 @keyframes workspace-badge-enter { from { opacity: 0.55; transform: scale(0.85); } }

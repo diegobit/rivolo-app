@@ -154,7 +154,10 @@ test('switching between two connected OneDrive workspaces', async ({ page }, tes
     expect(graphCalls, `Graph requests switching to ${target}`).toEqual([])
     expect(pulls, `sync passes switching to ${target}`).toEqual([])
     expect(blinks.drops, `author badges dropping after switching to ${target}`).toBe(0)
-    expect(blinks.badges, `author badges shown in ${target}`).toBeGreaterThan(0)
+    // Personal notes have a single author, so only Team shows line authors.
+    if (target === 'Team') expect(blinks.badges, 'author badges shown in Team').toBeGreaterThan(0)
+    else expect(blinks.badges, 'author badges shown in Personal').toBe(0)
+    await expect(page.getByRole('button', { name: 'Authors', exact: true })).toHaveCount(target === 'Team' ? 1 : 0)
   }
   // Switching back right after arriving, while the arrival's sync runs.
   for (const [first, back] of [['Personal', 'Team'], ['Team', 'Personal']]) {
@@ -191,4 +194,10 @@ test('switching between two connected OneDrive workspaces', async ({ page }, tes
   await expect(page.locator('.cm-content').filter({ hasText: 'Team note edited by a teammate' })).toBeVisible()
   await page.waitForTimeout(1000)
   expect(pulls).toEqual([])
+
+  // All is read-only and shows no line authors, so it offers no Authors switch.
+  await page.getByRole('button', { name: /^Change workspace/ }).click()
+  await page.getByRole('menuitemradio', { name: /^All/ }).click()
+  await expect(page.getByRole('button', { name: 'Change workspace · All' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Authors', exact: true })).toHaveCount(0)
 })

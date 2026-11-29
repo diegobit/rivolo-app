@@ -3,7 +3,7 @@ import { migrateActiveNotebookAndRefresh } from '../store/syncActions'
 import { useSyncPanelNavigation } from './settings/useSyncPanelNavigation'
 import { useOneDriveStore } from '../store/useOneDriveStore'
 import { validateOneDriveTarget } from '../lib/oneDrive'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import SegmentedControl from '../components/SegmentedControl'
 import AppearanceSection from '../components/settings/AppearanceSection'
@@ -15,7 +15,8 @@ import McpOAuthPendingBanner from '../components/settings/McpOAuthPendingBanner'
 import SyncSection from '../components/settings/SyncSection'
 import { agentAccessWorkspaceId, assertWorkspaceTakesNotes, claimAgentAccessWorkspace, findNotebookTargetConflict, getActiveWorkspaceId, getActiveWorkspaceStorage, isActiveWorkspace, useWorkspaceStore, workspaceRoleOf } from '../lib/workspaceRuntime'
 import { WORKSPACE_LABELS } from '../lib/workspacePresentation'
-import { keepSettingsPlace, takeSettingsPlace } from '../lib/settingsPlace'
+import { workspaceIdForRole } from '../lib/workspaceRegistry'
+import { dropSettingsPlace, peekSettingsPlace, switchWorkspaceFromSettings } from '../lib/settingsPlace'
 import { fixedWorkspacesEnabled, teamNotebookDefault } from '../lib/deploymentPolicy'
 import WorkspacesSection from '../components/settings/WorkspacesSection'
 import TeamNotebookSetup from '../components/settings/TeamNotebookSetup'
@@ -51,6 +52,9 @@ const formatSyncTime = (timestamp: number | null) => {
     timeStyle: 'short',
   }).format(new Date(timestamp))
 }
+
+// How long a kept place is held while late banners settle.
+const SETTINGS_PLACE_SETTLE_MS = 1500
 
 export default function Settings() {
   const location = useLocation()
@@ -176,23 +180,57 @@ export default function Settings() {
           }
         : null
 
+  // A workspace chosen from inside Settings brings its place to this mount.
+  const [place] = useState(() => peekSettingsPlace(settingsWorkspaceId))
+  // That place, not the address's section link, decides where this mount opens.
+  const skipHashScroll = useRef(place !== null)
+
   useEffect(() => {
-    const sectionId = takeSettingsPlace()
-    if (!sectionId) {
-      window.scrollTo(0, 0)
-      return
-    }
+    if (!place) window.scrollTo(0, 0)
+  }, [place])
+
+  const pageRef = useRef<HTMLDivElement>(null)
+
+  // Starts after the first load. Banners that arrive a little later still sit
+  // above the sections and move them down, so the place is held while the page
+  // settles, until the person scrolls, taps or types.
+  useEffect(() => {
+    if (!place || !initialLoadDone) return
+    let stop = () => {}
     const frame = window.requestAnimationFrame(() => {
-      const section = document.getElementById(sectionId)
-      if (!section) return
-      section.scrollIntoView({ block: 'start' })
-      // The open workspace row, or the section's first control.
-      const target = section.querySelector<HTMLElement>('button[aria-expanded="true"]') ??
-        section.querySelector<HTMLElement>('button, input, a[href]')
+      dropSettingsPlace()
+      const anchor = document.getElementById(place.anchorId)
+      const section = document.getElementById(place.sectionId)
+      if (!anchor || !section) return
+      // Something that was above the header lands just below it instead.
+      const headerClearance = Number.parseFloat(getComputedStyle(section).scrollMarginTop) || 0
+      const targetTop = Math.max(place.top, headerClearance)
+      const hold = () => {
+        if (anchor.isConnected) window.scrollBy(0, anchor.getBoundingClientRect().top - targetTop)
+      }
+      hold()
+      // The tapped row, or the section's first control.
+      const target = anchor.matches('button') ? anchor : section.querySelector<HTMLElement>('button, input, a[href]')
       target?.focus({ preventScroll: true })
+
+      const page = pageRef.current
+      if (!page || typeof ResizeObserver === 'undefined') return
+      const observer = new ResizeObserver(hold)
+      observer.observe(page)
+      const release = window.setTimeout(() => stop(), SETTINGS_PLACE_SETTLE_MS)
+      const inputs = ['wheel', 'touchstart', 'keydown', 'pointerdown'] as const
+      stop = () => {
+        observer.disconnect()
+        window.clearTimeout(release)
+        for (const input of inputs) window.removeEventListener(input, stop)
+      }
+      for (const input of inputs) window.addEventListener(input, stop, { passive: true })
     })
-    return () => window.cancelAnimationFrame(frame)
-  }, [])
+    return () => {
+      window.cancelAnimationFrame(frame)
+      stop()
+    }
+  }, [initialLoadDone, place])
 
   useEffect(() => {
     void Promise.all([
@@ -603,6 +641,10 @@ export default function Settings() {
 
   useEffect(() => {
     if (!initialLoadDone) return
+    if (skipHashScroll.current) {
+      skipHashScroll.current = false
+      return
+    }
     const sectionId = location.hash.slice(1)
     if (sectionId !== 'settings-ai' && sectionId !== 'settings-sync' && sectionId !== 'settings-data') return
     const frame = window.requestAnimationFrame(() => {
@@ -682,6 +724,7 @@ export default function Settings() {
           const teamDefault = teamNotebookDefault()
           return (
             <WorkspacesSection
+              openRequest={syncOpenRequest}
               refreshKey={`${syncing}:${activeSyncStatus.lastSyncAt ?? ''}:${activeProvider ?? ''}`}
               teamSetup={workspaceView === 'team' && !activeProvider
                 ? <TeamNotebookSetup notebook={teamDefault} online={online} />
@@ -695,7 +738,7 @@ export default function Settings() {
   )
 
   return (
-    <div className="space-y-4">
+    <div ref={pageRef} className="space-y-4">
       <div className="space-y-4">
         <header className="flex items-center justify-between px-3 pt-1">
           <h1 className="text-2xl font-bold tracking-normal text-slate-700">Settings</h1>
@@ -830,8 +873,13 @@ export default function Settings() {
           chooseTarget={workspacesReady && workspaceView === 'all' ? {
             options: (['personal', 'team'] as const).map((role) => ({ id: role, name: WORKSPACE_LABELS[role].name })),
             onChoose: (role) => {
-              keepSettingsPlace('settings-data')
-              void selectWorkspaceView(role as 'personal' | 'team')
+              const next = role as 'personal' | 'team'
+              switchWorkspaceFromSettings(
+                { anchorId: 'settings-data', sectionId: 'settings-data' },
+                settingsWorkspaceId,
+                workspaceRegistry ? workspaceIdForRole(workspaceRegistry, next) : null,
+                () => selectWorkspaceView(next),
+              )
             },
           } : null}
           onRestored={async () => {
