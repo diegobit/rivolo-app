@@ -79,7 +79,7 @@ export type DailyEventsDeps = {
   authorizedGoogleDriveFetch: typeof authorizedGoogleDriveFetch
   // Runs before every relay request, including reconnects and outbox
   // flushes, so live updates stop when the workspace may no longer sync.
-  assertCanSync?: () => Promise<void>
+  assertCanSync?: (provider: NonNullable<NotebookTarget['provider']>) => Promise<void>
 }
 
 // Daily notifications use the workspace's own outbox and target guard. The
@@ -90,7 +90,7 @@ export const createDailyEvents = (deps: DailyEventsDeps) => {
     authorizedOneDriveFetch, authorizedDropboxFetch, authorizedGoogleDriveFetch, assertCanSync,
   } = deps
   const gated = (guard: (target: NotebookTarget) => Promise<void>) => async (target: NotebookTarget) => {
-    await assertCanSync?.()
+    await assertCanSync?.(target.provider ?? 'onedrive')
     await guard(target)
   }
   type DailyConnection = { target: NotebookTarget; onReady?: () => void; guard?: (target: NotebookTarget) => Promise<void> }
@@ -297,5 +297,5 @@ export const {
   authorizedOneDriveFetch: lazy(() => authorizedOneDriveFetch),
   authorizedDropboxFetch: lazy(() => authorizedDropboxFetch),
   authorizedGoogleDriveFetch: lazy(() => authorizedGoogleDriveFetch),
-  assertCanSync: () => assertWorkspaceSyncGate(LEGACY_WORKSPACE_ID),
+  assertCanSync: (provider) => assertWorkspaceSyncGate(LEGACY_WORKSPACE_ID, provider),
 })

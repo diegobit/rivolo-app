@@ -6,12 +6,14 @@ import {
   cancelProviderSignIn,
   failProviderSignIn,
   finishProviderSignIn,
+  markProviderExchange,
   getActiveWorkspaceId,
   getWorkspaceProviders,
   isActiveWorkspace,
   isProviderUsedByOtherWorkspace,
 } from '../../lib/workspaceRuntime'
 import { prepareGoogleDriveAuth } from '../../lib/googleDriveAuth'
+import { discardOneDriveSetup } from '../../lib/workspaceSetup'
 import { SYNC_PROVIDER_LABELS } from '../../lib/syncState'
 import { claimPrimaryTabForSync } from '../../lib/tabSyncCoordinator'
 import { blockedPushMessage, pullFromSyncAndRefresh, pushToSyncAndRefresh, recordSyncAttention } from '../../store/syncActions'
@@ -86,31 +88,44 @@ export const useSyncProviderActions = ({
     const workspaceId = getActiveWorkspaceId()
     const { oneDriveAuth, dropboxAuth, googleDriveAuth, sync } = getWorkspaceProviders(workspaceId)
 
+    let attemptId: string
+    try {
+      attemptId = beginProviderSignIn(provider)
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : `${label} connect failed.`)
+      return
+    }
+    // A sign-in from Settings never completes an earlier first-run setup.
+    if (provider === 'onedrive') discardOneDriveSetup()
+
     if (provider === 'onedrive') {
-      beginProviderSignIn('onedrive')
       void oneDriveAuth.startOneDriveAuth().catch((error) => {
-        cancelProviderSignIn('onedrive')
+        cancelProviderSignIn('onedrive', attemptId)
         setStatus(error instanceof Error ? error.message : 'OneDrive connect failed.')
       })
       return
     }
 
     if (provider === 'dropbox') {
-      beginProviderSignIn('dropbox')
       void dropboxAuth.startDropboxAuth().catch((error) => {
-        cancelProviderSignIn('dropbox')
+        cancelProviderSignIn('dropbox', attemptId)
         setStatus(error instanceof Error ? error.message : 'Dropbox connect failed.')
       })
       return
     }
 
     try {
-      beginProviderSignIn('google-drive')
       let exchanged = false
       let signInSettled = false
-      void googleDriveAuth.startGoogleDriveAuth({ onExchange: () => { exchanged = true } })
+      // Marks the exchange before Google's code replaces the credential; a
+      // failure to store that stops the exchange.
+      const onExchange = () => {
+        markProviderExchange('google-drive', attemptId)
+        exchanged = true
+      }
+      void googleDriveAuth.startGoogleDriveAuth({ onExchange })
         .then(async (verifiedAccount) => {
-          finishProviderSignIn('google-drive', verifiedAccount)
+          finishProviderSignIn('google-drive', attemptId, verifiedAccount)
           signInSettled = true
           await sync.setActiveProviderId('google-drive')
           if (!isActiveWorkspace(workspaceId)) return
@@ -120,12 +135,12 @@ export const useSyncProviderActions = ({
           await onConnected?.()
         })
         .catch((error) => {
-          if (exchanged && !signInSettled) failProviderSignIn('google-drive')
-          else if (!exchanged) cancelProviderSignIn('google-drive')
+          if (exchanged && !signInSettled) failProviderSignIn('google-drive', attemptId)
+          else if (!exchanged) cancelProviderSignIn('google-drive', attemptId)
           setStatus(error instanceof Error ? error.message : 'Google Drive connect failed.')
         })
     } catch (error) {
-      cancelProviderSignIn('google-drive')
+      cancelProviderSignIn('google-drive', attemptId)
       setStatus(error instanceof Error ? error.message : 'Google Drive connect failed.')
       void prepareGoogleDriveAuth().catch(() => undefined)
     }

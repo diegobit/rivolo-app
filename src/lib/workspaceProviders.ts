@@ -56,7 +56,7 @@ const bindWorkspaceProviders = (workspaceId: string) => {
   const assertOneDriveTarget = createOneDriveTargetGuard(oneDriveState.getOneDriveState)
   const oneDriveEvents = createDailyEvents({
     ...state, ...oneDriveAuth, ...dropboxAuth, ...googleDriveAuth, assertTarget: assertOneDriveTarget,
-    assertCanSync: () => assertWorkspaceSyncGate(workspaceId),
+    assertCanSync: (provider) => assertWorkspaceSyncGate(workspaceId, provider),
   })
   const oneDriveDailySync = createOneDriveDailySync({
     ...oneDriveState, graph, assertTarget: assertOneDriveTarget, storage: dailySyncStorage,
@@ -72,6 +72,7 @@ const bindWorkspaceProviders = (workspaceId: string) => {
   })
   const oneDrive = createOneDrive({
     ...oneDriveAuth, ...oneDriveState, ...oneDriveMigration, ...oneDriveDailySync, ...oneDriveEvents,
+    assertCanSync: () => assertWorkspaceSyncGate(workspaceId, 'onedrive'),
     getNotebookProgress: state.getNotebookProgress,
     listDirtyDays: state.listDirtyDays,
   })

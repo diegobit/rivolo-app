@@ -18,17 +18,31 @@ type SetupRequest = {
   team: { id: string; folder: string } | null
 }
 
-const readRequest = (): SetupRequest | null => {
+// The request belongs to the sign-in attempt that made it, so a later sign-in
+// from Settings in the same tab cannot complete a cancelled setup.
+type StoredRequest = SetupRequest & { attemptId: string }
+
+const readRequest = (): StoredRequest | null => {
   try {
     const raw = window.sessionStorage.getItem(SETUP_KEY)
     if (!raw) return null
-    const value = JSON.parse(raw) as Partial<SetupRequest>
+    const value = JSON.parse(raw) as Partial<StoredRequest>
+    if (typeof value.attemptId !== 'string' || !value.attemptId) return null
     return {
+      attemptId: value.attemptId,
       personalId: typeof value.personalId === 'string' ? value.personalId : null,
       team: value.team && typeof value.team.id === 'string' && typeof value.team.folder === 'string' ? value.team : null,
     }
   } catch {
     return null
+  }
+}
+
+export const discardOneDriveSetup = () => {
+  try {
+    window.sessionStorage.removeItem(SETUP_KEY)
+  } catch {
+    // Nothing else to clear.
   }
 }
 
@@ -61,30 +75,27 @@ export const startOneDriveSetup = async () => {
   if (!request.personalId && request.team) {
     await getWorkspaceProviders(request.team.id).oneDriveState.updateOneDriveFilePath(request.team.folder)
   }
+  const attemptId = beginProviderSignIn('onedrive')
   try {
-    window.sessionStorage.setItem(SETUP_KEY, JSON.stringify(request))
+    window.sessionStorage.setItem(SETUP_KEY, JSON.stringify({ ...request, attemptId }))
   } catch {
     // The sign-in still connects the workspace that starts it.
   }
-  beginProviderSignIn('onedrive')
   try {
     await getWorkspaceProviders(signInId).oneDriveAuth.startOneDriveAuth()
   } catch (error) {
-    cancelProviderSignIn('onedrive')
+    cancelProviderSignIn('onedrive', attemptId)
+    discardOneDriveSetup()
     throw error
   }
 }
 
 // After the sign-in completed into one workspace, bind the other requested
 // workspace to the same account. Returns whether a setup was in progress.
-export const finishOneDriveSetup = async (signedInWorkspaceId: string) => {
+export const finishOneDriveSetup = async (signedInWorkspaceId: string, attemptId: string | null) => {
   const request = readRequest()
-  try {
-    window.sessionStorage.removeItem(SETUP_KEY)
-  } catch {
-    // Nothing else to clear.
-  }
-  if (!request) return false
+  discardOneDriveSetup()
+  if (!request || !attemptId || request.attemptId !== attemptId) return false
   const signedIn = await getWorkspaceProviders(signedInWorkspaceId).oneDriveState.getOneDriveState()
   const team = request.team
   if (team && team.id !== signedInWorkspaceId && signedIn.connected && signedIn.accountId) {

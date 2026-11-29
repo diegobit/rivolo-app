@@ -13,7 +13,8 @@ import LlmSection from '../components/settings/LlmSection'
 import AttentionBanner from '../components/settings/AttentionBanner'
 import McpOAuthPendingBanner from '../components/settings/McpOAuthPendingBanner'
 import SyncSection from '../components/settings/SyncSection'
-import { agentAccessWorkspaceId, findNotebookTargetConflict, getActiveWorkspaceId, getActiveWorkspaceStorage, isActiveWorkspace, recordAgentAccessWorkspace, useWorkspaceStore } from '../lib/workspaceRuntime'
+import { agentAccessWorkspaceId, claimAgentAccessWorkspace, findNotebookTargetConflict, getActiveWorkspaceId, getActiveWorkspaceStorage, isActiveWorkspace, useWorkspaceStore, workspaceRoleOf } from '../lib/workspaceRuntime'
+import { WORKSPACE_LABELS } from '../lib/workspacePresentation'
 import { fixedWorkspacesEnabled, teamNotebookDefault } from '../lib/deploymentPolicy'
 import WorkspacesSection from '../components/settings/WorkspacesSection'
 import TeamNotebookSetup from '../components/settings/TeamNotebookSetup'
@@ -135,6 +136,8 @@ export default function Settings() {
   const agentAccess = useAgentAccess(online)
   const workspaceStatus = useWorkspaceStore((state) => state.status)
   const workspaceView = useWorkspaceStore((state) => state.view)
+  const workspaceRegistry = useWorkspaceStore((state) => state.registry)
+  const selectWorkspaceView = useWorkspaceStore((state) => state.selectView)
   const workspacesReady = fixedWorkspacesEnabled() && workspaceStatus === 'ready'
   // Settings is remounted per notebook; this is the one it edits.
   const [settingsWorkspaceId] = useState(() => getActiveWorkspaceId())
@@ -401,6 +404,11 @@ export default function Settings() {
         setSyncStatus('Google Drive file name must be a Markdown file name without folders.')
         return
       }
+      const conflict = await findNotebookTargetConflict('google-drive', nextFileName, settingsWorkspaceId)
+      if (conflict) {
+        setSyncStatus(conflict)
+        return
+      }
       if (
         !(await runWithAgentSafety(
           'change the sync target',
@@ -508,6 +516,15 @@ export default function Settings() {
   }
 
   const handleEnableAgentAccess = async () => {
+    let restoreOwner = () => {}
+    if (fixedWorkspacesEnabled()) {
+      try {
+        restoreOwner = claimAgentAccessWorkspace(settingsWorkspaceId)
+      } catch (error) {
+        setSyncStatus(error instanceof Error ? error.message : 'Agent access could not be enabled.')
+        return
+      }
+    }
     const dailyFolderId = activeSyncStatus.daily ? activeSyncStatus.notebookChannel ?? undefined : undefined
     const googleFile = googleDriveFileId ?? dailyFolderId
     const oneDriveFolder = activeProvider === 'onedrive' ? oneDrive.notebookFolder : null
@@ -518,10 +535,11 @@ export default function Settings() {
         : selectedSyncProvider === 'onedrive' && oneDriveFolder
           ? await agentAccess.enable({ provider: 'onedrive', folder: oneDriveFolder })
           : false
-    if (enabled) {
-      recordAgentAccessWorkspace(settingsWorkspaceId)
-      await oauthPending.continueAfterEnable()
+    if (!enabled) {
+      restoreOwner()
+      return
     }
+    await oauthPending.continueAfterEnable()
   }
 
   const handleDisableAgentAccess = async () => {
@@ -761,6 +779,15 @@ export default function Settings() {
           onImport={handleImport}
           onExport={handleExport}
           cloudHistory={cloudHistory}
+          targetName={(() => {
+            if (!workspacesReady || workspaceView === 'all') return null
+            const role = workspaceRoleOf(workspaceRegistry, settingsWorkspaceId)
+            return role ? WORKSPACE_LABELS[role].name : null
+          })()}
+          chooseTarget={workspacesReady && workspaceView === 'all' ? {
+            options: (['personal', 'team'] as const).map((role) => ({ id: role, name: WORKSPACE_LABELS[role].name })),
+            onChoose: (role) => { void selectWorkspaceView(role as 'personal' | 'team') },
+          } : null}
           onRestored={async () => {
             await loadTimeline()
             await loadProviderStates()

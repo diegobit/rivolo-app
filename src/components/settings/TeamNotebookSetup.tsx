@@ -7,7 +7,9 @@ import {
   beginProviderSignIn,
   cancelProviderSignIn,
   findNotebookTargetConflict,
-  getActiveWorkspaceProviders,
+  getActiveWorkspaceId,
+  getWorkspaceProviders,
+  isActiveWorkspace,
 } from '../../lib/workspaceRuntime'
 
 type TeamNotebookSetupProps = {
@@ -38,16 +40,20 @@ export default function TeamNotebookSetup({ notebook, online }: TeamNotebookSetu
       return
     }
     setBusy(true)
+    // Team is the workspace shown now; a switch during the checks below must
+    // not move this folder or sign-in to the other one.
+    const teamId = getActiveWorkspaceId()
+    const { oneDriveState, oneDriveAuth } = getWorkspaceProviders(teamId)
     try {
       const target = validateOneDriveTarget(folder)
-      const conflict = await findNotebookTargetConflict('onedrive', target)
+      const conflict = await findNotebookTargetConflict('onedrive', target, teamId)
       if (conflict) throw new Error(conflict)
-      const { oneDriveState, oneDriveAuth } = getActiveWorkspaceProviders()
+      if (!isActiveWorkspace(teamId)) throw new Error('Open Team to connect its notebook.')
       await oneDriveState.updateOneDriveFilePath(target)
       // Microsoft sign-in redirects back and completes into Team.
-      beginProviderSignIn('onedrive')
+      const attemptId = beginProviderSignIn('onedrive')
       await oneDriveAuth.startOneDriveAuth().catch((error: unknown) => {
-        cancelProviderSignIn('onedrive')
+        cancelProviderSignIn('onedrive', attemptId)
         throw error
       })
     } catch (error) {

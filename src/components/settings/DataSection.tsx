@@ -19,6 +19,10 @@ type DataSectionProps = {
   onExport: () => void | Promise<void>
   onRestored: () => Promise<void> | void
   cloudHistory?: CloudVersionHistory | null
+  // AIT workspaces: the notebook these actions use, by name.
+  targetName?: string | null
+  // From All no notebook is implied; the person picks one first.
+  chooseTarget?: { options: { id: string; name: string }[]; onChoose: (id: string) => void } | null
 }
 
 const formatBackupTime = (timestamp: number) => {
@@ -36,6 +40,8 @@ export default function DataSection({
   onExport,
   onRestored,
   cloudHistory,
+  targetName = null,
+  chooseTarget = null,
 }: DataSectionProps) {
   const [backups, setBackups] = useState<ImportRollbackBackup[]>([])
   const [status, setStatus] = useState<string | null>(null)
@@ -66,7 +72,7 @@ export default function DataSection({
     }
 
     const confirmed = window.confirm(
-      `Replace current notes with the backup from ${formatBackupTime(backup.createdAt)} (${backup.dayCount} day(s))? A backup of the current notes is saved first.`,
+      `Replace ${targetName ? `the ${targetName} notes` : 'current notes'} with the backup from ${formatBackupTime(backup.createdAt)} (${backup.dayCount} day(s))? A backup of the current notes is saved first.`,
     )
     if (!confirmed) return
 
@@ -91,7 +97,27 @@ export default function DataSection({
 
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
-      <h2 className="text-lg font-bold text-slate-700">Data</h2>
+      <h2 className="text-lg font-bold text-slate-700">{targetName ? `Data · ${targetName}` : 'Data'}</h2>
+      {chooseTarget ? (
+        <>
+          <p className="mt-1 text-sm text-slate-600">
+            All shows both notebooks. Choose the one to import into, export, or restore.
+          </p>
+          <div className="mt-4 flex flex-wrap gap-2">
+            {chooseTarget.options.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                className={`${buttonSecondary} min-h-11`}
+                onClick={() => chooseTarget.onChoose(option.id)}
+              >
+                {option.name}
+              </button>
+            ))}
+          </div>
+        </>
+      ) : (
+      <>
       <p className="mt-1 text-xs text-slate-500">
         Import or export Rivolo Markdown (.md) files. Each entry/day must start with &lt;!-- day:YYYY-MM-DD --&gt;.
       </p>
@@ -200,6 +226,8 @@ export default function DataSection({
             {status && <p className="text-xs text-slate-500" role="status">{status}</p>}
           </AccordionRow>
         </div>
+      )}
+      </>
       )}
     </section>
   )

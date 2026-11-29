@@ -147,7 +147,12 @@ export const createGoogleDriveAuth = ({ getGoogleDriveState, updateGoogleDriveSt
             reject(new Error(response.error_description || response.error || 'Google authorization was cancelled.'))
             return
           }
-          options.onExchange?.()
+          try {
+            options.onExchange?.()
+          } catch (error) {
+            reject(error)
+            return
+          }
           void exchangeAuthorizationCode(response.code)
             .then(async (token) => {
               const current = await getGoogleDriveState()

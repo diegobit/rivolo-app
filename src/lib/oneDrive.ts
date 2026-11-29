@@ -5,6 +5,8 @@ import { prepareOneDriveNotebook } from './oneDriveMigration'
 import { pullDailyNotebook, pushDailyNotebook } from './oneDriveDailySync'
 import { flushDailyOneDriveEvents } from './oneDriveEvents'
 import { lazy } from './lazy'
+import { LEGACY_WORKSPACE_ID } from './workspaceIds'
+import { assertWorkspaceSyncGate } from './workspaceSyncGate'
 import type { SyncProvider, SyncPullOptions, SyncStatus } from './sync'
 export { DEFAULT_ONEDRIVE_PATH, validateOneDriveTarget } from './oneDriveGraph'
 
@@ -18,12 +20,15 @@ export type OneDriveProviderDeps = {
   pullDailyNotebook: typeof pullDailyNotebook
   pushDailyNotebook: typeof pushDailyNotebook
   flushDailyOneDriveEvents: typeof flushDailyOneDriveEvents
+  // Runs once the notebook folder is resolved and before any transfer, so a
+  // sharing link that turns out to be the other workspace's folder stops here.
+  assertCanSync?: () => Promise<void>
 }
 
 export const createOneDrive = (deps: OneDriveProviderDeps) => {
   const {
     disconnectOneDriveAuth, getOneDriveState, updateOneDriveState, getNotebookProgress, listDirtyDays,
-    prepareOneDriveNotebook, pullDailyNotebook, pushDailyNotebook, flushDailyOneDriveEvents,
+    prepareOneDriveNotebook, pullDailyNotebook, pushDailyNotebook, flushDailyOneDriveEvents, assertCanSync,
   } = deps
   const getOneDriveStatus = async (): Promise<SyncStatus> => {
     const state = await getOneDriveState()
@@ -37,12 +42,14 @@ export const createOneDrive = (deps: OneDriveProviderDeps) => {
   }
   const pullFromOneDrive = async (options: SyncPullOptions = {}) => {
     const target = await prepareOneDriveNotebook(options.force ? 'cloud' : undefined)
+    await assertCanSync?.()
     const result = await pullDailyNotebook(target, options)
     void flushDailyOneDriveEvents(target)
     return result
   }
   const pushToOneDrive = async (force = false) => {
     const target = await prepareOneDriveNotebook(force ? 'local' : undefined)
+    await assertCanSync?.()
     const result = await pushDailyNotebook(target, force)
     void flushDailyOneDriveEvents(target)
     return result
@@ -69,4 +76,5 @@ export const { getOneDriveStatus, pullFromOneDrive, pushToOneDrive, oneDriveProv
   pullDailyNotebook: lazy(() => pullDailyNotebook),
   pushDailyNotebook: lazy(() => pushDailyNotebook),
   flushDailyOneDriveEvents: lazy(() => flushDailyOneDriveEvents),
+  assertCanSync: () => assertWorkspaceSyncGate(LEGACY_WORKSPACE_ID, 'onedrive'),
 })

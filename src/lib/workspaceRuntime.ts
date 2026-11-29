@@ -25,6 +25,7 @@ import {
 import { getWorkspaceSyncStorage } from './workspaceSyncStorage'
 import { runWorkspaceLeaveHooks } from './workspaceLeaveHooks'
 import { setWorkspaceSyncGate } from './workspaceSyncGate'
+import { DEFAULT_GOOGLE_DRIVE_FILE_NAME, DEFAULT_GOOGLE_DRIVE_FOLDER_NAME } from './googleDriveState'
 
 export { registerWorkspaceLeaveHook } from './workspaceLeaveHooks'
 export { getWorkspaceProviders } from './workspaceProviders'
@@ -276,7 +277,10 @@ export const isProviderUsedByOtherWorkspace = async (workspaceId: string, provid
   return false
 }
 
-type NotebookIdentity = { ids: string[]; path: string | null; account: string | null }
+// `ids` are remote IDs of the notebook. When `idsDecide` is set, two
+// notebooks that both know their IDs are distinct exactly when the IDs differ;
+// otherwise their paths still decide (OneDrive folders nest).
+type NotebookIdentity = { ids: string[]; path: string | null; account: string | null; idsDecide?: boolean }
 
 const normalizePath = (path: string | null | undefined) =>
   path ? path.trim().replace(/\/+$/, '').toLowerCase() || '/' : null
@@ -291,14 +295,25 @@ const readNotebookIdentity = async (workspaceId: string, provider: SyncProviderI
     const state = await providers.dropboxState.getDropboxState()
     return { ids: [], path: normalizePath(state.filePath), account: state.accountId }
   }
+  // Every Google notebook lives in the shared Rivolo folder, so the folder ID
+  // says nothing; before its file ID is known, a file is found by name there.
   const state = await providers.googleDriveState.getGoogleDriveState()
-  return { ids: [state.fileId, state.folderId].filter((id): id is string => Boolean(id)), path: null, account: state.accountId }
+  return {
+    ids: [state.fileId].filter((id): id is string => Boolean(id)),
+    path: googleNotebookPath(state.fileName),
+    account: state.accountId,
+    idsDecide: true,
+  }
 }
+
+const googleNotebookPath = (fileName: string) =>
+  normalizePath(`/${DEFAULT_GOOGLE_DRIVE_FOLDER_NAME}/${fileName.trim() || DEFAULT_GOOGLE_DRIVE_FILE_NAME}`)
 
 // Identical notebooks and nested folders in the same account would let one
 // workspace's sync overwrite the other's notes.
 const overlaps = (left: NotebookIdentity, right: NotebookIdentity) => {
   if (left.ids.some((id) => right.ids.includes(id))) return true
+  if (left.idsDecide && right.idsDecide && left.ids.length && right.ids.length) return false
   if (!left.path || !right.path || !left.path.startsWith('/') || !right.path.startsWith('/')) {
     return Boolean(left.path && left.path === right.path && left.account === right.account)
   }
@@ -327,13 +342,10 @@ const conflictMessage = (workspaceId: string, provider: SyncProviderId) => {
 }
 
 // Checks a target typed for the shown workspace against the other one.
-export const findNotebookTargetConflict = async (provider: SyncProviderId, target: string) => {
-  const workspaceId = getActiveWorkspaceId()
-  const candidate: NotebookIdentity = {
-    ids: target.startsWith('/drives/') ? [target] : [],
-    path: normalizePath(target),
-    account: null,
-  }
+export const findNotebookTargetConflict = async (provider: SyncProviderId, target: string, workspaceId = getActiveWorkspaceId()) => {
+  const candidate: NotebookIdentity = provider === 'google-drive'
+    ? { ids: [], path: googleNotebookPath(target), account: null, idsDecide: true }
+    : { ids: target.startsWith('/drives/') ? [target] : [], path: normalizePath(target), account: null }
   for (const otherId of await otherWorkspaceIds(workspaceId)) {
     if ((await getWorkspaceProviders(otherId).sync.getActiveProviderId()) !== provider) continue
     if (overlaps(candidate, await readNotebookIdentity(otherId, provider))) return conflictMessage(workspaceId, provider)
@@ -348,7 +360,13 @@ export const assertDistinctNotebook = async (workspaceId: string) => {
   const own = await readNotebookIdentity(workspaceId, provider)
   for (const otherId of await otherWorkspaceIds(workspaceId)) {
     if ((await getWorkspaceProviders(otherId).sync.getActiveProviderId()) !== provider) continue
-    if (overlaps(own, await readNotebookIdentity(otherId, provider))) throw new Error(conflictMessage(workspaceId, provider))
+    const theirs = await readNotebookIdentity(otherId, provider)
+    if (overlaps(own, theirs)) throw new Error(conflictMessage(workspaceId, provider))
+    // A sharing link names its folder only once resolved. Until the other
+    // workspace's folder is resolved too, both could be the same folder.
+    if (provider === 'onedrive' && own.path && !own.path.startsWith('/') && !theirs.ids.length && theirs.path) {
+      throw new Error(`${roleName(otherId)} has to sync once before ${roleName(workspaceId)} can, to confirm they use different OneDrive folders. Open ${roleName(otherId)} to sync it.`)
+    }
   }
 }
 
@@ -358,92 +376,198 @@ export const assertDistinctNotebook = async (workspaceId: string) => {
 // requests could reach the other's account or files.
 const PROVIDER_LABELS: Record<SyncProviderId, string> = { onedrive: 'OneDrive', dropbox: 'Dropbox', 'google-drive': 'Google Drive' }
 const connectionKey = (provider: SyncProviderId) => `rivolo.connection-account.${provider}`
+const attemptKey = (provider: SyncProviderId) => `rivolo.sign-in-attempt.${provider}`
 const UNVERIFIED_ACCOUNT = 'unverified'
-// An abandoned redirect must not pause sync for ever.
+// An abandoned redirect must not pause sync for ever. An attempt that reached
+// its code exchange never expires back to the previous account.
 const PENDING_SIGN_IN_MS = 10 * 60_000
 
 type ConnectionRecord =
   | { state: 'verified'; account: string }
   | { state: 'unverified' }
-  | { state: 'pending'; since: number; previous: string | null }
+  | { state: 'pending' }
   | { state: 'none' }
 
-const readRawConnection = (provider: SyncProviderId) => {
+// Several sign-ins can overlap, in tabs or popups. Each has its own entry,
+// and the account is known again only when the last one settles.
+type Attempt = { since: number; exchanging: boolean }
+type SignInMarker = { attempts: Record<string, Attempt>; previous: string | null; finished: string[] }
+
+const readRawConnection = (provider: SyncProviderId): { ok: true; raw: string | null } | { ok: false } => {
   try {
-    return window.localStorage.getItem(connectionKey(provider))
+    return { ok: true, raw: window.localStorage.getItem(connectionKey(provider)) }
+  } catch {
+    return { ok: false }
+  }
+}
+
+// Throws unless the value is stored: a sign-in must not start while its pause
+// is only in memory.
+const writeRawConnection = (provider: SyncProviderId, value: string | null) => {
+  const key = connectionKey(provider)
+  try {
+    if (value === null) window.localStorage.removeItem(key)
+    else window.localStorage.setItem(key, value)
+    if (window.localStorage.getItem(key) === value) return
+  } catch {
+    // Reported below.
+  }
+  throw new Error('Rivolo could not save the sign-in state on this device. Allow site storage, then try again.')
+}
+
+const parseMarker = (raw: string): SignInMarker | null => {
+  try {
+    const value = JSON.parse(raw) as Partial<SignInMarker> & { pending?: unknown; since?: unknown }
+    const previous = typeof value.previous === 'string' ? value.previous : null
+    // The marker written before attempts had IDs.
+    if (value.pending === true && typeof value.since === 'number') {
+      return { attempts: { earlier: { since: value.since, exchanging: false } }, previous, finished: [] }
+    }
+    if (!value.attempts || typeof value.attempts !== 'object') return null
+    const attempts: Record<string, Attempt> = {}
+    for (const [id, attempt] of Object.entries(value.attempts)) {
+      if (attempt && typeof attempt.since === 'number') attempts[id] = { since: attempt.since, exchanging: attempt.exchanging === true }
+    }
+    const finished = Array.isArray(value.finished) ? value.finished.filter((entry): entry is string => typeof entry === 'string') : []
+    return { attempts, previous, finished }
   } catch {
     return null
   }
 }
 
-const writeRawConnection = (provider: SyncProviderId, value: string | null) => {
-  try {
-    if (value === null) window.localStorage.removeItem(connectionKey(provider))
-    else window.localStorage.setItem(connectionKey(provider), value)
-  } catch {
-    // Without storage, shared sign-ins stay unverified and are not shared.
+// Drops abandoned attempts. One that was exchanging when it was abandoned may
+// have replaced the credential, so it settles as unverified.
+const pruneMarker = (marker: SignInMarker, now = Date.now()): SignInMarker => {
+  const attempts: Record<string, Attempt> = {}
+  const finished = [...marker.finished]
+  for (const [id, attempt] of Object.entries(marker.attempts)) {
+    if (now - attempt.since < PENDING_SIGN_IN_MS) attempts[id] = attempt
+    else if (attempt.exchanging) finished.push(UNVERIFIED_ACCOUNT)
   }
+  return { attempts, previous: marker.previous, finished }
+}
+
+// The stored value once no attempt is in progress.
+const settledValue = (marker: SignInMarker) => {
+  if (!marker.finished.length) return marker.previous
+  const [first] = marker.finished
+  return marker.finished.every((account) => account === first) ? first : UNVERIFIED_ACCOUNT
 }
 
 const parseConnection = (raw: string | null): ConnectionRecord => {
   if (!raw) return { state: 'none' }
   if (raw === UNVERIFIED_ACCOUNT) return { state: 'unverified' }
   if (raw.startsWith('{')) {
-    try {
-      const value = JSON.parse(raw) as { pending?: unknown; since?: unknown; previous?: unknown }
-      if (value.pending === true && typeof value.since === 'number') {
-        const previous = typeof value.previous === 'string' ? value.previous : null
-        if (Date.now() - value.since < PENDING_SIGN_IN_MS) return { state: 'pending', since: value.since, previous }
-        return parseConnection(previous)
-      }
-    } catch {
-      return { state: 'unverified' }
-    }
-    return { state: 'unverified' }
+    const marker = parseMarker(raw)
+    if (!marker) return { state: 'unverified' }
+    const pruned = pruneMarker(marker)
+    if (Object.keys(pruned.attempts).length) return { state: 'pending' }
+    const settled = settledValue(pruned)
+    return settled?.startsWith('{') ? { state: 'unverified' } : parseConnection(settled)
   }
   return { state: 'verified', account: raw }
 }
 
-const readConnection = (provider: SyncProviderId) => parseConnection(readRawConnection(provider))
+// A storage read failure is not a legacy installation without a record.
+const readConnection = (provider: SyncProviderId): ConnectionRecord => {
+  const read = readRawConnection(provider)
+  return read.ok ? parseConnection(read.raw) : { state: 'unverified' }
+}
 
-const pendingPrevious = (provider: SyncProviderId) => {
-  const raw = readRawConnection(provider)
-  const record = parseConnection(raw)
-  return record.state === 'pending' ? record.previous : raw
+const currentMarker = (provider: SyncProviderId): SignInMarker => {
+  const read = readRawConnection(provider)
+  if (!read.ok) throw new Error('Rivolo could not read the sign-in state on this device. Allow site storage, then try again.')
+  const marker = read.raw?.startsWith('{') ? parseMarker(read.raw) : null
+  if (marker) return pruneMarker(marker)
+  if (read.raw?.startsWith('{')) return { attempts: {}, previous: UNVERIFIED_ACCOUNT, finished: [] }
+  return { attempts: {}, previous: read.raw, finished: [] }
+}
+
+const saveMarker = (provider: SyncProviderId, marker: SignInMarker) => {
+  if (Object.keys(marker.attempts).length) writeRawConnection(provider, JSON.stringify(marker))
+  else writeRawConnection(provider, settledValue(marker))
+}
+
+const rememberAttempt = (provider: SyncProviderId, attemptId: string | null) => {
+  try {
+    if (attemptId) window.sessionStorage.setItem(attemptKey(provider), attemptId)
+    else window.sessionStorage.removeItem(attemptKey(provider))
+  } catch {
+    // The callback then starts its own attempt before exchanging.
+  }
+}
+
+// The attempt this tab started before a redirect, for its callback.
+export const providerSignInAttempt = (provider: SyncProviderId) => {
+  try {
+    return window.sessionStorage.getItem(attemptKey(provider))
+  } catch {
+    return null
+  }
 }
 
 // Before a provider sign-in: sync on that provider pauses in every workspace
-// that shares it until the new account is confirmed.
+// that shares it until the new account is confirmed. Throws when the pause
+// cannot be stored. Returns the attempt ID that settles it.
 export const beginProviderSignIn = (provider: SyncProviderId) => {
-  if (!fixedWorkspacesEnabled()) return
-  writeRawConnection(provider, JSON.stringify({ pending: true, since: Date.now(), previous: pendingPrevious(provider) }))
+  if (!fixedWorkspacesEnabled()) return ''
+  const attemptId = crypto.randomUUID()
+  const marker = currentMarker(provider)
+  marker.attempts[attemptId] = { since: Date.now(), exchanging: false }
+  saveMarker(provider, marker)
+  rememberAttempt(provider, attemptId)
+  return attemptId
 }
 
-export const finishProviderSignIn = (provider: SyncProviderId, verifiedAccountId: string | null) => {
-  if (!fixedWorkspacesEnabled()) return
-  writeRawConnection(provider, verifiedAccountId ?? UNVERIFIED_ACCOUNT)
+// Right before an authorization code is exchanged. From here on the shared
+// credential may change, so this attempt can no longer restore the previous
+// account. Throws when that cannot be stored; the code must not be exchanged.
+export const markProviderExchange = (provider: SyncProviderId, attemptId: string | null) => {
+  if (!fixedWorkspacesEnabled()) return ''
+  const id = attemptId || crypto.randomUUID()
+  const marker = currentMarker(provider)
+  marker.attempts[id] = { since: Date.now(), exchanging: true }
+  saveMarker(provider, marker)
+  return id
 }
 
-export const cancelProviderSignIn = (provider: SyncProviderId) => {
+const settleAttempt = (provider: SyncProviderId, attemptId: string, outcome: string | null) => {
   if (!fixedWorkspacesEnabled()) return
-  const record = parseConnection(readRawConnection(provider))
-  if (record.state === 'pending') writeRawConnection(provider, record.previous)
+  try {
+    const marker = currentMarker(provider)
+    const attempt = marker.attempts[attemptId]
+    delete marker.attempts[attemptId]
+    // A cancelled attempt that already exchanged its code is not a cancel.
+    const result = outcome ?? (attempt?.exchanging ? UNVERIFIED_ACCOUNT : null)
+    if (result) marker.finished.push(result)
+    saveMarker(provider, marker)
+  } catch {
+    // The attempt stays pending until it expires, so sync stays paused.
+  }
+  if (providerSignInAttempt(provider) === attemptId) rememberAttempt(provider, null)
+}
+
+export const finishProviderSignIn = (provider: SyncProviderId, attemptId: string, verifiedAccountId: string | null) =>
+  settleAttempt(provider, attemptId, verifiedAccountId ?? UNVERIFIED_ACCOUNT)
+
+// The sign-in ended before any code was exchanged.
+export const cancelProviderSignIn = (provider: SyncProviderId, attemptId: string | null) => {
+  if (attemptId) settleAttempt(provider, attemptId, null)
 }
 
 // A sign-in that failed after its code exchange may already have replaced the
 // shared credential, so the account behind it is no longer known.
-export const failProviderSignIn = (provider: SyncProviderId) => {
-  if (!fixedWorkspacesEnabled()) return
-  writeRawConnection(provider, UNVERIFIED_ACCOUNT)
-}
+export const failProviderSignIn = (provider: SyncProviderId, attemptId: string) =>
+  settleAttempt(provider, attemptId, UNVERIFIED_ACCOUNT)
 
+// An expired or disconnected binding cannot sync, so it does not hold the
+// sign-in; reconnecting it records a new account.
 const readProviderBinding = async (workspaceId: string, provider: SyncProviderId) => {
   const providers = getWorkspaceProviders(workspaceId)
   const state = provider === 'onedrive' ? await providers.oneDriveState.getOneDriveState()
     : provider === 'dropbox' ? await providers.dropboxState.getDropboxState()
       : await providers.googleDriveState.getGoogleDriveState()
-  const active = (await providers.sync.getActiveProviderId()) === provider
-  return { uses: active || state.connected, account: state.accountId }
+  return { uses: state.connected, account: state.accountId }
 }
 
 const roleName = (workspaceId: string) => {
@@ -488,7 +612,9 @@ export const findProviderSharingProblem = async (workspaceId: string, provider: 
 // Every sync run and live-update subscription checks that its workspaces are
 // open, that its provider is not shared with the other workspace, and that
 // its notebook is its own.
-export const assertWorkspaceCanSync = async (workspaceId: string) => {
+// A relay names the provider it uses: it may run only while that provider is
+// the workspace's active one.
+export const assertWorkspaceCanSync = async (workspaceId: string, relayProvider?: SyncProviderId) => {
   const status = useWorkspaceStore.getState().status
   if (status === 'loading' || status === 'error') {
     throw new Error('Your workspaces are not open yet, so sync is paused.')
@@ -497,6 +623,9 @@ export const assertWorkspaceCanSync = async (workspaceId: string) => {
     throw new Error('Workspaces were set up in another tab. Reload this tab to keep syncing.')
   }
   const provider = await getWorkspaceProviders(workspaceId).sync.getActiveProviderId()
+  if (relayProvider && relayProvider !== provider) {
+    throw new Error(`This notebook no longer syncs with ${PROVIDER_LABELS[relayProvider]}.`)
+  }
   if (!provider) return
   const problem = await findProviderSharingProblem(workspaceId, provider)
   if (problem) throw new Error(problem)
@@ -509,19 +638,35 @@ setWorkspaceSyncGate(assertWorkspaceCanSync)
 // original notebook.
 const AGENT_ACCESS_WORKSPACE_KEY = 'rivolo.agent-access-workspace'
 
-export const agentAccessWorkspaceId = () => {
+// Null when storage cannot be read: then no workspace shows the controls.
+export const agentAccessWorkspaceId = (): string | null => {
   try {
     return window.localStorage.getItem(AGENT_ACCESS_WORKSPACE_KEY) ?? LEGACY_WORKSPACE_ID
   } catch {
-    return LEGACY_WORKSPACE_ID
+    return null
   }
 }
 
-export const recordAgentAccessWorkspace = (workspaceId: string) => {
+// Records the owner before Agent access is enabled. Throws when it cannot be
+// stored, so the profile is never enabled without an owner. Returns a function
+// that restores the previous owner if enabling fails.
+export const claimAgentAccessWorkspace = (workspaceId: string) => {
+  const failure = new Error('Rivolo could not save which workspace owns Agent access on this device. Allow site storage, then try again.')
+  let previous: string | null
   try {
+    previous = window.localStorage.getItem(AGENT_ACCESS_WORKSPACE_KEY)
     window.localStorage.setItem(AGENT_ACCESS_WORKSPACE_KEY, workspaceId)
+    if (window.localStorage.getItem(AGENT_ACCESS_WORKSPACE_KEY) !== workspaceId) throw failure
   } catch {
-    // Without storage the profile stays with the original notebook.
+    throw failure
+  }
+  return () => {
+    try {
+      if (previous === null) window.localStorage.removeItem(AGENT_ACCESS_WORKSPACE_KEY)
+      else window.localStorage.setItem(AGENT_ACCESS_WORKSPACE_KEY, previous)
+    } catch {
+      // The claimed owner stays; it names the workspace that tried to enable.
+    }
   }
 }
 

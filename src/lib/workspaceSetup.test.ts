@@ -38,13 +38,13 @@ it('binds Team to the shared folder with the account that signed in for Personal
   })
 
   // As the redirect would leave it: the request saved, Personal signed in.
-  window.sessionStorage.setItem('rivolo.workspace.onedrive-setup', JSON.stringify(await planOneDriveSetup()))
+  window.sessionStorage.setItem('rivolo.workspace.onedrive-setup', JSON.stringify({ ...await planOneDriveSetup(), attemptId: 'hero-sign-in' }))
   const personal = getWorkspaceProviders(personalId)
   await personal.oneDriveState.updateOneDriveFilePath('/Rivolo')
   await personal.oneDriveState.updateOneDriveState({ connected: true, accountId: 'alice', accountEmail: 'alice@contoso.com', accountName: 'Alice' })
   await personal.sync.setActiveProviderId('onedrive')
 
-  expect(await finishOneDriveSetup(personalId)).toBe(true)
+  expect(await finishOneDriveSetup(personalId, 'hero-sign-in')).toBe(true)
   const team = getWorkspaceProviders(teamId)
   expect(await team.sync.getActiveProviderId()).toBe('onedrive')
   expect(await team.oneDriveState.getOneDriveState()).toMatchObject({
@@ -55,7 +55,7 @@ it('binds Team to the shared folder with the account that signed in for Personal
   })
   expect((await personal.oneDriveState.getOneDriveState()).filePath).toBe('/Rivolo')
   // The request is used once.
-  expect(await finishOneDriveSetup(personalId)).toBe(false)
+  expect(await finishOneDriveSetup(personalId, 'hero-sign-in')).toBe(false)
   expect(await planOneDriveSetup()).toBeNull()
 })
 
@@ -63,8 +63,20 @@ it('sets up only Personal when the deployment names no Team folder', async () =>
   const { planOneDriveSetup, finishOneDriveSetup, getWorkspaceProviders, personalId, teamId } = await load()
   expect(await planOneDriveSetup()).toEqual({ personalId, team: null })
 
-  window.sessionStorage.setItem('rivolo.workspace.onedrive-setup', JSON.stringify({ personalId, team: null }))
+  window.sessionStorage.setItem('rivolo.workspace.onedrive-setup', JSON.stringify({ personalId, team: null, attemptId: 'hero-sign-in' }))
   await getWorkspaceProviders(personalId).oneDriveState.updateOneDriveState({ connected: true, accountId: 'alice' })
-  expect(await finishOneDriveSetup(personalId)).toBe(true)
+  expect(await finishOneDriveSetup(personalId, 'hero-sign-in')).toBe(true)
   expect(await getWorkspaceProviders(teamId).sync.getActiveProviderId()).toBeNull()
+})
+
+it('ignores a cancelled setup when a later sign-in from Settings completes', async () => {
+  vi.stubEnv('VITE_TEAM_ONEDRIVE_FOLDER', '/Team')
+  const { planOneDriveSetup, finishOneDriveSetup, getWorkspaceProviders, personalId, teamId } = await load()
+  // The hero sign-in was cancelled at Microsoft; its request is still stored.
+  window.sessionStorage.setItem('rivolo.workspace.onedrive-setup', JSON.stringify({ ...await planOneDriveSetup(), attemptId: 'hero-sign-in' }))
+  await getWorkspaceProviders(personalId).oneDriveState.updateOneDriveState({ connected: true, accountId: 'alice' })
+
+  expect(await finishOneDriveSetup(personalId, 'settings-sign-in')).toBe(false)
+  expect(await getWorkspaceProviders(teamId).sync.getActiveProviderId()).toBeNull()
+  expect(window.sessionStorage.getItem('rivolo.workspace.onedrive-setup')).toBeNull()
 })

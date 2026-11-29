@@ -115,10 +115,16 @@ Each milestone is one PR into `dev`. After each one, get a design, UX, and inter
 - A sign-in marks its provider `pending` on this device before the exchange. When it completes, the marker becomes the verified account ID, or `unverified` if the account could not be read. Two workspaces may share a provider only when the marker is a verified ID and both bindings use that account. Otherwise both stop before any request, including during a sign-in. A cancelled sign-in restores the previous marker.
 - Each sync run also checks that the two notebooks are not the same or nested target.
 - A workspace stops syncing whenever its recorded account differs from the verified sign-in, even if no other workspace uses the provider. This covers the workspace that remains after the other one disconnects.
-- A redirect callback marks the provider `pending` again before it exchanges its code. If the exchange or the write after it fails, the marker becomes `unverified`, because the shared credential may already have changed. A cancelled or never-started sign-in still restores the previous marker.
-- Live-update relays run the same workspace check before every ticket request, reconnect, and outbox flush, through `workspaceSyncGate`.
+- Each sign-in attempt has its own ID in the marker, so overlapping attempts in tabs or popups cannot release each other's pause. An attempt is marked as exchanging right before its code exchange (the redirect callback, or Google's popup callback). From then on it can only settle as a verified account or `unverified`, never back to the previous account. When the last attempt settles, the marker becomes the one account they all verified, or `unverified` if they disagree. An abandoned attempt expires after 10 minutes, and as `unverified` if it was exchanging.
+- Marker writes are read back. A sign-in does not start, and a code is not exchanged, unless its pause is stored. A marker that cannot be read counts as `unverified`, not as a legacy installation without a record.
+- A binding counts as using the sign-in only while it is connected. An expired binding no longer blocks its sibling, and reconnecting it records a new account.
+- Live-update relays run the same workspace check before every ticket request, reconnect, and outbox flush, through `workspaceSyncGate`. The check names the relay's provider and fails once that provider is no longer the workspace's active one.
+- OneDrive runs the workspace check again after it resolves the notebook folder and before any transfer. A workspace whose target is a sharing link waits until the other workspace's folder is resolved, because the link could name that folder.
+- Google Drive notebooks all live in the shared `rivolo` folder, so the folder ID says nothing. Two notebooks with known file IDs differ by file ID; before discovery, they differ by file name.
 - A tab still in `needs-role` re-reads the persisted registry before syncing. If another tab has created workspaces, it pauses and asks for a reload.
-- The Agent profile is one per browser. It belongs to the workspace that enabled it. A profile from before workspaces belongs to the original notebook. Other workspaces show no token controls and never prompt to revoke it.
+- The Agent profile is one per browser. It belongs to the workspace that enabled it, recorded before the profile is enabled; enabling stops if that cannot be stored. A profile from before workspaces belongs to the original notebook. If storage cannot be read, no workspace shows its controls.
+- The first-run setup request belongs to the sign-in attempt that made it. A later sign-in from Settings in the same tab cannot complete a cancelled setup.
+- Settings → Data names its workspace. Opened from All, it asks which workspace to use before offering import, export, or restore.
 - Without `VITE_TEAM_ONEDRIVE_FOLDER`, setup binds only Personal. Team connects from its row in Settings.
 
 ## Verification and release
