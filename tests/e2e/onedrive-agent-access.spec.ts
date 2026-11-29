@@ -29,6 +29,8 @@ test('OneDrive Agent access follows the daily folder and revokes before changing
     }
     if (path === '/v1.0/me/drive/root:/Another%20test%20notebook') return route.fulfill({ status: 403 })
     if (path === `/v1.0${folderAddress}/children`) return route.fulfill({ json: { value: [] } })
+    // The notebook folder's parent, read to record which folders contain it.
+    if (path === '/v1.0/drives/fixture-drive/items/root') return route.fulfill({ json: { id: 'root', name: 'root', folder: {}, parentReference: { driveId: 'fixture-drive' } } })
     throw new Error(`Unexpected browser Graph route: ${path}`)
   })
   const activate = async (name: string) => {

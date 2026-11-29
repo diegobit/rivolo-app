@@ -59,7 +59,7 @@ export const createOneDrive = (deps: OneDriveProviderDeps) => {
     disconnect: async (options) => {
       if (!options?.keepConnection) await disconnectOneDriveAuth()
       await updateOneDriveState({ connected: false, accountId: null, accountName: null, accountEmail: null,
-        folderId: null, migrationStatus: null, migrationSource: null, migrationMessage: null,
+        folderId: null, folderAncestors: [], migrationStatus: null, migrationSource: null, migrationMessage: null,
         lastRemoteRev: null, lastPushedHash: null, mergeBaseContent: null, lastSyncAt: null })
     },
   }

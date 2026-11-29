@@ -26,6 +26,7 @@ import { getWorkspaceSyncStorage } from './workspaceSyncStorage'
 import { runWorkspaceLeaveHooks } from './workspaceLeaveHooks'
 import { setWorkspaceSyncGate } from './workspaceSyncGate'
 import { DEFAULT_GOOGLE_DRIVE_FILE_NAME, DEFAULT_GOOGLE_DRIVE_FOLDER_NAME } from './googleDriveState'
+import { DEFAULT_DROPBOX_PATH } from './dropbox'
 
 export { registerWorkspaceLeaveHook } from './workspaceLeaveHooks'
 export { getWorkspaceProviders } from './workspaceProviders'
@@ -277,10 +278,11 @@ export const isProviderUsedByOtherWorkspace = async (workspaceId: string, provid
   return false
 }
 
-// `ids` are remote IDs of the notebook. When `idsDecide` is set, two
-// notebooks that both know their IDs are distinct exactly when the IDs differ;
-// otherwise their paths still decide (OneDrive folders nest).
-type NotebookIdentity = { ids: string[]; path: string | null; account: string | null; idsDecide?: boolean }
+// `ids` are remote IDs of the notebook; `ancestors` are the IDs of the folders
+// that contain it, when known. A notebook inside the other one's folder, or
+// the same folder reached through a sharing link, shares an ID with them.
+export type NotebookCandidate = { ids: string[]; ancestors: string[] }
+type NotebookIdentity = NotebookCandidate & { path: string | null; account: string | null; connected: boolean }
 
 const normalizePath = (path: string | null | undefined) =>
   path ? path.trim().replace(/\/+$/, '').toLowerCase() || '/' : null
@@ -289,20 +291,29 @@ const readNotebookIdentity = async (workspaceId: string, provider: SyncProviderI
   const providers = getWorkspaceProviders(workspaceId)
   if (provider === 'onedrive') {
     const state = await providers.oneDriveState.getOneDriveState()
-    return { ids: [state.folderId].filter((id): id is string => Boolean(id)), path: normalizePath(state.filePath), account: state.accountId }
+    return {
+      ids: [state.folderId].filter((id): id is string => Boolean(id)),
+      ancestors: state.folderId ? state.folderAncestors ?? [] : [],
+      path: normalizePath(state.filePath),
+      account: state.accountId,
+      connected: state.connected,
+    }
   }
   if (provider === 'dropbox') {
+    // An empty path syncs the default file once the first pull resolves it.
     const state = await providers.dropboxState.getDropboxState()
-    return { ids: [], path: normalizePath(state.filePath), account: state.accountId }
+    return { ids: [], ancestors: [], path: normalizePath(state.filePath?.trim() || DEFAULT_DROPBOX_PATH), account: state.accountId, connected: state.connected }
   }
-  // Every Google notebook lives in the shared Rivolo folder, so the folder ID
-  // says nothing; before its file ID is known, a file is found by name there.
+  // Every Google notebook lives in the shared Rivolo folder, and its daily
+  // folder is chosen there by file name. Two files with one name collide even
+  // with different IDs.
   const state = await providers.googleDriveState.getGoogleDriveState()
   return {
     ids: [state.fileId].filter((id): id is string => Boolean(id)),
+    ancestors: [],
     path: googleNotebookPath(state.fileName),
     account: state.accountId,
-    idsDecide: true,
+    connected: state.connected,
   }
 }
 
@@ -312,8 +323,8 @@ const googleNotebookPath = (fileName: string) =>
 // Identical notebooks and nested folders in the same account would let one
 // workspace's sync overwrite the other's notes.
 const overlaps = (left: NotebookIdentity, right: NotebookIdentity) => {
-  if (left.ids.some((id) => right.ids.includes(id))) return true
-  if (left.idsDecide && right.idsDecide && left.ids.length && right.ids.length) return false
+  if (left.ids.some((id) => right.ids.includes(id) || right.ancestors.includes(id))) return true
+  if (right.ids.some((id) => left.ancestors.includes(id))) return true
   if (!left.path || !right.path || !left.path.startsWith('/') || !right.path.startsWith('/')) {
     return Boolean(left.path && left.path === right.path && left.account === right.account)
   }
@@ -344,8 +355,8 @@ const conflictMessage = (workspaceId: string, provider: SyncProviderId) => {
 // Checks a target typed for the shown workspace against the other one.
 export const findNotebookTargetConflict = async (provider: SyncProviderId, target: string, workspaceId = getActiveWorkspaceId()) => {
   const candidate: NotebookIdentity = provider === 'google-drive'
-    ? { ids: [], path: googleNotebookPath(target), account: null, idsDecide: true }
-    : { ids: target.startsWith('/drives/') ? [target] : [], path: normalizePath(target), account: null }
+    ? { ids: [], ancestors: [], path: googleNotebookPath(target), account: null, connected: true }
+    : { ids: target.startsWith('/drives/') ? [target] : [], ancestors: [], path: normalizePath(target), account: null, connected: true }
   for (const otherId of await otherWorkspaceIds(workspaceId)) {
     if ((await getWorkspaceProviders(otherId).sync.getActiveProviderId()) !== provider) continue
     if (overlaps(candidate, await readNotebookIdentity(otherId, provider))) return conflictMessage(workspaceId, provider)
@@ -354,17 +365,21 @@ export const findNotebookTargetConflict = async (provider: SyncProviderId, targe
 }
 
 // Sync refuses to run while both workspaces resolve to the same notebook.
-export const assertDistinctNotebook = async (workspaceId: string) => {
+// `candidate` is a folder about to be used, before it is stored.
+export const assertDistinctNotebook = async (workspaceId: string, candidate?: NotebookCandidate) => {
   const provider = await getWorkspaceProviders(workspaceId).sync.getActiveProviderId()
   if (!provider) return
-  const own = await readNotebookIdentity(workspaceId, provider)
+  const stored = await readNotebookIdentity(workspaceId, provider)
+  const own = candidate ? { ...stored, ...candidate } : stored
   for (const otherId of await otherWorkspaceIds(workspaceId)) {
     if ((await getWorkspaceProviders(otherId).sync.getActiveProviderId()) !== provider) continue
     const theirs = await readNotebookIdentity(otherId, provider)
     if (overlaps(own, theirs)) throw new Error(conflictMessage(workspaceId, provider))
     // A sharing link names its folder only once resolved. Until the other
-    // workspace's folder is resolved too, both could be the same folder.
-    if (provider === 'onedrive' && own.path && !own.path.startsWith('/') && !theirs.ids.length && theirs.path) {
+    // workspace resolves its folder path, both could be the same folder. Two
+    // links resolve in turn, and the second is checked by folder ID.
+    if (provider === 'onedrive' && own.path && !own.path.startsWith('/') &&
+        theirs.connected && !theirs.ids.length && theirs.path?.startsWith('/')) {
       throw new Error(`${roleName(otherId)} has to sync once before ${roleName(workspaceId)} can, to confirm they use different OneDrive folders. Open ${roleName(otherId)} to sync it.`)
     }
   }
@@ -614,7 +629,7 @@ export const findProviderSharingProblem = async (workspaceId: string, provider: 
 // its notebook is its own.
 // A relay names the provider it uses: it may run only while that provider is
 // the workspace's active one.
-export const assertWorkspaceCanSync = async (workspaceId: string, relayProvider?: SyncProviderId) => {
+export const assertWorkspaceCanSync = async (workspaceId: string, relayProvider?: SyncProviderId, candidate?: NotebookCandidate) => {
   const status = useWorkspaceStore.getState().status
   if (status === 'loading' || status === 'error') {
     throw new Error('Your workspaces are not open yet, so sync is paused.')
@@ -629,7 +644,7 @@ export const assertWorkspaceCanSync = async (workspaceId: string, relayProvider?
   if (!provider) return
   const problem = await findProviderSharingProblem(workspaceId, provider)
   if (problem) throw new Error(problem)
-  await assertDistinctNotebook(workspaceId)
+  await assertDistinctNotebook(workspaceId, candidate)
 }
 setWorkspaceSyncGate(assertWorkspaceCanSync)
 
@@ -660,8 +675,10 @@ export const claimAgentAccessWorkspace = (workspaceId: string) => {
   } catch {
     throw failure
   }
+  // Another tab may have claimed it since; then its claim stands.
   return () => {
     try {
+      if (window.localStorage.getItem(AGENT_ACCESS_WORKSPACE_KEY) !== workspaceId) return
       if (previous === null) window.localStorage.removeItem(AGENT_ACCESS_WORKSPACE_KEY)
       else window.localStorage.setItem(AGENT_ACCESS_WORKSPACE_KEY, previous)
     } catch {

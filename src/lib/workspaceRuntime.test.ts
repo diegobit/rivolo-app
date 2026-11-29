@@ -273,6 +273,33 @@ it('tells Google Drive notebooks apart by file, not by the shared Rivolo folder'
   await expect(assertWorkspaceCanSync(teamId)).resolves.toBeUndefined()
   await team.googleDriveState.updateGoogleDriveState({ fileId: 'file-personal' })
   await expect(assertWorkspaceCanSync(teamId)).rejects.toThrow('Choose a separate folder for each workspace')
+
+  // Drive allows two files with one name; their daily folders would collide.
+  await team.googleDriveState.updateGoogleDriveState({ fileId: 'file-team', fileName: 'inbox.md' })
+  await expect(assertWorkspaceCanSync(teamId)).rejects.toThrow('Choose a separate folder for each workspace')
+})
+
+it('treats an empty Dropbox path as the default file it will resolve to', async () => {
+  const values = new Map<string, string>([['rivolo.connection-account.dropbox', 'alice']])
+  Object.assign(window, {
+    localStorage: {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => { values.set(key, value) },
+      removeItem: (key: string) => { values.delete(key) },
+    },
+  })
+  const { useWorkspaceStore, getWorkspaceProviders, assertWorkspaceCanSync } = await loadRuntime()
+  await useWorkspaceStore.getState().initialize()
+  const personalId = useWorkspaceStore.getState().activeId
+  await useWorkspaceStore.getState().selectView('team')
+  const teamId = useWorkspaceStore.getState().activeId
+  const personal = getWorkspaceProviders(personalId)
+  const team = getWorkspaceProviders(teamId)
+  await personal.dropboxState.updateDropboxState({ connected: true, accountId: 'alice', filePath: '/inbox.md' })
+  await personal.sync.setActiveProviderId('dropbox')
+  await team.dropboxState.updateDropboxState({ connected: true, accountId: 'alice', filePath: null })
+  await team.sync.setActiveProviderId('dropbox')
+  await expect(assertWorkspaceCanSync(teamId)).rejects.toThrow('Choose a separate folder for each workspace')
 })
 
 it('waits for the other folder before syncing a OneDrive sharing link, and relays only their own provider', async () => {
@@ -308,11 +335,47 @@ it('waits for the other folder before syncing a OneDrive sharing link, and relay
   await team.oneDriveState.updateOneDriveState({ folderId: '/drives/d/items/rivolo' })
   await expect(assertWorkspaceCanSync(teamId)).rejects.toThrow('Choose a separate folder for each workspace')
 
+  // A link to a folder inside Personal's folder is caught by ancestry.
+  await expect(assertWorkspaceCanSync(teamId, 'onedrive', { ids: ['/drives/d/items/child'], ancestors: ['/drives/d/items/rivolo', '/drives/d/items/root'] }))
+    .rejects.toThrow('Choose a separate folder for each workspace')
+  await expect(assertWorkspaceCanSync(teamId, 'onedrive', { ids: ['/drives/d/items/team'], ancestors: ['/drives/d/items/root'] })).resolves.toBeUndefined()
+
   // A delayed OneDrive relay stops once the notebook syncs elsewhere.
   await team.oneDriveState.updateOneDriveState({ folderId: '/drives/d/items/team' })
   await expect(assertWorkspaceCanSync(teamId, 'onedrive')).resolves.toBeUndefined()
   await team.sync.setActiveProviderId('dropbox')
   await expect(assertWorkspaceCanSync(teamId, 'onedrive')).rejects.toThrow('no longer syncs with OneDrive')
+})
+
+it('lets two OneDrive sharing links resolve in turn, and does not wait on an expired sibling', async () => {
+  const values = new Map<string, string>([['rivolo.connection-account.onedrive', 'alice']])
+  Object.assign(window, {
+    localStorage: {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => { values.set(key, value) },
+      removeItem: (key: string) => { values.delete(key) },
+    },
+  })
+  const { useWorkspaceStore, getWorkspaceProviders, assertWorkspaceCanSync } = await loadRuntime()
+  await useWorkspaceStore.getState().initialize()
+  const personalId = useWorkspaceStore.getState().activeId
+  await useWorkspaceStore.getState().selectView('team')
+  const teamId = useWorkspaceStore.getState().activeId
+  const personal = getWorkspaceProviders(personalId)
+  const team = getWorkspaceProviders(teamId)
+  await personal.oneDriveState.updateOneDriveFilePath('https://contoso-my.sharepoint.com/:f:/g/personal/alice/mine')
+  await personal.oneDriveState.updateOneDriveState({ connected: true, accountId: 'alice' })
+  await personal.sync.setActiveProviderId('onedrive')
+  await team.oneDriveState.updateOneDriveFilePath('https://contoso-my.sharepoint.com/:f:/g/personal/team/shared')
+  await team.oneDriveState.updateOneDriveState({ connected: true, accountId: 'alice' })
+  await team.sync.setActiveProviderId('onedrive')
+  await expect(assertWorkspaceCanSync(personalId)).resolves.toBeUndefined()
+  await expect(assertWorkspaceCanSync(teamId)).resolves.toBeUndefined()
+
+  // Personal now uses a plain path but its sign-in expired: Team does not wait.
+  await personal.oneDriveState.updateOneDriveFilePath('/Rivolo')
+  await personal.oneDriveState.updateOneDriveState({ connected: false })
+  await expect(assertWorkspaceCanSync(teamId)).resolves.toBeUndefined()
 })
 
 it('records the Agent access owner before enabling, and hides it when storage fails', async () => {
@@ -334,6 +397,12 @@ it('records the Agent access owner before enabling, and hides it when storage fa
   expect(agentAccessWorkspaceId()).toBe('team-id')
   restore()
   expect(agentAccessWorkspaceId()).toBe(storage.db.LEGACY_WORKSPACE_ID)
+
+  // A failed enable in one tab does not undo another tab's later claim.
+  const restoreTeam = claimAgentAccessWorkspace('team-id')
+  claimAgentAccessWorkspace('personal-id')
+  restoreTeam()
+  expect(agentAccessWorkspaceId()).toBe('personal-id')
 
   writable = false
   expect(() => claimAgentAccessWorkspace('team-id')).toThrow('could not save which workspace owns Agent access')

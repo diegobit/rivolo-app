@@ -18,6 +18,8 @@ import { writeDailyStateInDatabase, writeDayInDatabase, targetKey, persistDailyC
 import * as legacyGraph from './oneDriveGraph'
 import { childAtPath, itemAddress, requireFolder, DEFAULT_ONEDRIVE_PATH, type DriveItem } from './oneDriveGraph'
 import { lazy } from './lazy'
+import { LEGACY_WORKSPACE_ID } from './workspaceIds'
+import { assertWorkspaceSyncGate } from './workspaceSyncGate'
 
 const REGISTRY = '/api/onedrive/migration'
 type Registration = { destination?: string; status?: 'running' | 'complete'; generation?: number; lease?: string; expires?: number }
@@ -42,17 +44,37 @@ export type OneDriveMigrationDeps = {
   getPendingEditorDayIds: typeof getPendingEditorDayIds
   markSyncLocalDirty: typeof markSyncLocalDirty
   persistDailyCheckpoint: typeof persistDailyCheckpoint
+  // Refuses a folder that is, contains, or sits inside the other workspace's
+  // notebook. Runs before the folder is read, written, or stored.
+  assertFolderAvailable?: (folder: string, ancestors: string[]) => Promise<void>
 }
 
 export const createOneDriveMigration = (deps: OneDriveMigrationDeps) => {
   const {
     authorizedOneDriveFetch, getOneDriveState, updateOneDriveState, runOneDriveStateExclusive, getJsonSetting, setJsonSetting,
     exportMarkdownFromDb, saveRollbackBackup, listAllDays, runAtomicDatabaseMutation, getPendingEditorDayIds,
-    markSyncLocalDirty, persistDailyCheckpoint,
+    markSyncLocalDirty, persistDailyCheckpoint, assertFolderAvailable,
   } = deps
   const {
     downloadItem, ensureDayParent, ensureFolder, getItem, graphRequest, inventoryDays, resolveTarget, uploadDay, deleteItem, listChildren,
   } = deps.graph
+  // Folders containing `item`, nearest first, up to the drive root or the
+  // first one this account cannot read. A sharing link can then be compared
+  // with the other workspace's folder by ancestry, not by path text.
+  const folderAncestors = async (item: DriveItem) => {
+    const ancestors: string[] = []
+    let current: DriveItem | null = item
+    for (let depth = 0; depth < 32 && current?.parentReference?.id && current.parentReference.driveId; depth++) {
+      const address = `/drives/${encodeURIComponent(current.parentReference.driveId)}/items/${encodeURIComponent(current.parentReference.id)}`
+      ancestors.push(address)
+      try {
+        current = await getItem(address, true)
+      } catch {
+        break
+      }
+    }
+    return ancestors
+  }
   const registryRequest = async (source: string, action: 'lookup' | 'claim' | 'complete' | 'renew', destination?: string, generation?: number, lease?: string) => {
     const response = await authorizedOneDriveFetch(REGISTRY, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XmlHttpRequest' },
       body: JSON.stringify({ source, action, destination, generation, lease }) })
@@ -186,6 +208,8 @@ export const createOneDriveMigration = (deps: OneDriveMigrationDeps) => {
       } else folder = await ensureFolder(`/drives/${encodeURIComponent(sourceItem.parentReference.driveId)}/items/${encodeURIComponent(sourceItem.parentReference.id)}`, folderName(sourceItem))
     }
     const destination = itemAddress(folder)
+    const destinationAncestors = await folderAncestors(folder)
+    await assertFolderAvailable?.(destination, destinationAncestors)
     await assertContext(state)
     if (registration.status !== 'complete') {
       if (!await isDedicatedNotebookFolder(folder, (item) => listChildren(itemAddress(item)))) throw new Error('Choose a folder dedicated to Rivolo, empty or containing only year/month/day Markdown files.')
@@ -287,7 +311,7 @@ export const createOneDriveMigration = (deps: OneDriveMigrationDeps) => {
       const setting = (key: string, value: unknown) => executeSql(db, 'INSERT INTO settings VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value', [key, JSON.stringify(value)])
       setting(`onedrive.progress:${targetKey(target)}`, { inventoryComplete: true, loaded: final.size, total: final.size, lastReconciledAt: Date.now() })
       setting(key, { ...journal, complete: true })
-      setting('onedrive.state', { ...current, filePath: link ?? destination, folderId: destination, targetGeneration: target.generation,
+      setting('onedrive.state', { ...current, filePath: link ?? destination, folderId: destination, folderAncestors: destinationAncestors, targetGeneration: target.generation,
         migrationStatus: 'complete', migrationMessage: null, migrationSource: source, lastRemoteRev: null, lastPushedHash: null,
         mergeBaseContent: null, lastSyncAt: Date.now(), localDirty: false })
     }))
@@ -334,8 +358,10 @@ export const createOneDriveMigration = (deps: OneDriveMigrationDeps) => {
           if (source?.file) return await migrateOneDriveFile(state, source, choice, item)
         }
         const folder = itemAddress(item)
+        const ancestors = await folderAncestors(item)
+        await assertFolderAvailable?.(folder, ancestors)
         await assertContext(state)
-        await updateOneDriveState({ folderId: folder, migrationStatus: 'complete', migrationMessage: null, lastRemoteRev: null })
+        await updateOneDriveState({ folderId: folder, folderAncestors: ancestors, migrationStatus: 'complete', migrationMessage: null, lastRemoteRev: null })
         return { provider: 'onedrive', folder, account: state.accountId, generation: state.targetGeneration }
       } catch (error) {
         await assertContext(state)
@@ -375,4 +401,5 @@ export const { migrateOneDriveFile, prepareOneDriveNotebook } = createOneDriveMi
   getPendingEditorDayIds: lazy(() => getPendingEditorDayIds),
   markSyncLocalDirty: lazy(() => markSyncLocalDirty),
   persistDailyCheckpoint: lazy(() => persistDailyCheckpoint),
+  assertFolderAvailable: (folder, ancestors) => assertWorkspaceSyncGate(LEGACY_WORKSPACE_ID, 'onedrive', { ids: [folder], ancestors }),
 })

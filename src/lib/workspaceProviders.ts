@@ -69,6 +69,7 @@ const bindWorkspaceProviders = (workspaceId: string) => {
     runAtomicDatabaseMutation: database.runAtomicDatabaseMutation,
     getPendingEditorDayIds: editor.getPendingEditorDayIds,
     persistDailyCheckpoint: state.persistDailyCheckpoint,
+    assertFolderAvailable: (folder, ancestors) => assertWorkspaceSyncGate(workspaceId, 'onedrive', { ids: [folder], ancestors }),
   })
   const oneDrive = createOneDrive({
     ...oneDriveAuth, ...oneDriveState, ...oneDriveMigration, ...oneDriveDailySync, ...oneDriveEvents,
