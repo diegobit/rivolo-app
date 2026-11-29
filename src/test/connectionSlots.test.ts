@@ -8,6 +8,11 @@ import { onRequestPost as oneDriveExchange } from '../../functions/api/onedrive/
 import { onRequestPost as oneDriveRefresh } from '../../functions/api/onedrive/token'
 import { onRequestPost as dropboxRefresh } from '../../functions/api/dropbox/token'
 import { onRequestPost as googleDisconnect } from '../../functions/api/google-drive/disconnect'
+import { onRequestPost as oneDriveDisconnect } from '../../functions/api/onedrive/disconnect'
+import { onRequestPost as dropboxExchange } from '../../functions/api/dropbox/exchange'
+import { onRequestPost as dropboxDisconnect } from '../../functions/api/dropbox/disconnect'
+import { onRequestPost as googleExchange } from '../../functions/api/google-drive/exchange'
+import { onRequestPost as googleRefresh } from '../../functions/api/google-drive/token'
 
 // Each workspace keeps its own provider sign-in. The original notebook keeps
 // the unnamed cookie; another workspace names its slot in X-Rivolo-Connection.
@@ -65,14 +70,28 @@ describe('per-workspace provider sign-ins', () => {
     expect(result.headers.get('Set-Cookie')!.startsWith(`${cookieConfigForSlot(dropboxCookieConfig(dropboxEnv), TEAM).name}=;`)).toBe(true)
   })
 
-  it('rejects a malformed workspace slot before reading any credential', async () => {
+  it('rejects a malformed workspace slot at every credential endpoint before reading a credential', async () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
-    for (const slot of ['../other', 'a;b', 'x'.repeat(65), 'team id']) {
-      const result = await oneDriveRefresh({ request: request('https://rivolo.test/api/onedrive/token', { slot }), env: oneDriveEnv } as never) as Response
-      expect(result.status).toBe(400)
+    const endpoints = [
+      ['onedrive/token', oneDriveRefresh, oneDriveEnv], ['onedrive/exchange', oneDriveExchange, oneDriveEnv], ['onedrive/disconnect', oneDriveDisconnect, oneDriveEnv],
+      ['dropbox/token', dropboxRefresh, dropboxEnv], ['dropbox/exchange', dropboxExchange, dropboxEnv], ['dropbox/disconnect', dropboxDisconnect, dropboxEnv],
+      ['google-drive/token', googleRefresh, googleEnv], ['google-drive/exchange', googleExchange, googleEnv], ['google-drive/disconnect', googleDisconnect, googleEnv],
+    ] as const
+    for (const [route, handler, env] of endpoints) {
+      for (const slot of ['../other', 'a;b', 'x'.repeat(65), 'team id']) {
+        const result = await handler({ request: request(`https://rivolo.test/api/${route}`, { slot, body: { code: 'code', codeVerifier: 'verifier' } }), env } as never) as Response
+        expect(result.status, `${route} with ${JSON.stringify(slot)}`).toBe(400)
+      }
     }
     expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('names each workspace cookie after the provider cookie and the workspace', () => {
+    expect(cookieConfigForSlot(oneDriveCookieConfig(oneDriveEnv), TEAM).name).toBe(`rivolo_onedrive_refresh__${TEAM}`)
+    expect(cookieConfigForSlot(dropboxCookieConfig(dropboxEnv), TEAM).name).toBe(`rivolo_dropbox_refresh__${TEAM}`)
+    expect(cookieConfigForSlot(googleCookieConfig(googleEnv), TEAM).name).toBe(`rivolo_gdrive_refresh__${TEAM}`)
+    expect(cookieConfigForSlot(dropboxCookieConfig(dropboxEnv), '').name).toBe('rivolo_dropbox_refresh')
   })
 
   it('gives Team its own copy of the first-run sign-in', async () => {

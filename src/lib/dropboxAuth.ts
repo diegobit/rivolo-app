@@ -144,7 +144,7 @@ let completion: { code: string; state: string | null; promise: Promise<string | 
 // Each workspace has its own Dropbox sign-in, so its own access token cache.
 export const createDropboxAuth = ({ getDropboxState, updateDropboxState }: DropboxAuthState, workspaceId?: string) => {
   let memoryToken: TokenPayload | null = null
-  const accountCheck = createSignInAccountCheck({
+  const checkAccount = createSignInAccountCheck({
     label: 'Dropbox',
     recordedAccount: async () => (await getDropboxState()).accountId,
     accountOf: async (accessToken) => (await fetchDropboxAccount(accessToken)).account_id,
@@ -166,7 +166,6 @@ export const createDropboxAuth = ({ getDropboxState, updateDropboxState }: Dropb
     memoryToken = token
     // A new credential may belong to another account than the last one.
     await updateDropboxState({ connected: true, accountId: null, accountEmail: null, accountName: null })
-    accountCheck.trust()
     try {
       const account = await fetchDropboxAccount(token.accessToken)
       await updateDropboxState({
@@ -210,7 +209,7 @@ export const createDropboxAuth = ({ getDropboxState, updateDropboxState }: Dropb
       throw await parseApiError(response, 'Dropbox authorization failed.')
     }
     const token = (await response.json()) as TokenPayload
-    await accountCheck.check(token.accessToken)
+    await checkAccount(token.accessToken)
     memoryToken = token
     return memoryToken.accessToken
   }
@@ -224,7 +223,6 @@ export const createDropboxAuth = ({ getDropboxState, updateDropboxState }: Dropb
       }).catch(() => undefined)
     } finally {
       memoryToken = null
-      accountCheck.forget()
     }
   }
 

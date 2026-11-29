@@ -11,6 +11,9 @@ test('Team signs in to Dropbox with its own credential and leaves Personal signe
   await page.goto('/')
   await page.getByRole('button', { name: 'Start Today' }).click()
   await page.goto('/settings')
+  // Builds with one notebook (Rivolo) have no workspaces to keep apart.
+  await expect(page.getByRole('heading', { name: /^(Workspaces|Cloud sync)$/ })).toBeVisible()
+  test.skip(await page.getByRole('heading', { name: 'Workspaces', exact: true }).count() === 0, 'Single-notebook build')
   await page.getByRole('button', { name: /^Team/ }).click()
   await expect(page.getByRole('button', { name: /^Team/ })).toHaveAttribute('aria-expanded', 'true')
 

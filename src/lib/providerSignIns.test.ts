@@ -70,10 +70,21 @@ it('makes a workspace reconnect when its refreshed sign-in belongs to another ac
   await expect(team.getOneDriveAccessToken()).rejects.toThrow('signed in with another account than this workspace uses')
   expect(updateOneDriveState).toHaveBeenCalledWith({ connected: false })
 
-  // Alice's credential is used, and checked once per session.
+  // Alice's credential is used, and every refresh is checked again: a cookie
+  // replaced between refreshes is caught on the next one.
   signedInAs = 'alice'
   expect(await team.getOneDriveAccessToken(true)).toBe('team-token')
-  expect(await team.getOneDriveAccessToken(true)).toBe('team-token')
-  expect(fetchMock.mock.calls.filter(([url]) => !String(url).endsWith('/api/onedrive/token'))).toHaveLength(2)
+  expect(await team.getOneDriveAccessToken()).toBe('team-token')
+  signedInAs = 'carol'
+  await expect(team.getOneDriveAccessToken(true)).rejects.toThrow('signed in with another account')
+  expect(fetchMock.mock.calls.filter(([url]) => !String(url).endsWith('/api/onedrive/token'))).toHaveLength(3)
+
+  // An answer without an account is retried, not a reason to disconnect.
+  updateOneDriveState.mockClear()
+  fetchMock.mockImplementation(async (url: string) => url.endsWith('/api/onedrive/token')
+    ? Response.json({ accessToken: 'team-token', expiresAt: Date.now() + 3_600_000 })
+    : Response.json({ displayName: 'No id' }))
+  await expect(team.getOneDriveAccessToken(true)).rejects.toThrow('could not confirm')
+  expect(updateOneDriveState).not.toHaveBeenCalled()
   vi.unstubAllEnvs()
 })

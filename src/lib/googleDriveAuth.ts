@@ -130,7 +130,7 @@ export type GoogleDriveAuthState = {
 // workspace has its own sign-in, so its own access token cache.
 export const createGoogleDriveAuth = ({ getGoogleDriveState, updateGoogleDriveState, markGoogleDriveLocalDirty }: GoogleDriveAuthState, workspaceId?: string) => {
   let memoryToken: TokenPayload | null = null
-  const accountCheck = createSignInAccountCheck({
+  const checkAccount = createSignInAccountCheck({
     label: 'Google Drive',
     recordedAccount: async () => (await getGoogleDriveState()).accountId,
     accountOf: async (accessToken) => (await fetchGoogleDriveUser(accessToken)).permissionId ?? null,
@@ -156,7 +156,6 @@ export const createGoogleDriveAuth = ({ getGoogleDriveState, updateGoogleDriveSt
           void exchangeAuthorizationCode(response.code, workspaceId)
             .then(async (token) => {
               memoryToken = token
-              accountCheck.trust()
               const current = await getGoogleDriveState()
               // A new credential may belong to another account than the last
               // one; until it is read, the account is unknown.
@@ -216,7 +215,7 @@ export const createGoogleDriveAuth = ({ getGoogleDriveState, updateGoogleDriveSt
       throw await parseApiError(response, 'Google Drive authorization failed.')
     }
     const token = (await response.json()) as TokenPayload
-    await accountCheck.check(token.accessToken)
+    await checkAccount(token.accessToken)
     memoryToken = token
     return memoryToken.accessToken
   }
@@ -235,7 +234,6 @@ export const createGoogleDriveAuth = ({ getGoogleDriveState, updateGoogleDriveSt
       }).catch(() => undefined)
     } finally {
       memoryToken = null
-      accountCheck.forget()
     }
   }
 

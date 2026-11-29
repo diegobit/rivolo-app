@@ -1,10 +1,11 @@
 import { fixedWorkspacesEnabled } from './deploymentPolicy'
 
 // Each workspace keeps its own provider sign-in, recorded with its account.
-// Before a workspace first uses a refreshed credential in a session, the
-// account behind it must be the one it recorded. A credential from another
-// account (a concurrent sign-in elsewhere, an old shared sign-in) makes the
-// workspace reconnect instead of syncing with someone else's files.
+// Every refreshed credential must belong to that account before the workspace
+// uses it: a credential from another account (a concurrent sign-in elsewhere,
+// an old shared sign-in, a late response) makes the workspace reconnect
+// instead of syncing with someone else's files. Refreshes happen about once
+// an hour, so each costs one account lookup.
 type AccountCheck = {
   label: string
   recordedAccount: () => Promise<string | null>
@@ -12,20 +13,16 @@ type AccountCheck = {
   disconnect: () => Promise<unknown>
 }
 
-export const createSignInAccountCheck = ({ label, recordedAccount, accountOf, disconnect }: AccountCheck) => {
-  let verified = false
-  return {
-    // A sign-in that recorded its account from this same credential.
-    trust: () => { verified = true },
-    forget: () => { verified = false },
-    check: async (accessToken: string) => {
-      if (verified || !fixedWorkspacesEnabled()) return
-      const recorded = await recordedAccount()
-      if (recorded && (await accountOf(accessToken)) !== recorded) {
-        await disconnect()
-        throw new Error(`${label} is signed in with another account than this workspace uses. Reconnect ${label} to keep syncing.`)
-      }
-      verified = true
-    },
+export const createSignInAccountCheck = ({ label, recordedAccount, accountOf, disconnect }: AccountCheck) =>
+  async (accessToken: string) => {
+    if (!fixedWorkspacesEnabled()) return
+    const recorded = await recordedAccount()
+    if (!recorded) return
+    const actual = await accountOf(accessToken)
+    // An answer without an account cannot decide; sync retries later.
+    if (!actual) throw new Error(`Rivolo could not confirm the ${label} account. Sync will retry.`)
+    if (actual !== recorded) {
+      await disconnect()
+      throw new Error(`${label} is signed in with another account than this workspace uses. Reconnect ${label} to keep syncing.`)
+    }
   }
-}

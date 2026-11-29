@@ -155,7 +155,7 @@ export type OneDriveAuthState = {
 export const createOneDriveAuth = ({ getOneDriveState, updateOneDriveState }: OneDriveAuthState, workspaceId?: string) => {
   let memoryToken: TokenPayload | null = null
   let tokenRefresh: Promise<string> | null = null
-  const accountCheck = createSignInAccountCheck({
+  const checkAccount = createSignInAccountCheck({
     label: 'OneDrive',
     recordedAccount: async () => (await getOneDriveState()).accountId,
     accountOf: async (accessToken) => (await fetchOneDriveAccount(accessToken)).id,
@@ -176,7 +176,7 @@ export const createOneDriveAuth = ({ getOneDriveState, updateOneDriveState }: On
       throw await parseApiError(response, 'OneDrive authorization failed.')
     }
     const token = (await response.json()) as TokenPayload
-    await accountCheck.check(token.accessToken)
+    await checkAccount(token.accessToken)
     memoryToken = token
     return memoryToken.accessToken
   }
@@ -190,7 +190,6 @@ export const createOneDriveAuth = ({ getOneDriveState, updateOneDriveState }: On
       }).catch(() => undefined)
     } finally {
       memoryToken = null
-      accountCheck.forget()
     }
   }
 
@@ -210,7 +209,6 @@ export const createOneDriveAuth = ({ getOneDriveState, updateOneDriveState }: On
     const { alsoConnected: slots = [], ...token } = await exchangeAuthorizationCode(code, oauthSession.codeVerifier, workspaceId, alsoConnect)
     const alsoConnected = alsoConnect.filter((id) => slots.includes(connectionSlot(id)))
     memoryToken = token
-    accountCheck.trust()
     const previous = await getOneDriveState()
     await updateOneDriveState({ connected: true })
     try {
