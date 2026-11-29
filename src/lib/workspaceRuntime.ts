@@ -485,3 +485,21 @@ export const assertWorkspaceCanSync = async (workspaceId: string) => {
   if (problem) throw new Error(problem)
   await assertDistinctNotebook(workspaceId)
 }
+
+// The empty-state hero stays free of workspace chrome only on a true first
+// run. Once the other notebook has notes or sync, the badge stays so an empty
+// workspace is never a dead end.
+export const otherWorkspaceHasContent = async (workspaceId: string) => {
+  const { registry } = useWorkspaceStore.getState()
+  if (!registry) return false
+  for (const role of ['personal', 'team'] as const) {
+    const otherId = workspaceIdForRole(registry, role)
+    if (otherId === workspaceId) continue
+    const [days, provider] = await Promise.all([
+      getWorkspaceStorage(otherId).days.listDays(1),
+      getWorkspaceProviders(otherId).sync.getActiveProviderId(),
+    ])
+    if (days.length > 0 || provider) return true
+  }
+  return false
+}

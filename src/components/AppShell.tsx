@@ -9,7 +9,7 @@ import { SYNC_PROVIDER_LABELS } from '../lib/syncState'
 
 const DISCONNECTED_SYNC_STATUS = { connected: false, targetName: null, localDirty: false }
 import WorkspaceChooser from './workspaces/WorkspaceChooser'
-import { useWorkspaceStore, workspaceRoleOf } from '../lib/workspaceRuntime'
+import { otherWorkspaceHasContent, useWorkspaceStore, workspaceRoleOf } from '../lib/workspaceRuntime'
 import { WORKSPACE_LABELS } from '../lib/workspacePresentation'
 import { fixedWorkspacesEnabled } from '../lib/deploymentPolicy'
 import { TIMELINE_SCROLL_TODAY_EVENT } from '../lib/timelineEvents'
@@ -527,6 +527,18 @@ export default function AppShell() {
 
   // The chooser belongs to the timeline title; Settings has its own rows.
   const showWorkspaceChooser = isHome && fixedWorkspacesEnabled() && (workspaceStatus === 'ready' || workspaceStatus === 'needs-role')
+  // An empty workspace keeps its badge when the other one has notes or sync.
+  const heroCheckWanted = showWorkspaceChooser && workspaceStatus === 'ready' && isTimelineEmpty
+  const [heroCheck, setHeroCheck] = useState<{ workspaceId: string; keep: boolean } | null>(null)
+  useEffect(() => {
+    if (!heroCheckWanted) return
+    let cancelled = false
+    void otherWorkspaceHasContent(activeWorkspaceId).then((keep) => {
+      if (!cancelled) setHeroCheck({ workspaceId: activeWorkspaceId, keep })
+    }, () => undefined)
+    return () => { cancelled = true }
+  }, [activeWorkspaceId, heroCheckWanted])
+  const chooserOnHero = heroCheckWanted && heroCheck?.workspaceId === activeWorkspaceId && heroCheck.keep
   const logoLink = (
     <NavLink
       to="/"
@@ -557,12 +569,15 @@ export default function AppShell() {
     </NavLink>
   )
   const titleControl = showWorkspaceChooser ? (
-    <div className="workspace-title relative z-10 flex items-center justify-self-center">
+    <div
+      className="workspace-title relative z-10 flex items-center justify-self-center"
+      data-keep-chooser={chooserOnHero ? 'true' : undefined}
+    >
       {logoLink}
       <WorkspaceChooser
         identity={appIdentity}
         narrow={isNarrowViewportMode}
-        shortcutEnabled={isHome && !isWelcomeVisible}
+        shortcutEnabled={isHome && (!isWelcomeVisible || chooserOnHero)}
         onSheetOpenChange={setWorkspaceSheetOpen}
         existingNotebook={activeProvider
           ? [SYNC_PROVIDER_LABELS[activeProvider], syncStatus.targetName].filter(Boolean).join(' · ')
