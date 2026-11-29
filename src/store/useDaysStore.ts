@@ -1,21 +1,17 @@
 import { create } from 'zustand'
-import { getPendingEditorDayIds } from '../lib/pendingEditorSaves'
 import {
-  appendLineToDay,
-  deleteDay,
-  ensureDay,
-  getDay,
-  hasDaysBefore,
-  listDaysBefore,
-  listDaysSince,
-  moveDay,
-  saveDay,
-} from '../lib/dayRepository'
+  getActiveWorkspaceStorage,
+  getWorkspaceStorage,
+  useWorkspaceStore,
+} from '../lib/workspaceRuntime'
 import { debugLog, startDebugTimer } from '../lib/debugLogs'
 import { addDays, getTodayId, isValidDayId } from '../lib/dates'
 import type { Day } from '../lib/dayRepository'
 
 type DaysState = {
+  // The notebook these days were read from. Results for another notebook are
+  // written to their own storage but never shown here.
+  workspaceId: string
   days: Day[]
   activeDay: Day | null
   loaded: boolean
@@ -26,13 +22,16 @@ type DaysState = {
   remoteRefreshVersion: number
   loadTimeline: (options?: { preserveWindow?: boolean }) => Promise<void>
   loadOlderDays: () => Promise<void>
-  loadDay: (dayId: string) => Promise<{ created: boolean }>
-  appendToToday: (line: string) => Promise<void>
+  loadDay: (dayId: string, workspaceId?: string) => Promise<{ created: boolean }>
+  appendToToday: (line: string, workspaceId?: string) => Promise<void>
   patchDayContent: (dayId: string, content: string) => void
-  updateDayContent: (dayId: string, content: string, generation?: number) => Promise<boolean>
-  moveDayDate: (fromDayId: string, toDayId: string) => Promise<{ conflict: boolean; error?: string }>
-  deleteDay: (dayId: string) => Promise<void>
+  updateDayContent: (dayId: string, content: string, generation?: number, workspaceId?: string) => Promise<boolean>
+  moveDayDate: (fromDayId: string, toDayId: string, workspaceId?: string) => Promise<{ conflict: boolean; error?: string }>
+  deleteDay: (dayId: string, workspaceId?: string) => Promise<void>
 }
+
+const storageFor = (workspaceId?: string) =>
+  workspaceId ? getWorkspaceStorage(workspaceId) : getActiveWorkspaceStorage()
 
 const RECENT_WINDOW_DAYS = 31
 const INITIAL_MIN_DAYS = 15
@@ -75,6 +74,7 @@ const mergeDays = (days: Day[], incoming: Day[]) => {
 }
 
 export const useDaysStore = create<DaysState>((set, get) => ({
+  workspaceId: useWorkspaceStore.getState().activeId,
   days: [],
   activeDay: null,
   loaded: false,
@@ -91,6 +91,9 @@ export const useDaysStore = create<DaysState>((set, get) => ({
       olderPageSize: OLDER_PAGE_SIZE,
     })
 
+    const workspace = getActiveWorkspaceStorage()
+    const isCurrent = () => get().workspaceId === workspace.id
+    if (!isCurrent()) return
     set({ ...(options?.preserveWindow ? {} : { loading: true }), loadError: null })
     try {
       const todayId = getTodayId()
@@ -102,7 +105,7 @@ export const useDaysStore = create<DaysState>((set, get) => ({
       const recentTimer = startDebugTimer(LOG_SCOPE, 'loadTimeline:queryRecent', {
         cutoffDayId,
       })
-      const recentDays = await listDaysSince(cutoffDayId)
+      const recentDays = await workspace.days.listDaysSince(cutoffDayId)
       recentTimer.end(undefined, {
         recentCount: recentDays.length,
       })
@@ -122,7 +125,7 @@ export const useDaysStore = create<DaysState>((set, get) => ({
           beforeDayId,
           neededCount: INITIAL_MIN_DAYS - nextDays.length,
         })
-        const backfillDays = await listDaysBefore(beforeDayId, INITIAL_MIN_DAYS - nextDays.length)
+        const backfillDays = await workspace.days.listDaysBefore(beforeDayId, INITIAL_MIN_DAYS - nextDays.length)
         backfillTimer.end(undefined, {
           fetchedCount: backfillDays.length,
         })
@@ -141,12 +144,13 @@ export const useDaysStore = create<DaysState>((set, get) => ({
       const hasMoreTimer = startDebugTimer(LOG_SCOPE, 'loadTimeline:checkHasMore', {
         oldestLoadedDayId,
       })
-      const hasMorePast = oldestLoadedDayId ? await hasDaysBefore(oldestLoadedDayId) : false
+      const hasMorePast = oldestLoadedDayId ? await workspace.days.hasDaysBefore(oldestLoadedDayId) : false
       hasMoreTimer.end(undefined, {
         hasMorePast,
       })
 
-      const pending = options?.preserveWindow ? getPendingEditorDayIds() : new Set<string>()
+      if (!isCurrent()) return
+      const pending = options?.preserveWindow ? workspace.editor.getPendingEditorDayIds() : new Set<string>()
       const current = get()
       const refreshedDays = mergeDays(nextDays, current.days.filter((day) => pending.has(day.dayId)))
       set({
@@ -170,6 +174,7 @@ export const useDaysStore = create<DaysState>((set, get) => ({
         error: getErrorMessage(error),
       })
 
+      if (!isCurrent()) return
       set({ loaded: true, loading: false, loadingMore: false, loadError: getErrorMessage(error) })
     }
   },
@@ -202,9 +207,12 @@ export const useDaysStore = create<DaysState>((set, get) => ({
       loadedCountBefore: state.days.length,
     })
 
+    const workspace = getWorkspaceStorage(state.workspaceId)
+    const isCurrent = () => get().workspaceId === workspace.id
     set({ loadingMore: true })
     try {
-      const olderDays = await listDaysBefore(oldestLoadedDayId, OLDER_PAGE_SIZE)
+      const olderDays = await workspace.days.listDaysBefore(oldestLoadedDayId, OLDER_PAGE_SIZE)
+      if (!isCurrent()) return
       if (!olderDays.length) {
         loadMoreTimer.end('loadOlderDays:done', {
           fetchedCount: 0,
@@ -225,7 +233,8 @@ export const useDaysStore = create<DaysState>((set, get) => ({
         }
       })
 
-      const hasMorePast = nextOldestDayId ? await hasDaysBefore(nextOldestDayId) : false
+      const hasMorePast = nextOldestDayId ? await workspace.days.hasDaysBefore(nextOldestDayId) : false
+      if (!isCurrent()) return
       set({ loadingMore: false, hasMorePast })
 
       loadMoreTimer.end('loadOlderDays:done', {
@@ -240,34 +249,38 @@ export const useDaysStore = create<DaysState>((set, get) => ({
         error: getErrorMessage(error),
       })
 
-      set({ loadingMore: false })
+      if (isCurrent()) set({ loadingMore: false })
     }
   },
 
-  loadDay: async (dayId: string) => {
+  loadDay: async (dayId: string, workspaceId?: string) => {
     const loadDayTimer = startDebugTimer(LOG_SCOPE, 'loadDay', { dayId })
+    const workspace = storageFor(workspaceId)
+    const isCurrent = () => get().workspaceId === workspace.id
 
-    set({ loading: true })
+    if (isCurrent()) set({ loading: true })
     try {
-      const existing = await getDay(dayId)
+      const existing = await workspace.days.getDay(dayId)
       debugLog(LOG_SCOPE, 'loadDay:fetched', {
         dayId,
         found: Boolean(existing),
         contentLength: existing?.contentMd.length ?? 0,
       })
 
-      const day = existing ?? (await ensureDay(dayId))
+      const day = existing ?? (await workspace.days.ensureDay(dayId))
       const created = !existing
       debugLog(LOG_SCOPE, 'loadDay:resolved', {
         dayId,
         created,
         contentLength: day?.contentMd.length ?? 0,
       })
-      set((state) => ({
-        activeDay: day,
-        days: upsertDayInList(state.days, day),
-        loading: false,
-      }))
+      if (isCurrent()) {
+        set((state) => ({
+          activeDay: day,
+          days: upsertDayInList(state.days, day),
+          loading: false,
+        }))
+      }
 
       loadDayTimer.end('loadDay:done', {
         dayId,
@@ -282,18 +295,19 @@ export const useDaysStore = create<DaysState>((set, get) => ({
         dayId,
         error: getErrorMessage(error),
       })
-      set({ loading: false })
+      if (isCurrent()) set({ loading: false })
       return { created: false }
     }
   },
 
-  appendToToday: async (line: string) => {
+  appendToToday: async (line: string, workspaceId?: string) => {
     const text = line.trim()
     if (!text) return
 
+    const workspace = storageFor(workspaceId)
     const todayId = getTodayId()
-    const day = await appendLineToDay(todayId, text)
-    if (!day) return
+    const day = await workspace.days.appendLineToDay(todayId, text)
+    if (!day || get().workspaceId !== workspace.id) return
 
     set((state) => ({
       days: upsertDayInList(state.days, day),
@@ -321,9 +335,11 @@ export const useDaysStore = create<DaysState>((set, get) => ({
     })
   },
 
-  updateDayContent: async (dayId: string, content: string, generation) => {
-    const day = await saveDay(dayId, content, undefined, { draftGeneration: generation })
+  updateDayContent: async (dayId: string, content: string, generation, workspaceId) => {
+    const workspace = storageFor(workspaceId)
+    const day = await workspace.days.saveDay(dayId, content, undefined, { draftGeneration: generation })
     if (!day) return false
+    if (get().workspaceId !== workspace.id) return true
 
     set((state) => ({
       days: upsertDayInList(state.days, day),
@@ -332,15 +348,17 @@ export const useDaysStore = create<DaysState>((set, get) => ({
     return true
   },
 
-  moveDayDate: async (fromDayId: string, toDayId: string) => {
+  moveDayDate: async (fromDayId: string, toDayId: string, workspaceId?: string) => {
     if (!isValidDayId(fromDayId) || !isValidDayId(toDayId)) {
       return { conflict: false, error: 'Choose a valid calendar date.' }
     }
 
-    const result = await moveDay(fromDayId, toDayId)
+    const workspace = storageFor(workspaceId)
+    const result = await workspace.days.moveDay(fromDayId, toDayId)
     if (result.conflict || !result.day) {
       return { conflict: result.conflict }
     }
+    if (get().workspaceId !== workspace.id) return { conflict: false }
 
     const movedDay = result.day
 
@@ -356,11 +374,29 @@ export const useDaysStore = create<DaysState>((set, get) => ({
     return { conflict: false }
   },
 
-  deleteDay: async (dayId: string) => {
-    await deleteDay(dayId)
+  deleteDay: async (dayId: string, workspaceId?: string) => {
+    const workspace = storageFor(workspaceId)
+    await workspace.days.deleteDay(dayId)
+    if (get().workspaceId !== workspace.id) return
     set((state) => ({
       days: state.days.filter((day) => day.dayId !== dayId),
       activeDay: state.activeDay?.dayId === dayId ? null : state.activeDay,
     }))
   },
 }))
+
+// A new notebook starts with an empty timeline; the remounted Timeline loads it.
+useWorkspaceStore.subscribe((state, previous) => {
+  if (state.activeId === previous.activeId) return
+  useDaysStore.setState({
+    workspaceId: state.activeId,
+    days: [],
+    activeDay: null,
+    loaded: false,
+    // The next Timeline loads immediately; it must not show the empty state.
+    loading: true,
+    loadingMore: false,
+    hasMorePast: false,
+    loadError: null,
+  })
+})

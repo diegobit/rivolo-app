@@ -2352,6 +2352,7 @@ html[data-theme='dark'] .text-red-400 {
   color: var(--theme-danger-text) !important;
 }
 
+html[data-theme='dark'] .text-amber-900,
 html[data-theme='dark'] .text-amber-800,
 html[data-theme='dark'] .text-amber-700 {
   color: var(--theme-warning-text) !important;
@@ -2478,3 +2479,58 @@ html[data-theme='dark'] .focus-visible\:ring-offset-2:focus-visible {
   font-size: .625rem;
   font-weight: 650;
 }
+
+/* Workspace accents. Each tone pairs a tint with text that keeps 4.5:1 on it.
+   Team is always blue; All is neutral; Personal uses the chosen preset. */
+.workspace-tone {
+  --ws-bg: #eef2f6;
+  --ws-ink: #475569;
+  --ws-ring: #cbd5e1;
+}
+.workspace-tone[data-tone='green'] { --ws-bg: #e6f4ec; --ws-ink: #1d6142; --ws-ring: #a7d7bc; }
+.workspace-tone[data-tone='yellow'] { --ws-bg: #fbf3d3; --ws-ink: #5f4a00; --ws-ring: #e6cf74; }
+.workspace-tone[data-tone='orange'] { --ws-bg: #fdeadb; --ws-ink: #873b0a; --ws-ring: #f0b98f; }
+.workspace-tone[data-tone='purple'] { --ws-bg: #f1e9fb; --ws-ink: #5b3591; --ws-ring: #cdb6ee; }
+.workspace-tone[data-tone='teal'] { --ws-bg: #e2f4f3; --ws-ink: #11605d; --ws-ring: #9cd6d2; }
+.workspace-tone[data-tone='slate'] { --ws-bg: #edf0f4; --ws-ink: #3a4a5c; --ws-ring: #c2ccd8; }
+.workspace-tone[data-tone='blue'] { --ws-bg: #e7f1fc; --ws-ink: #1f5a8c; --ws-ring: #a9cdee; }
+
+html[data-theme='dark'] .workspace-tone { --ws-bg: #20262f; --ws-ink: #cbd5e1; --ws-ring: #3b4654; }
+html[data-theme='dark'] .workspace-tone[data-tone='green'] { --ws-bg: #183a2b; --ws-ink: #a6e3c4; --ws-ring: #2f6249; }
+html[data-theme='dark'] .workspace-tone[data-tone='yellow'] { --ws-bg: #3d3311; --ws-ink: #f1d77a; --ws-ring: #6b5a20; }
+html[data-theme='dark'] .workspace-tone[data-tone='orange'] { --ws-bg: #43281a; --ws-ink: #f6bd94; --ws-ring: #74462d; }
+html[data-theme='dark'] .workspace-tone[data-tone='purple'] { --ws-bg: #2f2346; --ws-ink: #d6c1f5; --ws-ring: #54407a; }
+html[data-theme='dark'] .workspace-tone[data-tone='teal'] { --ws-bg: #123735; --ws-ink: #9fe0db; --ws-ring: #27605c; }
+html[data-theme='dark'] .workspace-tone[data-tone='slate'] { --ws-bg: #252d38; --ws-ink: #c3cedb; --ws-ring: #435063; }
+html[data-theme='dark'] .workspace-tone[data-tone='blue'] { --ws-bg: #1a3550; --ws-ink: #b0d6f5; --ws-ring: #31597f; }
+
+/* The AIT artwork keeps its brand colours, so its badge stays light. */
+.workspace-badge[data-artwork='ait'] { background: #e7f1fc; }
+html[data-theme='dark'] .workspace-badge[data-artwork='ait'] { background: #deebf6; }
+html[data-theme='dark'] .workspace-badge[data-artwork='ait'] .ait-brain { filter: none; }
+
+.workspace-badge-enter { animation: workspace-badge-enter 160ms ease-out; }
+@keyframes workspace-badge-enter { from { opacity: 0.55; transform: scale(0.85); } }
+@media (prefers-reduced-motion: reduce) { .workspace-badge-enter { animation: none; } }
+:root[data-animations='off'] .workspace-badge-enter { animation: none; }
+:root[data-animations='off'] .workspace-trigger,
+:root[data-animations='off'] .workspace-trigger * { transition: none; }
+:root[data-animations='off'] .workspace-scrim { animation: none; }
+
+.workspace-sheet {
+  padding-bottom: calc(env(safe-area-inset-bottom) + 0.75rem);
+}
+
+/* The hidden header wordmark on the hero stays out of the keyboard order;
+   it keeps its box so the Start Today logo animation can measure it. */
+body[data-hero-ui='true'] .app-logo-link { visibility: hidden; }
+
+/* An empty workspace keeps the centred badge when the other one has notes,
+   so the hero is never a dead end; a first run shows the hero alone. */
+body[data-empty-state='true'] .workspace-title[data-keep-chooser='true'] .app-logo-link { display: none; }
+body[data-hero-ui='true'] .workspace-title[data-keep-chooser='true'] .workspace-trigger {
+  opacity: 1;
+  pointer-events: auto;
+  visibility: visible;
+}
+body[data-empty-state='true'] .workspace-title[data-keep-chooser='true'] .workspace-times { display: none; }

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const sync = vi.hoisted(() => ({
+  // The workspace account check reads the active provider before remote work.
+  getActiveProviderId: vi.fn(async () => null),
   getActiveProviderStatus: vi.fn(),
   pullFromSync: vi.fn(),
   pushToSync: vi.fn(),
@@ -38,12 +40,14 @@ vi.mock('./useSyncStore', () => ({
 }))
 
 import {
+  flushAutoPushToSync,
   pullFromSyncAndRefresh,
   pushToSyncAndRefresh,
   recordSyncAttention,
   scheduleAutoPushToSync,
 } from './syncActions'
 import { registerPendingEditorSaves } from '../lib/pendingEditorSaves'
+import { useWorkspaceStore } from '../lib/workspaceRuntime'
 
 describe('sync action tab coordination', () => {
   beforeEach(() => {
@@ -120,6 +124,56 @@ describe('sync action tab coordination', () => {
     await pushToSyncAndRefresh()
     expect(stores.loadTimeline).toHaveBeenCalledWith({ preserveWindow: true })
     expect(stores.loadSyncState).toHaveBeenCalled()
+  })
+
+  it('pushes the notebook that scheduled a delayed push after another one is shown', async () => {
+    sync.pushToSync.mockResolvedValue({ status: 'clean' })
+    scheduleAutoPushToSync()
+    // Team is now shown; its providers are not the original notebook's.
+    useWorkspaceStore.setState({ activeId: 'team-workspace' })
+    try {
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(sync.pushToSync).toHaveBeenCalledWith(false)
+      expect(stores.loadSyncState).not.toHaveBeenCalled()
+    } finally {
+      useWorkspaceStore.setState({ activeId: 'legacy' })
+    }
+  })
+
+  it('pushes the notebook an old editor names even when another one is shown', async () => {
+    sync.pushToSync.mockResolvedValue({ status: 'clean' })
+    useWorkspaceStore.setState({ activeId: 'team-workspace' })
+    try {
+      // A Personal deletion finalised after the switch still schedules Personal.
+      scheduleAutoPushToSync('legacy')
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(sync.pushToSync).toHaveBeenCalledWith(false)
+    } finally {
+      useWorkspaceStore.setState({ activeId: 'legacy' })
+    }
+  })
+
+  it('flushes only after a push requested during the running one has finished', async () => {
+    const releases: Array<() => void> = []
+    sync.pushToSync.mockImplementation(() => new Promise((resolve) => {
+      releases.push(() => resolve({ status: 'clean' }))
+    }))
+    scheduleAutoPushToSync('legacy')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(releases).toHaveLength(1)
+
+    // A second edit's timer fires while the first upload is still running.
+    scheduleAutoPushToSync('legacy')
+    await vi.advanceTimersByTimeAsync(10_000)
+    let flushed = false
+    const flush = flushAutoPushToSync('legacy').then(() => { flushed = true })
+
+    releases[0]()
+    await vi.waitFor(() => expect(releases).toHaveLength(2))
+    expect(flushed).toBe(false)
+    releases[1]()
+    await flush
+    expect(flushed).toBe(true)
   })
 
   it('clears attention after a successful automatic push', async () => {

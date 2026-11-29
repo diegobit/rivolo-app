@@ -1,4 +1,4 @@
-import { createStore, get } from 'idb-keyval'
+import { createStore, get, update } from 'idb-keyval'
 import {
   createEmptyWorkspaceSnapshot,
   LEGACY_WORKSPACE_ID,
@@ -10,7 +10,7 @@ export type WorkspaceRole = 'personal' | 'team'
 export const PERSONAL_COLORS = ['green', 'yellow', 'orange', 'purple', 'teal', 'slate'] as const
 export type PersonalColor = typeof PERSONAL_COLORS[number]
 
-type WorkspaceRegistry = {
+export type WorkspaceRegistry = {
   version: 1
   legacyRole: WorkspaceRole
   secondaryId: string
@@ -79,4 +79,19 @@ export const initializeWorkspaceRegistry = async (legacyRole: WorkspaceRole) => 
       }
     }
   }))
+}
+
+export const isPersonalColorKey = isPersonalColor
+
+// The Personal colour is local to this installation. Team is always blue.
+export const savePersonalColor = async (color: PersonalColor) => {
+  if (!isPersonalColor(color)) throw new Error('Choose one of the Personal colours.')
+  let saved: WorkspaceRegistry | null = null
+  await update(REGISTRY_KEY, (value) => {
+    const registry = readRegistry(value)
+    if (!registry) throw new Error('Workspaces are not set up yet.')
+    saved = { ...registry, personalColor: color }
+    return saved
+  }, store)
+  return saved as unknown as WorkspaceRegistry
 }

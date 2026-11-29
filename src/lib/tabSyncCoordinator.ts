@@ -60,8 +60,11 @@ let snapshot: TabSyncSnapshot = {
   databaseStale: false,
 }
 
+const revisionScopes = new Set<{ isStale: () => boolean }>()
+const anyDatabaseStale = () => [...revisionScopes].some((scope) => scope.isStale())
+
 const refreshSnapshot = () => {
-  const next = { isPrimary: isPrimaryTab(), databaseStale: legacyDatabaseRevision.isStale() }
+  const next = { isPrimary: isPrimaryTab(), databaseStale: anyDatabaseStale() }
   if (
     next.isPrimary === snapshot.isPrimary &&
     next.databaseStale === snapshot.databaseStale
@@ -91,6 +94,7 @@ export const createDatabaseRevisionScope = (databaseKey?: string, onStale?: () =
         typeof message.revision !== 'number') return
     stale = true
     onStale?.()
+    refreshSnapshot()
   }
 
   const start = () => {
@@ -113,7 +117,7 @@ export const createDatabaseRevisionScope = (databaseKey?: string, onStale?: () =
     }
   }
 
-  return {
+  const scope = {
     isStale: () => stale,
     beginDatabaseSnapshotLoad: () => {
       loaded = true
@@ -137,9 +141,13 @@ export const createDatabaseRevisionScope = (databaseKey?: string, onStale?: () =
       if (stale) throw new Error(DATABASE_STALE_RELOAD_MESSAGE)
     },
   }
+  // Any notebook saved by a newer tab makes this tab read-only: sync and the
+  // workspace chooser can write either notebook.
+  revisionScopes.add(scope)
+  return scope
 }
 
-const legacyDatabaseRevision = createDatabaseRevisionScope(undefined, refreshSnapshot)
+const legacyDatabaseRevision = createDatabaseRevisionScope()
 const startCrossTabEvents = () => {
   window.addEventListener('storage', (event) => {
     if (event.key === PRIMARY_LEASE_KEY) refreshSnapshot()
@@ -208,12 +216,12 @@ export const subscribeTabSync = (listener: () => void) => {
 export const getTabSyncSnapshot = () => snapshot
 
 export const getTabSyncBlockReason = () => {
-  if (legacyDatabaseRevision.isStale()) return DATABASE_STALE_RELOAD_MESSAGE
+  if (anyDatabaseStale()) return DATABASE_STALE_RELOAD_MESSAGE
   return isPrimaryTab() ? null : SYNC_PAUSED_SECONDARY_MESSAGE
 }
 
 export const claimPrimaryTabForSync = () => {
-  if (legacyDatabaseRevision.isStale()) return DATABASE_STALE_RELOAD_MESSAGE
+  if (anyDatabaseStale()) return DATABASE_STALE_RELOAD_MESSAGE
   return claimPrimaryTab() ? null : SYNC_PAUSED_SECONDARY_MESSAGE
 }
 

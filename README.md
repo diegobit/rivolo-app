@@ -50,7 +50,9 @@ npm run preview
 
 Rivolo’s core is a simple, local-first daily stream. This fork aims to support a growing team at AI Technologies while remaining comfortable for personal notes. Rivolo and AIT share the same core experience, with subtle branding differences. Identity controls presentation; collaboration comes from explicit features. Future changes should keep everyday writing easy as more coworkers participate.
 
-Settings → Appearance → App identity switches between Rivolo and Rivolo x AIT. The choice stays on the current device and web address; it does not change notes or sync settings. The company domain, `rivolo.aitlab.it`, defaults to AIT, while `rivolo.app` defaults to Rivolo.
+Settings → Appearance → App icon switches between Rivolo and Rivolo x AIT. It sets the installed icon, name, favicon and manifest. The choice stays on the current device and web address; it does not change notes or sync settings. The company domain, `rivolo.aitlab.it`, defaults to AIT, while `rivolo.app` defaults to Rivolo.
+
+In the AIT build, the in-app branding follows the open workspace instead: Personal shows the Rivolo wordmark, and Team shows Rivolo × AIT with the AIT artwork on its badge. Team notes are shared, so a Team notebook connects to its cloud folder before anyone writes in it.
 
 This fork’s `.env.production` defaults production builds to AIT, so the initial HTML contains the company title, manifest, and home-screen icon before JavaScript runs. An explicit `VITE_APP_IDENTITY=rivolo` in the build environment produces a Rivolo build. To preview the company build locally:
 
@@ -59,7 +61,7 @@ npm run build
 npm run preview
 ```
 
-Choose the identity before adding the app to the home screen. Browsers may keep an already installed icon or name until the app is added again. Each identity has its own manifest and icons, with a shared app ID on the same web address. The personal and company domains have separate browser storage.
+Choose the app icon before adding the app to the home screen. Browsers may keep an already installed icon or name until the app is added again. Each identity has its own manifest and icons, with a shared app ID on the same web address. The personal and company domains have separate browser storage.
 
 The installation URLs use `?identity=ait` or `?identity=rivolo`. They seed the identity in fresh browser storage; an Appearance preference already saved on that origin takes precedence.
 

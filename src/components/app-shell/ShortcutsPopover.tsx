@@ -1,3 +1,4 @@
+import { fixedWorkspacesEnabled } from '../../lib/deploymentPolicy'
 import { useEffect, useRef, type RefObject } from 'react'
 import { isApplePlatform } from '../../lib/device'
 
@@ -159,6 +160,19 @@ export default function ShortcutsPopover({
                   <span className="text-slate-400">-&gt;</span>
                   <span>Sync push</span>
                 </div>
+                {fixedWorkspacesEnabled() && (
+                  <div className="grid grid-cols-[auto_auto_1fr] items-center gap-2 font-semibold">
+                    <span className="flex items-center gap-1">
+                      <kbd className="kbd">{primaryModifierLabel}</kbd>
+                      <span className="text-slate-400">+</span>
+                      <kbd className="kbd">Shift</kbd>
+                      <span className="text-slate-400">+</span>
+                      <kbd className="kbd">.</kbd>
+                    </span>
+                    <span className="text-slate-400">-&gt;</span>
+                    <span>Switch workspace, then 1–3</span>
+                  </div>
+                )}
               </div>
             </div>
             <div className="space-y-2">

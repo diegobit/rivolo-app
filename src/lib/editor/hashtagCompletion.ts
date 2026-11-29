@@ -2,14 +2,18 @@ import { acceptCompletion, autocompletion, type CompletionSource } from '@codemi
 import { syntaxTree } from '@codemirror/language'
 import { Prec } from '@codemirror/state'
 import { EditorView, keymap, tooltips } from '@codemirror/view'
-import { findHashtagSuggestions } from '../hashtagRepository'
+import { getActiveWorkspaceProviders } from '../workspaceRuntime'
 import type { HashtagSuggestion } from '../hashtagIndex'
 import { countHashtags, normalizeNoteToken } from '../noteTokens'
 
 type SuggestionLoader = (prefix: string, excludeDayId: string) => Promise<HashtagSuggestion[]>
 const CODE_NODES = new Set(['InlineCode', 'FencedCode', 'CodeBlock', 'URL', 'Autolink'])
 
-export const createHashtagCompletionSource = (dayId: string, load: SuggestionLoader = findHashtagSuggestions): CompletionSource =>
+// Suggestions come from the notebook shown in the timeline.
+const findActiveHashtagSuggestions: SuggestionLoader = (prefix, excludeDayId) =>
+  getActiveWorkspaceProviders().hashtags.findHashtagSuggestions(prefix, excludeDayId)
+
+export const createHashtagCompletionSource = (dayId: string, load: SuggestionLoader = findActiveHashtagSuggestions): CompletionSource =>
   async (context) => {
     if (context.state.readOnly || context.view?.composing || !context.state.selection.main.empty || context.state.selection.ranges.length > 1) return null
     const match = context.matchBefore(/#[\p{L}\p{M}\p{N}_/-]+/u)

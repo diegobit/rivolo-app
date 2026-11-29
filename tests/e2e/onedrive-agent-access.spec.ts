@@ -29,6 +29,8 @@ test('OneDrive Agent access follows the daily folder and revokes before changing
     }
     if (path === '/v1.0/me/drive/root:/Another%20test%20notebook') return route.fulfill({ status: 403 })
     if (path === `/v1.0${folderAddress}/children`) return route.fulfill({ json: { value: [] } })
+    // The notebook folder's parent, read to record which folders contain it.
+    if (path === '/v1.0/drives/fixture-drive/items/root') return route.fulfill({ json: { id: 'root', name: 'root', folder: {}, parentReference: { driveId: 'fixture-drive' } } })
     throw new Error(`Unexpected browser Graph route: ${path}`)
   })
   const activate = async (name: string) => {
@@ -116,7 +118,10 @@ test('OneDrive Agent access follows the daily folder and revokes before changing
   await page.goto('/privacy')
   await expect(page.getByText(/Microsoft's Files.ReadWrite.All permission/)).toBeVisible()
   await page.goto('/settings')
-  await activate('Rivolo')
+  const rivoloIcon = page.getByRole('radio', { name: 'Rivolo', exact: true })
+  if (testInfo.project.name === 'webkit-mobile') await rivoloIcon.tap()
+  else await rivoloIcon.click()
+  await expect(rivoloIcon).toBeChecked()
   await page.goto('/privacy')
   await expect(page.getByText(/Microsoft's Files.ReadWrite.All permission/)).toBeVisible()
   await checkWidth()

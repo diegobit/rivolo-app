@@ -6,6 +6,8 @@ import { EditorSelection } from '@codemirror/state'
 import BottomTrayPortal from '../components/BottomTrayPortal'
 import DayEditorCard from '../components/timeline/DayEditorCard'
 import EmptyStateHero from '../components/timeline/EmptyStateHero'
+import { Link } from 'react-router-dom'
+import type { AppIdentity } from '../lib/appIdentity'
 import AppLogo from '../components/AppLogo'
 import ChatMessageList from '../components/timeline/ChatMessageList'
 import { isIOS, isPrimaryModifierPressed, preferredScrollBehavior, prefersReducedMotion } from '../lib/device'
@@ -27,7 +29,11 @@ import { addDays, formatHumanDate, getTodayId, parseDayId } from '../lib/dates'
 import { SEARCH_FILTER_LABELS } from '../lib/searchFilters'
 import { debugLog, startDebugTimer } from '../lib/debugLogs'
 import type { Day, DaySearchResult, SearchFilter } from '../lib/dayRepository'
-import { appendToDay, searchDays } from '../lib/dayRepository'
+import { assertWorkspaceTakesNotes, getActiveWorkspaceStorage, getWorkspaceProviders, registerWorkspaceLeaveHook, useWorkspaceStore, workspaceRoleOf } from '../lib/workspaceRuntime'
+import { startOneDriveSetup } from '../lib/workspaceSetup'
+import { claimPrimaryTabForSync } from '../lib/tabSyncCoordinator'
+import { fixedWorkspacesEnabled, teamNotebookDefault } from '../lib/deploymentPolicy'
+import { rememberWorkspaceScroll, takeWorkspaceDayRequest, takeWorkspaceScroll } from '../lib/workspacePresentation'
 import { searchDaysInMemory } from '../lib/notesCore'
 import { useSearchAuthors } from './timeline/useSearchAuthors'
 import { buttonPrimary } from '../lib/ui'
@@ -523,8 +529,25 @@ export default function Timeline() {
   const loadDay = useDaysStore((state) => state.loadDay)
   const patchDayContent = useDaysStore((state) => state.patchDayContent)
   const updateDayContent = useDaysStore((state) => state.updateDayContent)
-  const moveDayDate = useDaysStore((state) => state.moveDayDate)
-  const deleteDay = useDaysStore((state) => state.deleteDay)
+  const moveDayDateInStore = useDaysStore((state) => state.moveDayDate)
+  const deleteDayInStore = useDaysStore((state) => state.deleteDay)
+  // Each Timeline instance edits only the notebook it was mounted for; the
+  // route remounts it when another workspace is shown.
+  const [workspace] = useState(getActiveWorkspaceStorage)
+  const workspaceContextDays = getWorkspaceProviders(workspace.id).llmContext.buildContextDays
+  const updateWorkspaceDayContent = useCallback(
+    (dayId: string, content: string, generation?: number) =>
+      updateDayContent(dayId, content, generation, workspace.id),
+    [updateDayContent, workspace.id],
+  )
+  const moveDayDate = useCallback(
+    (fromDayId: string, toDayId: string) => moveDayDateInStore(fromDayId, toDayId, workspace.id),
+    [moveDayDateInStore, workspace.id],
+  )
+  const deleteDay = useCallback(
+    (dayId: string) => deleteDayInStore(dayId, workspace.id),
+    [deleteDayInStore, workspace.id],
+  )
   const loadSettings = useSettingsStore((state) => state.loadSettings)
   const appIdentity = useSettingsStore((state) => state.appIdentity)
   const llmProvider = useSettingsStore((state) => state.provider)
@@ -553,7 +576,11 @@ export default function Timeline() {
   const setChatSending = useUIStore((state) => state.setChatSending)
   const setTimelineEmpty = useUIStore((state) => state.setTimelineEmpty)
   const messages = useChatStore((state) => state.messages)
-  const setMessages = useChatStore((state) => state.setMessages)
+  const setWorkspaceMessages = useChatStore((state) => state.setWorkspaceMessages)
+  const setMessages = useCallback(
+    (next: Parameters<typeof setWorkspaceMessages>[1]) => setWorkspaceMessages(workspace.id, next),
+    [setWorkspaceMessages, workspace.id],
+  )
 
   // Mode-specific Input State
   const [searchText, setSearchText] = useState('')
@@ -626,8 +653,8 @@ export default function Timeline() {
 
   const handleAutoPush = useCallback(async () => {
     if (!canSync || !navigator.onLine) return
-    scheduleAutoPushToSync()
-  }, [canSync])
+    scheduleAutoPushToSync(workspace.id)
+  }, [canSync, workspace.id])
 
   const clearDateError = useCallback((dayId: string) => {
     setDateErrors((state) => {
@@ -667,8 +694,9 @@ export default function Timeline() {
     scheduleSave,
     setPendingSaveContent,
   } = useDaySaveQueue({
+    workspace,
     canSync,
-    updateDayContent,
+    updateDayContent: updateWorkspaceDayContent,
     onAutoPush: handleAutoPush,
     onDaySaved: handleDaySaved,
   })
@@ -707,6 +735,17 @@ export default function Timeline() {
     [hiddenDeleteDayIds, searchResults],
   )
   const hasNoNotes = !loading && !loadError && visibleDays.length === 0
+  // Local loads, such as a workspace switch, usually finish before a notice
+  // would help; show it only when loading takes a moment.
+  const [showLoadingNotice, setShowLoadingNotice] = useState(false)
+  useEffect(() => {
+    if (!loading) {
+      setShowLoadingNotice(false)
+      return
+    }
+    const timer = window.setTimeout(() => setShowLoadingNotice(true), 300)
+    return () => window.clearTimeout(timer)
+  }, [loading])
 
   // Keep the card's contents intact while it fades out; timeline highlighting
   // and search requests still depend on the current mode.
@@ -1002,7 +1041,7 @@ export default function Timeline() {
               filter: searchFilter,
               author: { name: searchAuthor, byDay: authorData.byDay },
             })
-          : await searchDays(searchQuery, { filter: searchFilter })
+          : await workspace.days.searchDays(searchQuery, { filter: searchFilter })
         if (cancelled) return
         // view.hasFocus is false whenever the window is unfocused, which is
         // exactly when pending edits are saved (switching apps mid-edit), so
@@ -1033,17 +1072,24 @@ export default function Timeline() {
     // savedNotesRevision re-runs the search once an edited note is saved;
     // searchResultMode, so switching Days/Lines never shows a kept day's stale lines;
     // remoteRefreshVersion, so OneDrive pulls refresh visible results.
-  }, [mode, remoteRefreshVersion, savedNotesRevision, searchFilter, searchQuery, searchResultMode, searchAuthor, authorData, authorLoading, authorFailed])
+  }, [mode, remoteRefreshVersion, savedNotesRevision, searchFilter, searchQuery, searchResultMode, searchAuthor, authorData, authorLoading, authorFailed, workspace.days])
 
   // --- Handlers ---
 
+  // Whether this notebook may take new notes; set below once Team's binding
+  // is known (an unconnected Team notebook takes none).
+  const teamNeedsConnectionRef = useRef(false)
+  const canCreateDay = useCallback(() => !teamNeedsConnectionRef.current, [])
+
   const handleChatInsertNote = useCallback(
     async (targetDay: string, text: string) => {
-      await appendToDay(targetDay, text)
+      if (teamNeedsConnectionRef.current) throw new Error('Connect the Team notebook before adding notes to it.')
+      await assertWorkspaceTakesNotes(workspace.id)
+      await workspace.days.appendToDay(targetDay, text)
       await loadTimeline()
       await handleAutoPush()
     },
-    [handleAutoPush, loadTimeline],
+    [handleAutoPush, loadTimeline, workspace],
   )
 
   const { sending, chatError, handleChatSend, handleChatInsert, handleNewChat } = useTimelineChat({
@@ -1056,6 +1102,7 @@ export default function Timeline() {
     chatPanelOpen,
     setChatPanelOpen,
     onInsertNote: handleChatInsertNote,
+    buildContextDays: workspaceContextDays,
   })
 
   useEffect(() => {
@@ -1217,6 +1264,7 @@ export default function Timeline() {
         focusScroll?: boolean
       },
     ) => {
+      if (teamNeedsConnectionRef.current) return
       const { focusPosition = 'end', scrollBlock = 'center', focusScroll = true } = options ?? {}
       const focusOwner = document.activeElement
       const canFocusEditor = () => {
@@ -1340,6 +1388,7 @@ export default function Timeline() {
     days,
     editorRefs,
     loadDay,
+    canCreateDay,
     pinDayForEditorMount,
     revealDay,
     setHighlightedQuote,
@@ -1348,9 +1397,135 @@ export default function Timeline() {
     setMode,
   })
 
+  // Leaving this notebook remembers where it was; reopening it returns there,
+  // unless a source tag in All asked for a specific day.
+  const restoredWorkspacePosition = useRef(false)
+  const timelineUnmounted = useRef(false)
+  useEffect(() => {
+    timelineUnmounted.current = false
+    return () => { timelineUnmounted.current = true }
+  }, [])
+  const saveWorkspacePosition = useCallback(() => {
+    // The first day still below the header anchors the position.
+    const visible = [...dayRefs.current.entries()]
+      .map(([dayId, node]) => ({ dayId, top: node.getBoundingClientRect().top, bottom: node.getBoundingClientRect().bottom }))
+      .filter((entry) => entry.bottom > 80)
+      .sort((left, right) => left.top - right.top)[0]
+    rememberWorkspaceScroll(workspace.id, { y: window.scrollY, dayId: visible?.dayId ?? null, offset: visible?.top ?? 0 })
+  }, [workspace.id])
+  useEffect(() => registerWorkspaceLeaveHook((workspaceId) => {
+    if (workspaceId === workspace.id) saveWorkspacePosition()
+  }), [saveWorkspacePosition, workspace.id])
+  // Leaving the timeline any other way, such as opening Settings, also keeps
+  // the position; layout cleanup still sees the cards in place.
+  useLayoutEffect(() => () => {
+    // Only once this notebook has shown its own position (not during the
+    // development double mount, which would save the top of an empty page).
+    if (!timelineUnmounted.current && restoredWorkspacePosition.current) saveWorkspacePosition()
+  }, [saveWorkspacePosition])
+  const daysLoaded = useDaysStore((state) => state.loaded)
+  useEffect(() => {
+    if (!daysLoaded || loading || restoredWorkspacePosition.current) return
+    restoredWorkspacePosition.current = true
+    const requestedDayId = takeWorkspaceDayRequest(workspaceRoleOf(useWorkspaceStore.getState().registry, workspace.id))
+    // Always consume the saved position so a stale one never applies later.
+    const savedPosition = takeWorkspaceScroll(workspace.id)
+    const position = requestedDayId ? null : savedPosition
+    const dayId = requestedDayId ?? position?.dayId ?? null
+    if (!dayId) {
+      // A workspace opened for the first time in this tab starts at the top.
+      if (useWorkspaceStore.getState().status === 'ready') {
+        requestAnimationFrame(() => window.scrollTo(0, position?.y ?? 0))
+      }
+      return
+    }
+    void (async () => {
+      if (!days.some((day) => day.dayId === dayId)) {
+        // Only an existing day is opened; this never creates one.
+        if (!(await workspace.days.getDay(dayId)) || timelineUnmounted.current) {
+          if (position && !timelineUnmounted.current) window.scrollTo(0, position.y)
+          return
+        }
+        await loadDay(dayId, workspace.id)
+        if (timelineUnmounted.current) return
+      }
+      if (position) {
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          const node = dayRefs.current.get(dayId)
+          if (node) window.scrollBy(0, node.getBoundingClientRect().top - position.offset)
+          else window.scrollTo(0, position.y)
+        }))
+        return
+      }
+      pinDayForEditorMount(dayId, 'citation')
+      // Let the editors above the day finish laying out before centring it.
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (!timelineUnmounted.current) revealDay(dayId, undefined, 'center', false, 'auto')
+      }))
+    })()
+  }, [days, daysLoaded, loadDay, loading, pinDayForEditorMount, revealDay, workspace])
+
   const handleRetryLoad = useCallback(() => {
     void loadTimeline()
   }, [loadTimeline])
+
+  // AIT: an empty notebook without sync offers one Microsoft sign-in that
+  // sets up Personal and, when the deployment names it, the Team folder.
+  // Whether it applies depends only on this notebook, so the hero never opens
+  // the other workspace's database; the setup plans both when it starts.
+  const workspaceRole = workspaceRoleOf(useWorkspaceStore.getState().registry, workspace.id)
+  // This notebook's own sync binding; undefined until read.
+  const [ownProvider, setOwnProvider] = useState<string | null | undefined>(() => (fixedWorkspacesEnabled() ? undefined : null))
+  const [setupBusy, setSetupBusy] = useState(false)
+  const [setupError, setSetupError] = useState<string | null>(null)
+  useEffect(() => {
+    if (!fixedWorkspacesEnabled()) return
+    let cancelled = false
+    void getWorkspaceProviders(workspace.id).sync.getActiveProviderId().then(
+      (provider) => { if (!cancelled) setOwnProvider(provider) },
+      () => { if (!cancelled) setOwnProvider(null) },
+    )
+    return () => { cancelled = true }
+  }, [workspace])
+  const setupApplies = ownProvider === undefined ? null
+    : !ownProvider && (workspaceRole === 'personal' || (workspaceRole === 'team' && Boolean(teamNotebookDefault())))
+  // The hero holds its buttons until this is known, so a tap on Start Today
+  // never lands on Connect OneDrive when the answer arrives mid-tap.
+  const setupPlanKnown = setupApplies !== null
+  // Team notes are shared: an unconnected Team notebook takes no new notes.
+  // One that already holds local notes stays editable and asks to connect;
+  // an expired sign-in keeps its binding, so it stays editable too.
+  const teamUnsynced = fixedWorkspacesEnabled() && workspaceRole === 'team' && ownProvider === null
+  const teamNeedsConnection = teamUnsynced && hasNoNotes
+  // Writes are refused until Team's binding is known to exist, including
+  // while the timeline or the binding is still loading.
+  const teamWriteBlocked = fixedWorkspacesEnabled() && workspaceRole === 'team' && !ownProvider && visibleDays.length === 0
+  teamNeedsConnectionRef.current = teamWriteBlocked
+  // In the AIT build the wordmark follows the open workspace: Personal is
+  // Rivolo, Team is Rivolo × AIT. The app icon is a separate device choice.
+  const heroBrand: AppIdentity = fixedWorkspacesEnabled() ? (workspaceRole === 'team' ? 'ait' : 'rivolo') : appIdentity
+  const handleConnectOneDrive = useCallback(() => {
+    setSetupError(null)
+    if (!navigator.onLine) {
+      setSetupError('Connect to the internet to sign in to OneDrive.')
+      return
+    }
+    const blocked = claimPrimaryTabForSync()
+    if (blocked) {
+      setSetupError(blocked)
+      return
+    }
+    setSetupBusy(true)
+    void startOneDriveSetup(workspace.id).catch((error: unknown) => {
+      setSetupBusy(false)
+      setSetupError(error instanceof Error ? error.message : 'Could not open Microsoft sign-in.')
+    })
+  }, [workspace.id])
+  const oneDriveSetup = setupApplies ? {
+    busy: setupBusy,
+    error: setupError,
+    onConnect: handleConnectOneDrive,
+  } : null
 
   const handleEmptyCta = useCallback(() => {
     if (!prefersReducedMotion()) {
@@ -2073,7 +2248,7 @@ export default function Timeline() {
         </p>
       )}
       {/* Loading States */}
-      {loading && (
+      {showLoadingNotice && (
         <section className="rounded-2xl border border-dashed border-slate-200 bg-white/60 p-6 text-sm text-slate-500">
           Loading days...
         </section>
@@ -2086,6 +2261,16 @@ export default function Timeline() {
           buttonPrimaryClassName={buttonPrimary}
           onStartToday={handleEmptyCta}
           heroLogoRef={heroLogoRef}
+          brand={heroBrand}
+          copy={fixedWorkspacesEnabled() ? (workspaceRole === 'team' ? 'team' : 'personal') : appIdentity === 'ait' ? 'team' : 'rivolo'}
+          requireConnection={teamNeedsConnection}
+          setupNote={workspaceRole === 'team'
+            ? 'Team notes are shared, so they sync before you write.'
+            : workspaceRole === 'personal' && teamNotebookDefault()
+              ? 'Connects your Personal and Team notebooks with one Microsoft sign-in.'
+              : null}
+          oneDriveSetup={oneDriveSetup}
+          actionsReady={setupPlanKnown}
         />
       )}
 
@@ -2143,6 +2328,17 @@ export default function Timeline() {
             onToggleTodo={handleToggleMatchedLineTodo}
           />
         </div>
+      )}
+
+      {teamUnsynced && !loading && !hasNoNotes && !hasSearchIntent && (
+        <Link
+          role="status"
+          to="/settings#settings-sync"
+          className="mx-3 mb-3 flex min-h-11 items-center gap-2 rounded-xl border border-[var(--theme-warning-border)] bg-[var(--theme-warning-soft)] px-3 py-2 text-sm text-[var(--theme-warning-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--theme-accent-rgb)/0.42)] sm:mx-0"
+        >
+          <span className="min-w-0 flex-1">Team notes stay on this device until you connect the Team notebook.</span>
+          <span className="shrink-0 font-semibold underline">Connect</span>
+        </Link>
       )}
 
       {!loading && !hasNoNotes && !showMatchedLineResults && activeItems.length > 0 && (
@@ -2539,7 +2735,7 @@ export default function Timeline() {
                 {/* The wordmark sits at the top of the chat scroller: pinned at the top
                     when the thread is short, scrolling upward when the thread gets long. */}
                 <div className="mt-2 mb-auto flex h-16 shrink-0 items-center justify-center">
-                  <AppLogo identity={appIdentity} size="brand" />
+                  <AppLogo identity={heroBrand} size="brand" />
                 </div>
                 <ChatMessageList
                   messages={messages}

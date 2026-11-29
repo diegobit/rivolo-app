@@ -1,6 +1,6 @@
 import { runAtomicDatabaseMutation, flushDatabaseSave } from './db'
 import { listAllDays } from './dayRepository'
-import { createDailySync, type DailySyncDriver } from './dailySync'
+import { createDailySync, type DailySyncDriver, type DailySyncStorage } from './dailySync'
 import { getDayChange, getNotebookProgress, listDirtyDays, writeDayInDatabase, writeDailyStateInDatabase, type NotebookTarget } from './dailySyncState'
 import { exportMarkdownFromDb, saveRollbackBackup } from './importExport'
 import { encodeNotebookDay, decodeNotebookDay, splitNotebookDays, type DailyRemoteFile } from './notebookDays'
@@ -12,6 +12,7 @@ import { executeSql, queryFirstRow, type RivoloDatabase } from './sqliteRuntime'
 import { getJsonSetting } from './settingsRepository'
 import { markSyncLocalDirty } from './syncDirty'
 import { getSyncState, SYNC_PROVIDER_LABELS } from './syncState'
+import { lazy } from './lazy'
 import type { SyncPullOptions } from './sync'
 
 export type LegacySource = { ref: string; revision: string; download: () => Promise<string> }
@@ -39,7 +40,51 @@ type CloudNotebook<File extends DailyRemoteFile, State extends Context> = {
   remote: Omit<DailySyncDriver<File>, 'provider' | 'assertTarget' | 'assertTargetInDatabase' | 'accountName' | 'updateSummary'>
 }
 
-export function createCloudDailyNotebook<File extends DailyRemoteFile, State extends Context>(config: CloudNotebook<File, State>) {
+export type CloudDailyStorage = {
+  runAtomicDatabaseMutation: typeof runAtomicDatabaseMutation
+  flushDatabaseSave: typeof flushDatabaseSave
+  listAllDays: typeof listAllDays
+  getDayChange: typeof getDayChange
+  getNotebookProgress: typeof getNotebookProgress
+  listDirtyDays: typeof listDirtyDays
+  exportMarkdownFromDb: typeof exportMarkdownFromDb
+  saveRollbackBackup: typeof saveRollbackBackup
+  getPendingEditorDayIds: typeof getPendingEditorDayIds
+  getJsonSetting: typeof getJsonSetting
+  markSyncLocalDirty: typeof markSyncLocalDirty
+  getSyncState: typeof getSyncState
+  flushDailyEvents: typeof flushDailyEvents
+  startCloudDailyEvents: typeof startCloudDailyEvents
+  // Omitted for LEGACY, which keeps the engine's module-bound storage.
+  dailySyncStorage?: DailySyncStorage
+}
+
+const legacyCloudStorage: CloudDailyStorage = {
+  runAtomicDatabaseMutation: lazy(() => runAtomicDatabaseMutation),
+  flushDatabaseSave: lazy(() => flushDatabaseSave),
+  listAllDays: lazy(() => listAllDays),
+  getDayChange: lazy(() => getDayChange),
+  getNotebookProgress: lazy(() => getNotebookProgress),
+  listDirtyDays: lazy(() => listDirtyDays),
+  exportMarkdownFromDb: lazy(() => exportMarkdownFromDb),
+  saveRollbackBackup: lazy(() => saveRollbackBackup),
+  getPendingEditorDayIds: lazy(() => getPendingEditorDayIds),
+  getJsonSetting: lazy(() => getJsonSetting),
+  markSyncLocalDirty: lazy(() => markSyncLocalDirty),
+  getSyncState: lazy(() => getSyncState),
+  flushDailyEvents: lazy(() => flushDailyEvents),
+  startCloudDailyEvents: lazy(() => startCloudDailyEvents),
+}
+
+export function createCloudDailyNotebook<File extends DailyRemoteFile, State extends Context>(
+  config: CloudNotebook<File, State>,
+  storage: CloudDailyStorage = legacyCloudStorage,
+) {
+  const {
+    runAtomicDatabaseMutation, flushDatabaseSave, listAllDays, getDayChange, getNotebookProgress, listDirtyDays,
+    exportMarkdownFromDb, saveRollbackBackup, getPendingEditorDayIds, getJsonSetting, markSyncLocalDirty,
+    getSyncState, flushDailyEvents, startCloudDailyEvents, dailySyncStorage,
+  } = storage
   const { provider } = config
   const key = `${provider}.dailyNotebook`
   const label = SYNC_PROVIDER_LABELS[provider]
@@ -70,7 +115,7 @@ export function createCloudDailyNotebook<File extends DailyRemoteFile, State ext
     accountName: async () => (await config.readContext()).accountName,
     updateSummary: config.updateSummary,
     durablePending: true,
-  })
+  }, dailySyncStorage)
   const getTarget = async (context?: Context) => {
     const [current, migration] = await Promise.all([context ?? config.readContext(), readMigration()])
     return matches(current, migration) ? migration!.target : null

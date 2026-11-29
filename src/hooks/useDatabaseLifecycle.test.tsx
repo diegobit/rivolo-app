@@ -11,6 +11,7 @@ vi.mock('../lib/db', () => ({
     return true
   }),
   flushDatabaseSave: vi.fn(async () => undefined),
+  listWorkspaceDatabaseRuntimes: vi.fn(() => []),
   warmDatabaseForVisiblePage: vi.fn(async () => {
     lifecycle.calls.push('warm')
     return {}

@@ -19,6 +19,8 @@ export type SyncProviderSummary = {
 }
 
 type SyncSectionProps = {
+  // Inside a workspace row, the provider list renders without its own card.
+  embedded?: boolean
   activeProvider: SyncProviderId | null
   provider: SyncProviderId
   summaries: Record<SyncProviderId, SyncProviderSummary>
@@ -34,6 +36,8 @@ type SyncSectionProps = {
   onMigrate?: () => Promise<void>
   onMigrateAgent?: () => Promise<void>
   openRequest?: number
+  // The rows to offer; Team's unconnected row offers OneDrive separately.
+  providers?: readonly SyncProviderId[]
   // Progressive disclosure: each force button renders only while its
   // operation is actually blocked, next to the message explaining why.
   showForcePull: boolean
@@ -63,6 +67,7 @@ const inputClass =
   'min-h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2 text-base outline-none transition focus:border-slate-400'
 
 export default function SyncSection({
+  embedded = false,
   activeProvider,
   provider,
   summaries,
@@ -78,6 +83,7 @@ export default function SyncSection({
   onMigrate,
   onMigrateAgent,
   openRequest = 0,
+  providers = SYNC_PROVIDER_IDS,
   showForcePull,
   showForcePush,
   onProviderChange,
@@ -177,7 +183,7 @@ export default function SyncSection({
 
   const renderProviderRows = () => (
     <div className="space-y-2">
-      {SYNC_PROVIDER_IDS.map((id) => {
+      {providers.map((id) => {
         const rowSummary = summaries[id]
         const isSelected = id === provider
         const rowLabel = SYNC_PROVIDER_LABELS[id]
@@ -368,7 +374,8 @@ export default function SyncSection({
                   <AgentAccessPanel {...agentAccess} provider={provider} advanced={advanced} />
                 )}
 
-                {summary.connected && (
+                {/* An expired sign-in can still be detached from this notebook. */}
+                {(summary.connected || activeProvider === id) && (
                   <button
                     className={`${buttonDangerQuiet} -ml-3 min-h-11 text-left`}
                     type="button"
@@ -395,6 +402,14 @@ export default function SyncSection({
   )
 
   return (
+    embedded ? (
+      <div className="space-y-2">
+        <p className="text-xs text-slate-500">
+          Only the active provider syncs this notebook. Connected providers remain available when you switch.
+        </p>
+        {renderProviderRows()}
+      </div>
+    ) : (
     <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
       <div>
         <h2 className="text-lg font-bold text-slate-700">Cloud sync</h2>
@@ -405,5 +420,6 @@ export default function SyncSection({
 
       <div className="mt-4">{renderProviderRows()}</div>
     </section>
+    )
   )
 }

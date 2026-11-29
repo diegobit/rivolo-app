@@ -52,7 +52,7 @@ beforeEach(async () => {
   ensureDatabaseSchema(dbMock.db)
   graph = createGraphFixture()
   vi.stubGlobal('fetch', graph.fetch)
-  await (await import('./oneDriveState')).updateOneDriveState({ connected: true, accountId: 'alice', accountName: 'Alice', filePath: '/Rivolo', folderId: graph.folder, migrationStatus: 'complete' })
+  await (await import('./oneDriveState')).updateOneDriveState({ connected: true, accountId: 'alice', accountName: 'Alice', filePath: '/Rivolo', folderId: graph.folder, folderAncestors: [], migrationStatus: 'complete' })
 })
 afterEach(() => { dbMock.db?.close(); vi.unstubAllGlobals() })
 

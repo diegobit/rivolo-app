@@ -29,19 +29,30 @@ const SETUP_NOTICES: Record<SetupNoticeId, SetupNotice> = {
   },
 }
 
+// Personal stays on the device by default, so the AIT workspaces only remind
+// people to connect the shared Team notebook.
+const TEAM_SYNC_NOTICE: SetupNotice = {
+  id: 'sync',
+  title: "Team notebook isn't connected",
+  description: 'Connect it to share notes with your team.',
+  settingsSectionId: 'settings-sync',
+}
+
 type GetSetupNoticesOptions = {
   aiNeedsSetup: boolean
   syncNeedsSetup: boolean
   dismissed: DismissedSetupNotices
+  syncNotice?: 'default' | 'team'
 }
 
 export const getSetupNotices = ({
   aiNeedsSetup,
   syncNeedsSetup,
   dismissed,
+  syncNotice = 'default',
 }: GetSetupNoticesOptions): SetupNotice[] => {
   const notices: SetupNotice[] = []
   if (aiNeedsSetup && !dismissed.ai) notices.push(SETUP_NOTICES.ai)
-  if (syncNeedsSetup && !dismissed.sync) notices.push(SETUP_NOTICES.sync)
+  if (syncNeedsSetup && !dismissed.sync) notices.push(syncNotice === 'team' ? TEAM_SYNC_NOTICE : SETUP_NOTICES.sync)
   return notices
 }

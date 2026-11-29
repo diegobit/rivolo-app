@@ -1,9 +1,14 @@
-import { startOneDriveAuth } from '../../lib/oneDriveAuth'
 import { useState } from 'react'
-import { startDropboxAuth } from '../../lib/dropbox'
-import { prepareGoogleDriveAuth, startGoogleDriveAuth } from '../../lib/googleDriveAuth'
 import { isImportSafetyError } from '../../lib/importExport'
-import { disconnectProvider, type SyncProviderId } from '../../lib/sync'
+import type { SyncProviderId } from '../../lib/sync'
+import {
+  getActiveWorkspaceId,
+  getWorkspaceProviders,
+  isActiveWorkspace,
+  isProviderAccountSharedWithOtherWorkspace,
+} from '../../lib/workspaceRuntime'
+import { prepareGoogleDriveAuth } from '../../lib/googleDriveAuth'
+import { discardOneDriveSetup } from '../../lib/workspaceSetup'
 import { SYNC_PROVIDER_LABELS } from '../../lib/syncState'
 import { claimPrimaryTabForSync } from '../../lib/tabSyncCoordinator'
 import { blockedPushMessage, pullFromSyncAndRefresh, pushToSyncAndRefresh, recordSyncAttention } from '../../store/syncActions'
@@ -72,26 +77,34 @@ export const useSyncProviderActions = ({
       return
     }
     if (!requireSafeSyncTab()) return
+    // Sign-in completes into the notebook shown now, even after a redirect,
+    // and into that workspace's own credential.
+    const workspaceId = getActiveWorkspaceId()
+    const { oneDriveAuth, dropboxAuth, googleDriveAuth, sync } = getWorkspaceProviders(workspaceId)
 
     if (provider === 'onedrive') {
-      void startOneDriveAuth().catch((error) => {
+      // A sign-in from Settings never completes an earlier first-run setup.
+      discardOneDriveSetup()
+      void oneDriveAuth.startOneDriveAuth().catch((error) => {
         setStatus(error instanceof Error ? error.message : 'OneDrive connect failed.')
       })
       return
     }
 
     if (provider === 'dropbox') {
-      void startDropboxAuth().catch((error) => {
+      void dropboxAuth.startDropboxAuth().catch((error) => {
         setStatus(error instanceof Error ? error.message : 'Dropbox connect failed.')
       })
       return
     }
 
     try {
-      void startGoogleDriveAuth()
+      void googleDriveAuth.startGoogleDriveAuth()
         .then(async () => {
+          await sync.setActiveProviderId('google-drive')
+          if (!isActiveWorkspace(workspaceId)) return
           await loadProviderStates()
-          await setActiveProvider('google-drive')
+          await loadSyncState()
           setStatus('Google Drive connected and activated.')
           await onConnected?.()
         })
@@ -108,7 +121,9 @@ export const useSyncProviderActions = ({
     setStatus(null)
     if (!requireSafeSyncTab()) return
     try {
-      await disconnectProvider(provider)
+      const workspaceId = getActiveWorkspaceId()
+      const keepGrant = provider === 'google-drive' && await isProviderAccountSharedWithOtherWorkspace(workspaceId, provider)
+      await getWorkspaceProviders(workspaceId).sync.disconnectProvider(provider, { keepGrant })
       await loadProviderStates()
       await loadSyncState()
       setStatus(`${label} disconnected.`)

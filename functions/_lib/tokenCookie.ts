@@ -153,3 +153,24 @@ export const validateMutationRequest = (request: Request, allowedOrigins: string
   }
   return null
 }
+
+// Each workspace keeps its own provider credential. The original notebook
+// keeps the base cookie name; another workspace names its slot in this header.
+export const CONNECTION_HEADER = 'X-Rivolo-Connection'
+const CONNECTION_SLOT = /^[A-Za-z0-9_-]{1,64}$/
+
+// '' is the original notebook's slot.
+export const isConnectionSlot = (value: unknown): value is string =>
+  value === '' || (typeof value === 'string' && CONNECTION_SLOT.test(value))
+
+export const cookieConfigForSlot = (config: CookieConfig, slot: string): CookieConfig =>
+  slot ? { ...config, name: `${config.name}__${slot}` } : config
+
+// The cookie config for the slot this request names, or a 400 response.
+export const requestCookieConfig = (request: Request, config: CookieConfig): CookieConfig | Response => {
+  const slot = request.headers.get(CONNECTION_HEADER) ?? ''
+  if (!isConnectionSlot(slot)) {
+    return jsonResponse({ code: 'INVALID_REQUEST', message: 'Invalid sync connection.' }, 400)
+  }
+  return cookieConfigForSlot(config, slot)
+}

@@ -18,10 +18,25 @@ const syncActions = vi.hoisted(() => ({
   recordBlockedPush: vi.fn(),
   recordSyncAttention: vi.fn(),
   clearSyncIssue: vi.fn(),
+  catchUpInactiveWorkspaces: vi.fn(async () => undefined),
 }))
 
 vi.mock('../../lib/tabSyncCoordinator', () => coordinator)
 vi.mock('../../store/syncActions', () => syncActions)
+// The hook reads the shown notebook's providers; this test runs one notebook.
+vi.mock('../../lib/workspaceRuntime', async () => {
+  const sync = await import('../../lib/sync')
+  const oneDriveState = await import('../../lib/oneDriveState')
+  const oneDriveEvents = await import('../../lib/oneDriveEvents')
+  const editor = await import('../../lib/pendingEditorSaves')
+  return {
+    useWorkspaceStore: (selector: (state: { activeId: string }) => unknown) => selector({ activeId: 'legacy' }),
+    getWorkspaceProviders: () => ({ sync, oneDriveState, oneDriveEvents, dropbox: {}, googleDrive: {} }),
+    getWorkspaceStorage: () => ({ editor }),
+    isActiveWorkspace: () => true,
+    assertWorkspaceCanSync: async () => undefined,
+  }
+})
 
 describe('useAutoSync tab coordination', () => {
   beforeEach(() => {
