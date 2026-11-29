@@ -579,82 +579,7 @@ export default function Settings() {
     return () => window.cancelAnimationFrame(frame)
   }, [initialLoadDone, location.hash, location.key, syncOpenRequest])
 
-  return (
-    <div className="space-y-4">
-      <div className="space-y-4">
-        <header className="flex items-center justify-between px-3 pt-1">
-          <h1 className="text-2xl font-bold tracking-normal text-slate-700">Settings</h1>
-          <SegmentedControl
-            options={[
-              { value: 'basic', label: 'Basic' },
-              { value: 'advanced', label: 'Advanced' },
-            ]}
-            value={settingsView}
-            onChange={(next) => {
-              void updateSettingsView(next)
-            }}
-          />
-        </header>
-
-        {(oauthPending.view.state === 'pending' ||
-          oauthPending.view.state === 'restart' ||
-          oauthPending.view.state === 'error') && (
-          <McpOAuthPendingBanner
-            view={oauthPending.view}
-            onContinue={oauthPending.continueNow}
-            onCancel={oauthPending.cancel}
-            onRetry={() => {
-              void oauthPending.load()
-            }}
-          />
-        )}
-
-        {initialLoadDone &&
-          attentionItems.map((item) => (
-            <AttentionBanner
-              key={item.id}
-              item={item}
-              onOpen={() => {
-                if (item.settingsSectionId === 'settings-sync') openSyncPanel(item.syncProvider ?? activeProvider)
-                window.requestAnimationFrame(() => scrollToSection(item.settingsSectionId))
-              }}
-              onDismiss={
-                item.dismissibleSetupNoticeId
-                  ? () => {
-                      void dismissSetupNotice(item.dismissibleSetupNoticeId!).catch((error) => {
-                        console.error('[Setup reminder dismissal failed]', error)
-                      })
-                    }
-                  : undefined
-              }
-            />
-          ))}
-      </div>
-
-      <div id="settings-ai" className="mx-3 scroll-mt-2 sm:mx-0 sm:scroll-mt-20">
-        <LlmSection
-          provider={provider}
-          providerSettings={providerSettings}
-          llmSecrets={llmSecrets}
-          aiLanguage={aiLanguage}
-          allowWebSearch={allowWebSearch}
-          settingsError={settingsError}
-          advanced={showAdvanced}
-          onSelectProvider={selectProvider}
-          onSaveProviderSettings={saveProviderSettings}
-          onSaveProviderKey={saveProviderKey}
-          onClearProviderKey={clearProviderKey}
-          onFollowLanguage={() => {
-            void updateAiLanguage('follow')
-          }}
-          onAiLanguageChange={(value) => {
-            const nextValue = value.trim()
-            void updateAiLanguage(nextValue || 'follow')
-          }}
-          onAllowWebSearchChange={updateAllowWebSearch}
-        />
-      </div>
-
+  const syncBlock = (
       <div id="settings-sync" className="mx-3 scroll-mt-2 sm:mx-0 sm:scroll-mt-20">
         {(() => {
           const syncSection = (
@@ -725,7 +650,7 @@ export default function Settings() {
           return (
             <WorkspacesSection
               refreshKey={`${syncing}:${activeSyncStatus.lastSyncAt ?? ''}:${activeProvider ?? ''}`}
-              teamSetup={workspaceView === 'team' && !activeProvider && teamDefault
+              teamSetup={workspaceView === 'team' && !activeProvider
                 ? <TeamNotebookSetup notebook={teamDefault} online={online} />
                 : undefined}
             >
@@ -734,6 +659,88 @@ export default function Settings() {
           )
         })()}
       </div>
+  )
+
+  return (
+    <div className="space-y-4">
+      <div className="space-y-4">
+        <header className="flex items-center justify-between px-3 pt-1">
+          <h1 className="text-2xl font-bold tracking-normal text-slate-700">Settings</h1>
+          <SegmentedControl
+            options={[
+              { value: 'basic', label: 'Basic' },
+              { value: 'advanced', label: 'Advanced' },
+            ]}
+            value={settingsView}
+            onChange={(next) => {
+              void updateSettingsView(next)
+            }}
+          />
+        </header>
+
+        {(oauthPending.view.state === 'pending' ||
+          oauthPending.view.state === 'restart' ||
+          oauthPending.view.state === 'error') && (
+          <McpOAuthPendingBanner
+            view={oauthPending.view}
+            onContinue={oauthPending.continueNow}
+            onCancel={oauthPending.cancel}
+            onRetry={() => {
+              void oauthPending.load()
+            }}
+          />
+        )}
+
+        {initialLoadDone &&
+          attentionItems.map((item) => (
+            <AttentionBanner
+              key={item.id}
+              item={item}
+              onOpen={() => {
+                if (item.settingsSectionId === 'settings-sync') openSyncPanel(item.syncProvider ?? activeProvider)
+                window.requestAnimationFrame(() => scrollToSection(item.settingsSectionId))
+              }}
+              onDismiss={
+                item.dismissibleSetupNoticeId
+                  ? () => {
+                      void dismissSetupNotice(item.dismissibleSetupNoticeId!).catch((error) => {
+                        console.error('[Setup reminder dismissal failed]', error)
+                      })
+                    }
+                  : undefined
+              }
+            />
+          ))}
+      </div>
+
+      {/* With workspaces, the notebooks come first. */}
+      {fixedWorkspacesEnabled() && syncBlock}
+
+      <div id="settings-ai" className="mx-3 scroll-mt-2 sm:mx-0 sm:scroll-mt-20">
+        <LlmSection
+          provider={provider}
+          providerSettings={providerSettings}
+          llmSecrets={llmSecrets}
+          aiLanguage={aiLanguage}
+          allowWebSearch={allowWebSearch}
+          settingsError={settingsError}
+          advanced={showAdvanced}
+          onSelectProvider={selectProvider}
+          onSaveProviderSettings={saveProviderSettings}
+          onSaveProviderKey={saveProviderKey}
+          onClearProviderKey={clearProviderKey}
+          onFollowLanguage={() => {
+            void updateAiLanguage('follow')
+          }}
+          onAiLanguageChange={(value) => {
+            const nextValue = value.trim()
+            void updateAiLanguage(nextValue || 'follow')
+          }}
+          onAllowWebSearchChange={updateAllowWebSearch}
+        />
+      </div>
+
+      {!fixedWorkspacesEnabled() && syncBlock}
 
       <div className="mx-3 sm:mx-0">
         <AppearanceSection

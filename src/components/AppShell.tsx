@@ -577,7 +577,6 @@ export default function AppShell() {
     >
       {logoLink}
       <WorkspaceChooser
-        identity={appIdentity}
         narrow={isNarrowViewportMode}
         shortcutEnabled={isHome && (!isWelcomeVisible || chooserOnHero)}
         onSheetOpenChange={setWorkspaceSheetOpen}

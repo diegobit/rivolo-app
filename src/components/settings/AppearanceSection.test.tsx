@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import AppearanceSection from './AppearanceSection'
@@ -33,12 +33,14 @@ const renderSection = (overrides: Overrides = {}) => {
 }
 
 describe('AppearanceSection', () => {
-  it.each([false, true])('offers the identity selector with advanced=%s', async (advanced) => {
+  it.each([false, true])('offers the app icon choice with advanced=%s', async (advanced) => {
     const onAppIdentityChange = vi.fn()
     renderSection({ advanced, appIdentity: 'ait', onAppIdentityChange })
-    expect(screen.getByRole('button', { name: 'AIT', exact: true })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('img', { name: 'Rivolo x AIT app icon' })).toHaveAttribute('src', '/icons/ait-180.png')
-    await userEvent.click(screen.getByRole('button', { name: 'Rivolo', exact: true }))
+    const icons = screen.getByRole('radiogroup', { name: 'App icon' })
+    const ait = within(icons).getByRole('radio', { name: 'Rivolo x AIT' })
+    expect(ait).toHaveAttribute('aria-checked', 'true')
+    expect(ait.querySelector('img')).toHaveAttribute('src', '/icons/ait-180.png')
+    await userEvent.click(within(icons).getByRole('radio', { name: 'Rivolo' }))
     expect(onAppIdentityChange).toHaveBeenCalledExactlyOnceWith('rivolo')
   })
 

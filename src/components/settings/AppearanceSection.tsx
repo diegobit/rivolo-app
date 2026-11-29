@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useId, useMemo } from 'react'
 import CodeMirror from '@uiw/react-codemirror'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { EditorView } from '@codemirror/view'
@@ -64,7 +64,7 @@ export default function AppearanceSection({
   onFontPresetChange,
   onBodyFontChoiceChange,
 }: AppearanceSectionProps) {
-  const identity = appIdentities[appIdentity]
+  const appIconLabelId = useId()
   const previewExtensions = useMemo(() => [
     markdown({ base: markdownLanguage }),
     EditorView.lineWrapping,
@@ -129,26 +129,34 @@ export default function AppearanceSection({
     <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
       <h2 className="text-lg font-bold text-slate-700">Appearance</h2>
       <div className="mt-2 divide-y divide-slate-200">
-        <div>
-          <SettingRow label="App identity">
-            <SegmentedControl
-              label="App identity"
-              options={(['rivolo', 'ait'] as const).map((option) => ({
-                value: option,
-                label: appIdentities[option].label,
-              }))}
-              value={appIdentity}
-              onChange={onAppIdentityChange}
-              className="[&_button]:min-h-11"
-            />
-          </SettingRow>
-          <div className="mb-3 flex items-center gap-4" aria-live="polite">
-            <img src={identity.icon} alt={`${identity.name} app icon`} className="h-14 w-14 shrink-0 rounded-xl border border-slate-200" />
-            <div className="min-w-0">
-              <p className="text-sm font-semibold text-slate-700">{identity.name}</p>
-              <p className="mt-1 text-xs text-slate-500">{identity.description}</p>
-            </div>
+        {/* The installed icon and name. In the AIT build the in-app branding
+            follows the open workspace, so this is only a device choice. */}
+        <div className="py-3">
+          <p id={appIconLabelId} className="text-sm font-medium text-slate-700">App icon</p>
+          <div role="radiogroup" aria-labelledby={appIconLabelId} className="mt-2 grid grid-cols-2 gap-2">
+            {(['rivolo', 'ait'] as const).map((option) => {
+              const choice = appIdentities[option]
+              const selected = appIdentity === option
+              return (
+                <button
+                  key={option}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => onAppIdentityChange(option)}
+                  className={`flex min-h-11 items-center gap-3 rounded-xl border p-2 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--theme-accent-rgb)/0.42)] ${
+                    selected ? 'border-[var(--theme-accent)] bg-[rgb(var(--theme-accent-rgb)/0.08)]' : 'border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <img src={choice.icon} alt="" className="h-12 w-12 shrink-0 rounded-xl border border-slate-200" />
+                  <span className="min-w-0 text-sm font-semibold text-slate-700">{choice.name}</span>
+                </button>
+              )
+            })}
           </div>
+          <p className="mt-2 text-xs text-slate-500">
+            Used when you add Rivolo to your Home Screen. An installed app keeps its icon until you add it again.
+          </p>
         </div>
         <SettingRow label="Theme">
           <SegmentedControl

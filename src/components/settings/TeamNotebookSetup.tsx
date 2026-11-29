@@ -11,20 +11,23 @@ import {
 } from '../../lib/workspaceRuntime'
 
 type TeamNotebookSetupProps = {
-  notebook: TeamNotebookDefault
+  // The deployment's Team folder, or null when it names none: then the
+  // person enters the folder link first.
+  notebook: TeamNotebookDefault | null
   online: boolean
 }
 
 // First connection of the Team workspace to the deployment's shared OneDrive
 // folder. Other providers and folders stay available in the list below.
 export default function TeamNotebookSetup({ notebook, online }: TeamNotebookSetupProps) {
-  const [folder, setFolder] = useState(notebook.folder)
-  const [draft, setDraft] = useState(notebook.folder)
-  const [editing, setEditing] = useState(false)
+  const defaultFolder = notebook?.folder ?? ''
+  const [folder, setFolder] = useState(defaultFolder)
+  const [draft, setDraft] = useState(defaultFolder)
+  const [editing, setEditing] = useState(!defaultFolder)
   const [status, setStatus] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const formId = useId()
-  const customFolder = folder !== notebook.folder
+  const customFolder = Boolean(folder) && folder !== defaultFolder
 
   const connect = async () => {
     setStatus(null)
@@ -59,7 +62,7 @@ export default function TeamNotebookSetup({ notebook, online }: TeamNotebookSetu
   return (
     <div className="space-y-3 rounded-xl bg-slate-50 p-3">
       <div>
-        <p className="text-sm font-semibold text-slate-700">{notebook.label}</p>
+        <p className="text-sm font-semibold text-slate-700">{notebook?.label ?? 'Team notebook'}</p>
         <p className="mt-1 text-sm text-slate-600">
           Sign in with your work Microsoft account to load and sync the team notes.
         </p>
@@ -68,18 +71,20 @@ export default function TeamNotebookSetup({ notebook, online }: TeamNotebookSetu
         )}
       </div>
       <div className="flex flex-wrap gap-2">
-        <button type="button" className={buttonPrimary} disabled={busy} onClick={() => void connect()}>
+        <button type="button" className={buttonPrimary} disabled={busy || !folder} onClick={() => void connect()}>
           {busy ? 'Opening Microsoft sign-in…' : 'Connect Team OneDrive'}
         </button>
-        <button
-          type="button"
-          className={buttonSecondary}
-          aria-expanded={editing}
-          aria-controls={formId}
-          onClick={() => setEditing((open) => !open)}
-        >
-          Edit OneDrive folder
-        </button>
+        {defaultFolder && (
+          <button
+            type="button"
+            className={buttonSecondary}
+            aria-expanded={editing}
+            aria-controls={formId}
+            onClick={() => setEditing((open) => !open)}
+          >
+            Edit OneDrive folder
+          </button>
+        )}
       </div>
       {editing && (
         <form
@@ -110,17 +115,19 @@ export default function TeamNotebookSetup({ notebook, online }: TeamNotebookSetu
           </label>
           <div className="flex flex-wrap gap-2">
             <button type="submit" className={buttonSecondary}>Use this folder</button>
-            <button
-              type="button"
-              className={buttonSecondary}
-              onClick={() => {
-                setDraft(notebook.folder)
-                setFolder(notebook.folder)
-                setEditing(false)
-              }}
-            >
-              Use the team default
-            </button>
+            {defaultFolder && (
+              <button
+                type="button"
+                className={buttonSecondary}
+                onClick={() => {
+                  setDraft(defaultFolder)
+                  setFolder(defaultFolder)
+                  setEditing(false)
+                }}
+              >
+                Use the team default
+              </button>
+            )}
           </div>
         </form>
       )}
