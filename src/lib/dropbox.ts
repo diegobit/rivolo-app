@@ -173,8 +173,8 @@ export const createDropbox = (deps: DropboxProviderDeps) => {
   const getDropboxDailyTarget = dailyDropbox.getTarget
   const startDropboxDailyEvents = dailyDropbox.startEvents
 
-  const disconnectDropbox = async (options?: { keepConnection?: boolean }) => {
-    if (!options?.keepConnection) await disconnectDropboxAuth()
+  const disconnectDropbox = async () => {
+    await disconnectDropboxAuth()
     await updateDropboxState({
       connected: false,
       accountId: null,

@@ -16,6 +16,7 @@ import type { SyncProviderId } from './syncState'
 import {
   initializeWorkspaceRegistry,
   loadWorkspaceRegistry,
+  savePersonalColor,
   workspaceIdForRole,
   type PersonalColor,
   type WorkspaceRegistry,
@@ -23,6 +24,9 @@ import {
 } from './workspaceRegistry'
 import { getWorkspaceSyncStorage } from './workspaceSyncStorage'
 import { runWorkspaceLeaveHooks } from './workspaceLeaveHooks'
+import { setWorkspaceSyncGate } from './workspaceSyncGate'
+import { DEFAULT_GOOGLE_DRIVE_FILE_NAME, DEFAULT_GOOGLE_DRIVE_FOLDER_NAME } from './googleDriveState'
+import { DEFAULT_DROPBOX_PATH } from './dropbox'
 
 export { registerWorkspaceLeaveHook } from './workspaceLeaveHooks'
 export { getWorkspaceProviders } from './workspaceProviders'
@@ -122,6 +126,7 @@ type WorkspaceState = {
   retry: () => Promise<void>
   assignLegacyRole: (role: WorkspaceRole) => Promise<void>
   selectView: (view: WorkspaceView) => Promise<boolean>
+  updatePersonalColor: (color: PersonalColor) => Promise<void>
 }
 
 const isLegacyNotebookBlank = async () => {
@@ -133,6 +138,40 @@ const isLegacyNotebookBlank = async () => {
 }
 
 let initializing: Promise<void> | null = null
+
+// Builds before separate sign-ins kept one sign-in per provider, shared by
+// both workspaces, and recorded whose account it was under this key. That
+// sign-in now belongs to the original notebook. When it was last made for the
+// other workspace's account, or the account was never confirmed, the original
+// notebook reconnects instead of syncing with someone else's account.
+const SHARED_SIGN_IN_KEY = (provider: SyncProviderId) => `rivolo.connection-account.${provider}`
+
+const retireSharedSignIns = async () => {
+  for (const provider of ['onedrive', 'dropbox', 'google-drive'] as const) {
+    let raw: string | null
+    try {
+      raw = window.localStorage.getItem(SHARED_SIGN_IN_KEY(provider))
+    } catch {
+      continue
+    }
+    if (raw === null) continue
+    const verified = raw !== 'unverified' && !raw.startsWith('{') ? raw : null
+    const legacy = getWorkspaceProviders(LEGACY_WORKSPACE_ID)
+    const state = provider === 'onedrive' ? await legacy.oneDriveState.getOneDriveState()
+      : provider === 'dropbox' ? await legacy.dropboxState.getDropboxState()
+        : await legacy.googleDriveState.getGoogleDriveState()
+    if (state.connected && (!verified || verified !== state.accountId)) {
+      if (provider === 'onedrive') await legacy.oneDriveState.updateOneDriveState({ connected: false })
+      else if (provider === 'dropbox') await legacy.dropboxState.updateDropboxState({ connected: false })
+      else await legacy.googleDriveState.updateGoogleDriveState({ connected: false })
+    }
+    try {
+      window.localStorage.removeItem(SHARED_SIGN_IN_KEY(provider))
+    } catch {
+      // Checked again on the next start.
+    }
+  }
+}
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
   const applyRegistry = (registry: WorkspaceRegistry) => {
@@ -161,6 +200,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         try {
           const saved = await loadWorkspaceRegistry()
           if (saved) {
+            await retireSharedSignIns()
             applyRegistry(saved)
             return
           }
@@ -199,6 +239,12 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       const view: WorkspaceView = registry.legacyRole
       writeTabView(view, registry.legacyRole)
       set({ status: 'ready', registry, view, activeId: LEGACY_WORKSPACE_ID, error: null })
+    },
+
+    updatePersonalColor: async (color) => {
+      if (get().status !== 'ready') return
+      const registry = await savePersonalColor(color)
+      set({ registry })
     },
 
     selectView: async (view) => {
@@ -251,64 +297,223 @@ export const openWorkspaceForCallback = async (workspaceId: string) => {
 
 // Provider sign-ins are shared by every workspace on this device. Disconnecting
 // one notebook revokes the sign-in only when no other workspace uses it.
-export const isProviderUsedByOtherWorkspace = async (workspaceId: string, provider: SyncProviderId) => {
-  const { registry } = useWorkspaceStore.getState()
-  if (!registry) return false
-  const others = (['personal', 'team'] as const)
-    .map((role) => workspaceIdForRole(registry, role))
-    .filter((id) => id !== workspaceId)
-  for (const id of others) {
-    const providers = getWorkspaceProviders(id)
-    const connected = provider === 'onedrive' ? (await providers.oneDriveState.getOneDriveState()).connected
-      : provider === 'dropbox' ? (await providers.dropboxState.getDropboxState()).connected
-        : (await providers.googleDriveState.getGoogleDriveState()).connected
-    if (connected) return true
+// Whether the other workspace is connected to this provider with the same
+// account. Google then keeps its grant when this workspace disconnects,
+// because revoking it would sign out both.
+export const isProviderAccountSharedWithOtherWorkspace = async (workspaceId: string, provider: SyncProviderId) => {
+  if (!fixedWorkspacesEnabled()) return false
+  const own = await readNotebookIdentity(workspaceId, provider)
+  if (!own.account) return true
+  for (const otherId of await otherWorkspaceIds(workspaceId)) {
+    const theirs = await readNotebookIdentity(otherId, provider)
+    if (theirs.connected && (!theirs.account || theirs.account === own.account)) return true
   }
   return false
 }
 
-// A provider has one sign-in per device until separate sign-ins ship
-// (milestone C). Letting it serve both workspaces could send one notebook's
-// requests to the other's account or files, so each provider syncs at most
-// one workspace at a time.
-const PROVIDER_LABELS: Record<SyncProviderId, string> = { onedrive: 'OneDrive', dropbox: 'Dropbox', 'google-drive': 'Google Drive' }
+// `ids` are remote IDs of the notebook; `ancestors` are the IDs of the folders
+// that contain it, when known. A notebook inside the other one's folder, or
+// the same folder reached through a sharing link, shares an ID with them.
+export type NotebookCandidate = { ids: string[]; ancestors: string[] }
+// `alsoPaths` are further locations the notebook writes, such as Dropbox's
+// daily folder beside its Markdown file.
+type NotebookIdentity = NotebookCandidate & { path: string | null; alsoPaths?: string[]; account: string | null; connected: boolean }
 
-const isProviderConnected = async (workspaceId: string, provider: SyncProviderId) => {
+const normalizePath = (path: string | null | undefined) =>
+  path ? path.trim().replace(/\/+$/, '').toLowerCase() || '/' : null
+
+const readNotebookIdentity = async (workspaceId: string, provider: SyncProviderId): Promise<NotebookIdentity> => {
   const providers = getWorkspaceProviders(workspaceId)
-  if (provider === 'onedrive') return (await providers.oneDriveState.getOneDriveState()).connected
-  if (provider === 'dropbox') return (await providers.dropboxState.getDropboxState()).connected
-  return (await providers.googleDriveState.getGoogleDriveState()).connected
+  if (provider === 'onedrive') {
+    const state = await providers.oneDriveState.getOneDriveState()
+    return {
+      ids: [state.folderId].filter((id): id is string => Boolean(id)),
+      ancestors: state.folderId ? state.folderAncestors ?? [] : [],
+      path: normalizePath(state.filePath),
+      account: state.accountId,
+      connected: state.connected,
+    }
+  }
+  if (provider === 'dropbox') {
+    // An empty path syncs the default file once the first pull resolves it.
+    const state = await providers.dropboxState.getDropboxState()
+    return { ...dropboxNotebookPaths(state.filePath?.trim() || DEFAULT_DROPBOX_PATH), ids: [], ancestors: [], account: state.accountId, connected: state.connected }
+  }
+  // Every Google notebook lives in the shared Rivolo folder, and its daily
+  // folder is chosen there by file name. Two files with one name collide even
+  // with different IDs.
+  const state = await providers.googleDriveState.getGoogleDriveState()
+  return {
+    ids: [state.fileId].filter((id): id is string => Boolean(id)),
+    ancestors: [],
+    path: googleNotebookPath(state.fileName),
+    account: state.accountId,
+    connected: state.connected,
+  }
 }
 
-// The other workspace's name when it already uses this provider, else null.
-export const findProviderUsedElsewhere = async (workspaceId: string, provider: SyncProviderId) => {
-  const { registry } = useWorkspaceStore.getState()
-  if (!registry) return null
-  for (const role of ['personal', 'team'] as const) {
-    const otherId = workspaceIdForRole(registry, role)
-    if (otherId === workspaceId) continue
-    const sync = getWorkspaceProviders(otherId).sync
-    if ((await sync.getActiveProviderId()) === provider || await isProviderConnected(otherId, provider)) {
-      return role === 'team' ? 'Team' : 'Personal'
-    }
+// A Dropbox notebook is its Markdown file and, once upgraded, the daily
+// folder Rivolo creates beside it (`inbox.md` → `inbox.rivolo-daily`).
+const dropboxNotebookPaths = (filePath: string) => {
+  const path = normalizePath(filePath)
+  return { path, alsoPaths: path?.endsWith('.md') ? [`${path.slice(0, -3)}.rivolo-daily`] : [] }
+}
+
+const googleNotebookPath = (fileName: string) =>
+  normalizePath(`/${DEFAULT_GOOGLE_DRIVE_FOLDER_NAME}/${fileName.trim() || DEFAULT_GOOGLE_DRIVE_FILE_NAME}`)
+
+// Identical notebooks and nested folders in the same account would let one
+// workspace's sync overwrite the other's notes.
+const pathsOverlap = (left: string, right: string, sameAccount: boolean) => {
+  if (!left.startsWith('/') || !right.startsWith('/')) return left === right && sameAccount
+  const [shorter, longer] = left.length <= right.length ? [left, right] : [right, left]
+  return longer === shorter || longer.startsWith(`${shorter}/`)
+}
+
+const overlaps = (left: NotebookIdentity, right: NotebookIdentity) => {
+  if (left.ids.some((id) => right.ids.includes(id) || right.ancestors.includes(id))) return true
+  if (right.ids.some((id) => left.ancestors.includes(id))) return true
+  // Paths in two different accounts never meet.
+  if (left.account && right.account && left.account !== right.account) return false
+  const sameAccount = left.account === right.account
+  const leftPaths = [left.path, ...left.alsoPaths ?? []].filter((path): path is string => Boolean(path))
+  const rightPaths = [right.path, ...right.alsoPaths ?? []].filter((path): path is string => Boolean(path))
+  return leftPaths.some((one) => rightPaths.some((other) => pathsOverlap(one, other, sameAccount)))
+}
+
+// A tab still waiting for the role prompt has no registry in memory, but
+// another tab may already have created one and its sibling workspace.
+const currentRegistry = async () =>
+  useWorkspaceStore.getState().registry ?? (fixedWorkspacesEnabled() ? await loadWorkspaceRegistry() : null)
+
+const otherWorkspaceIds = async (workspaceId: string) => {
+  const registry = await currentRegistry()
+  if (!registry) return []
+  return (['personal', 'team'] as const)
+    .map((role) => workspaceIdForRole(registry, role))
+    .filter((id) => id !== workspaceId)
+}
+
+const conflictMessage = (workspaceId: string, provider: SyncProviderId) => {
+  const role = workspaceRoleOf(useWorkspaceStore.getState().registry, workspaceId)
+  const other = role === 'team' ? 'Personal' : 'Team'
+  return `${other} already syncs with this ${provider === 'onedrive' ? 'OneDrive folder' : provider === 'dropbox' ? 'Dropbox location' : 'Google Drive notebook'}. Choose a separate ${provider === 'google-drive' ? 'file name' : 'folder'} for each workspace.`
+}
+
+// Checks a target typed for the shown workspace against the other one.
+// The workspace's own account applies: the same path in another account is
+// another notebook.
+export const findNotebookTargetConflict = async (provider: SyncProviderId, target: string, workspaceId = getActiveWorkspaceId()) => {
+  const { account } = await readNotebookIdentity(workspaceId, provider)
+  const candidate: NotebookIdentity = provider === 'google-drive'
+    ? { ids: [], ancestors: [], path: googleNotebookPath(target), account, connected: true }
+    : provider === 'dropbox'
+      ? { ...dropboxNotebookPaths(target), ids: [], ancestors: [], account, connected: true }
+      : { ids: target.startsWith('/drives/') ? [target] : [], ancestors: [], path: normalizePath(target), account, connected: true }
+  for (const otherId of await otherWorkspaceIds(workspaceId)) {
+    if ((await getWorkspaceProviders(otherId).sync.getActiveProviderId()) !== provider) continue
+    if (overlaps(candidate, await readNotebookIdentity(otherId, provider))) return conflictMessage(workspaceId, provider)
   }
   return null
 }
 
-export const providerUsedElsewhereMessage = (provider: SyncProviderId, other: string) =>
-  `${other} already syncs with ${PROVIDER_LABELS[provider]}. For now each provider can sync one workspace at a time: switch to ${other} to disconnect it, or choose another provider here.`
+// Sync refuses to run while both workspaces resolve to the same notebook.
+// `candidate` is a folder about to be used, before it is stored.
+export const assertDistinctNotebook = async (workspaceId: string, candidate?: NotebookCandidate) => {
+  const provider = await getWorkspaceProviders(workspaceId).sync.getActiveProviderId()
+  if (!provider) return
+  const stored = await readNotebookIdentity(workspaceId, provider)
+  const own = candidate ? { ...stored, ...candidate } : stored
+  for (const otherId of await otherWorkspaceIds(workspaceId)) {
+    if ((await getWorkspaceProviders(otherId).sync.getActiveProviderId()) !== provider) continue
+    const theirs = await readNotebookIdentity(otherId, provider)
+    if (overlaps(own, theirs)) throw new Error(conflictMessage(workspaceId, provider))
+    // A sharing link names its folder only once resolved. Until the other
+    // workspace resolves its folder path, both could be the same folder. Two
+    // links resolve in turn, and the second is checked by folder ID.
+    if (provider === 'onedrive' && own.path && !own.path.startsWith('/') &&
+        theirs.connected && !theirs.ids.length && theirs.path?.startsWith('/')) {
+      throw new Error(`${roleName(otherId)} has to sync once before ${roleName(workspaceId)} can, to confirm they use different OneDrive folders. Open ${roleName(otherId)} to sync it.`)
+    }
+  }
+}
+
+const PROVIDER_LABELS: Record<SyncProviderId, string> = { onedrive: 'OneDrive', dropbox: 'Dropbox', 'google-drive': 'Google Drive' }
+
+const roleName = (workspaceId: string) => {
+  const role = workspaceRoleOf(useWorkspaceStore.getState().registry, workspaceId)
+  return role === 'team' ? 'Team' : role === 'personal' ? 'Personal' : 'this notebook'
+}
 
 // Every sync run and live-update subscription checks that its workspaces are
-// open and that its provider is not shared with the other workspace.
-export const assertWorkspaceCanSync = async (workspaceId: string) => {
+// open and that its notebook is its own. Each workspace has its own provider
+// sign-in, so sharing a provider or account is fine. A relay names the
+// provider it uses: it may run only while that provider is active.
+export const assertWorkspaceCanSync = async (workspaceId: string, relayProvider?: SyncProviderId, candidate?: NotebookCandidate) => {
   const status = useWorkspaceStore.getState().status
   if (status === 'loading' || status === 'error') {
     throw new Error('Your workspaces are not open yet, so sync is paused.')
   }
+  if (status === 'needs-role' && fixedWorkspacesEnabled() && await loadWorkspaceRegistry()) {
+    throw new Error('Workspaces were set up in another tab. Reload this tab to keep syncing.')
+  }
   const provider = await getWorkspaceProviders(workspaceId).sync.getActiveProviderId()
+  if (relayProvider && relayProvider !== provider) {
+    throw new Error(`This notebook no longer syncs with ${PROVIDER_LABELS[relayProvider]}.`)
+  }
   if (!provider) return
-  const other = await findProviderUsedElsewhere(workspaceId, provider)
-  if (other) throw new Error(providerUsedElsewhereMessage(provider, other))
+  await assertDistinctNotebook(workspaceId, candidate)
+}
+setWorkspaceSyncGate(assertWorkspaceCanSync)
+
+// Team notes are shared, so an AIT Team notebook with no sync binding and no
+// notes takes none. Checked when a write lands, not when it was requested:
+// Team may have been disconnected in the meantime.
+export const assertWorkspaceTakesNotes = async (workspaceId: string) => {
+  if (!fixedWorkspacesEnabled()) return
+  if (workspaceRoleOf(useWorkspaceStore.getState().registry, workspaceId) !== 'team') return
+  if (await getWorkspaceProviders(workspaceId).sync.getActiveProviderId()) return
+  if ((await getWorkspaceStorage(workspaceId).days.listDays(1)).length) return
+  throw new Error('Connect the Team notebook before adding notes to it.')
+}
+
+// Agent access is one profile per browser. In the AIT build it belongs to the
+// workspace that enabled it; a profile from before workspaces belongs to the
+// original notebook.
+const AGENT_ACCESS_WORKSPACE_KEY = 'rivolo.agent-access-workspace'
+
+// Null when storage cannot be read: then no workspace shows the controls.
+export const agentAccessWorkspaceId = (): string | null => {
+  try {
+    return window.localStorage.getItem(AGENT_ACCESS_WORKSPACE_KEY) ?? LEGACY_WORKSPACE_ID
+  } catch {
+    return null
+  }
+}
+
+// Records the owner before Agent access is enabled. Throws when it cannot be
+// stored, so the profile is never enabled without an owner. Returns a function
+// that restores the previous owner if enabling fails.
+export const claimAgentAccessWorkspace = (workspaceId: string) => {
+  const failure = new Error('Rivolo could not save which workspace owns Agent access on this device. Allow site storage, then try again.')
+  let previous: string | null
+  try {
+    previous = window.localStorage.getItem(AGENT_ACCESS_WORKSPACE_KEY)
+    window.localStorage.setItem(AGENT_ACCESS_WORKSPACE_KEY, workspaceId)
+    if (window.localStorage.getItem(AGENT_ACCESS_WORKSPACE_KEY) !== workspaceId) throw failure
+  } catch {
+    throw failure
+  }
+  // Another tab may have claimed it since; then its claim stands.
+  return () => {
+    try {
+      if (window.localStorage.getItem(AGENT_ACCESS_WORKSPACE_KEY) !== workspaceId) return
+      if (previous === null) window.localStorage.removeItem(AGENT_ACCESS_WORKSPACE_KEY)
+      else window.localStorage.setItem(AGENT_ACCESS_WORKSPACE_KEY, previous)
+    } catch {
+      // The claimed owner stays; it names the workspace that tried to enable.
+    }
+  }
 }
 
 // The empty-state hero stays free of workspace chrome only on a true first

@@ -9,7 +9,8 @@ import { SYNC_PROVIDER_LABELS } from '../lib/syncState'
 
 const DISCONNECTED_SYNC_STATUS = { connected: false, targetName: null, localDirty: false }
 import WorkspaceChooser from './workspaces/WorkspaceChooser'
-import { otherWorkspaceHasContent, useWorkspaceStore } from '../lib/workspaceRuntime'
+import { otherWorkspaceHasContent, useWorkspaceStore, workspaceRoleOf } from '../lib/workspaceRuntime'
+import { WORKSPACE_LABELS } from '../lib/workspacePresentation'
 import { fixedWorkspacesEnabled } from '../lib/deploymentPolicy'
 import { TIMELINE_SCROLL_TODAY_EVENT } from '../lib/timelineEvents'
 import { isApplePlatform, isPrimaryModifierPressed, preferredScrollBehavior } from '../lib/device'
@@ -76,6 +77,7 @@ export default function AppShell() {
   const workspaceStatus = useWorkspaceStore((state) => state.status)
   const [workspaceSheetOpen, setWorkspaceSheetOpen] = useState(false)
   const workspaceView = useWorkspaceStore((state) => state.view)
+  const workspaceRegistry = useWorkspaceStore((state) => state.registry)
   const activeWorkspaceId = useWorkspaceStore((state) => state.activeId)
   const initializeWorkspaces = useWorkspaceStore((state) => state.initialize)
   useEffect(() => {
@@ -135,13 +137,17 @@ export default function AppShell() {
   const setupNotices = attentionLoaded
     ? getSetupNotices({
         aiNeedsSetup: !isProviderReady(provider, providerSettings, llmSecrets),
-        syncNeedsSetup: activeProvider === null,
+        syncNeedsSetup: activeProvider === null && (workspaceStatus !== 'ready' || workspaceView === 'team'),
         dismissed: dismissedSetupNotices,
+        syncNotice: workspaceStatus === 'ready' ? 'team' : 'default',
       })
     : []
   const attentionItems = buildAttentionItems({
     persistFailureMessage,
-    syncAttentionMessage: syncAttention?.message ?? null,
+    // Sync problems name the workspace they belong to.
+    syncAttentionMessage: syncAttention?.message
+      ? workspaceStatus === 'ready' ? `${WORKSPACE_LABELS[workspaceRoleOf(workspaceRegistry, activeWorkspaceId) ?? 'personal'].name}: ${syncAttention.message}` : syncAttention.message
+      : null,
     activeSyncProvider: activeProvider,
     setupNotices,
   })
@@ -532,7 +538,9 @@ export default function AppShell() {
     }, () => undefined)
     return () => { cancelled = true }
   }, [activeWorkspaceId, heroCheckWanted])
-  const chooserOnHero = heroCheckWanted && heroCheck?.workspaceId === activeWorkspaceId && heroCheck.keep
+  // A notebook waiting for its role keeps the badge: it opens the role prompt.
+  const chooserOnHero = (showWorkspaceChooser && workspaceStatus === 'needs-role') ||
+    (heroCheckWanted && heroCheck?.workspaceId === activeWorkspaceId && heroCheck.keep)
   const logoLink = (
     <NavLink
       to="/"
@@ -542,7 +550,9 @@ export default function AppShell() {
       aria-label="Home"
       onClick={handleLogoClick}
     >
-      <AppLogo identity={appIdentity} signature={!showWorkspaceChooser} />
+      {/* The AIT build keeps its own branding in the header; the App icon
+          choice only changes the installed icon and name. */}
+      <AppLogo identity={fixedWorkspacesEnabled() ? 'ait' : appIdentity} signature={!showWorkspaceChooser} />
       <svg
         className="logo-current"
         viewBox="0 0 120 12"
@@ -569,7 +579,6 @@ export default function AppShell() {
     >
       {logoLink}
       <WorkspaceChooser
-        identity={appIdentity}
         narrow={isNarrowViewportMode}
         shortcutEnabled={isHome && (!isWelcomeVisible || chooserOnHero)}
         onSheetOpenChange={setWorkspaceSheetOpen}

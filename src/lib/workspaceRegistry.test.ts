@@ -72,3 +72,13 @@ it('preserves concurrent appends through the original and explicitly bound legac
 
   expect((await explicit.getDay(day))?.contentMd).toBe('Existing note\n\nFirst addition\nSecond addition')
 })
+
+it('saves a valid Personal colour and refuses Team blue', async () => {
+  const { initializeWorkspaceRegistry, savePersonalColor, loadWorkspaceRegistry } = await import('./workspaceRegistry')
+  await initializeWorkspaceRegistry('personal')
+
+  expect((await savePersonalColor('orange')).personalColor).toBe('orange')
+  expect((await loadWorkspaceRegistry())?.personalColor).toBe('orange')
+  await expect(savePersonalColor('blue' as never)).rejects.toThrow('Choose one of the Personal colours')
+  expect((await loadWorkspaceRegistry())?.personalColor).toBe('orange')
+})

@@ -13,7 +13,12 @@ import LlmSection from '../components/settings/LlmSection'
 import AttentionBanner from '../components/settings/AttentionBanner'
 import McpOAuthPendingBanner from '../components/settings/McpOAuthPendingBanner'
 import SyncSection from '../components/settings/SyncSection'
-import { getActiveWorkspaceId, getActiveWorkspaceStorage, isActiveWorkspace } from '../lib/workspaceRuntime'
+import { agentAccessWorkspaceId, assertWorkspaceTakesNotes, claimAgentAccessWorkspace, findNotebookTargetConflict, getActiveWorkspaceId, getActiveWorkspaceStorage, isActiveWorkspace, useWorkspaceStore, workspaceRoleOf } from '../lib/workspaceRuntime'
+import { WORKSPACE_LABELS } from '../lib/workspacePresentation'
+import { keepSettingsPlace, takeSettingsPlace } from '../lib/settingsPlace'
+import { fixedWorkspacesEnabled, teamNotebookDefault } from '../lib/deploymentPolicy'
+import WorkspacesSection from '../components/settings/WorkspacesSection'
+import TeamNotebookSetup from '../components/settings/TeamNotebookSetup'
 import { getBodyFontChoice, getFontPreset } from '../lib/fonts'
 import { shareOrDownload } from '../lib/share'
 import { DEFAULT_DROPBOX_PATH } from '../lib/dropbox'
@@ -74,6 +79,8 @@ export default function Settings() {
   const aiLanguage = useSettingsStore((state) => state.aiLanguage)
   const themePreference = useSettingsStore((state) => state.themePreference)
   const appIdentity = useSettingsStore((state) => state.appIdentity)
+  // The AIT build names its own fork and source; the App icon is cosmetic.
+  const deploymentIdentity = fixedWorkspacesEnabled() ? 'ait' : appIdentity
   const updateAppIdentity = useSettingsStore((state) => state.updateAppIdentity)
   const wallpaper = useSettingsStore((state) => state.wallpaper)
   const highlightInputMode = useSettingsStore((state) => state.highlightInputMode)
@@ -130,6 +137,11 @@ export default function Settings() {
   const [googleDriveFileNameDraft, setGoogleDriveFileNameDraft] = useState<string | null>(null)
   const [initialLoadDone, setInitialLoadDone] = useState(false)
   const agentAccess = useAgentAccess(online)
+  const workspaceStatus = useWorkspaceStore((state) => state.status)
+  const workspaceView = useWorkspaceStore((state) => state.view)
+  const workspaceRegistry = useWorkspaceStore((state) => state.registry)
+  const selectWorkspaceView = useWorkspaceStore((state) => state.selectView)
+  const workspacesReady = fixedWorkspacesEnabled() && workspaceStatus === 'ready'
   // Settings is remounted per notebook; this is the one it edits.
   const [settingsWorkspaceId] = useState(() => getActiveWorkspaceId())
   const oauthPending = useMcpOAuthPending(online)
@@ -165,7 +177,21 @@ export default function Settings() {
         : null
 
   useEffect(() => {
-    window.scrollTo(0, 0)
+    const sectionId = takeSettingsPlace()
+    if (!sectionId) {
+      window.scrollTo(0, 0)
+      return
+    }
+    const frame = window.requestAnimationFrame(() => {
+      const section = document.getElementById(sectionId)
+      if (!section) return
+      section.scrollIntoView({ block: 'start' })
+      // The open workspace row, or the section's first control.
+      const target = section.querySelector<HTMLElement>('button[aria-expanded="true"]') ??
+        section.querySelector<HTMLElement>('button, input, a[href]')
+      target?.focus({ preventScroll: true })
+    })
+    return () => window.cancelAnimationFrame(frame)
   }, [])
 
   useEffect(() => {
@@ -261,7 +287,12 @@ export default function Settings() {
   const selectedTarget = selectedSyncProvider === 'onedrive' ? oneDriveTarget : selectedSyncProvider === 'dropbox' ? dropboxPath : googleFileName
   const selectedTargetDirty =
     selectedSyncProvider === 'onedrive' ? oneDriveTarget.trim() !== oneDrive.filePath : selectedSyncProvider === 'dropbox' ? isDropboxPathDirty : isGoogleFileNameDirty
+  // Another workspace's Agent profile is neither shown nor revoked here.
+  const agentAccessHere = !fixedWorkspacesEnabled() || agentAccess.view.state !== 'enabled' ||
+    agentAccessWorkspaceId() === settingsWorkspaceId
+  const agentAccessEnabledHere = agentAccess.enabled && agentAccessHere
   const agentAccessBoundToSelectedProvider =
+    agentAccessHere &&
     agentAccess.view.state === 'enabled' &&
     agentAccess.view.profile.provider === selectedSyncProvider
 
@@ -272,7 +303,7 @@ export default function Settings() {
   const runWithAgentSafety = async (
     actionLabel: string,
     action: () => Promise<void>,
-    requiresDisable = agentAccess.enabled,
+    requiresDisable = agentAccessEnabledHere,
   ) => {
     let skipped = false
     const result = await runWithAgentAccessSafety({
@@ -311,6 +342,14 @@ export default function Settings() {
   const handleImport = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
     if (!file) return
+    // Team notes are shared, so an unconnected, empty Team notebook takes none.
+    try {
+      await assertWorkspaceTakesNotes(settingsWorkspaceId)
+    } catch {
+      setImportStatus('Connect the Team notebook before importing notes into it.')
+      event.target.value = ''
+      return
+    }
     // The file goes to the notebook shown when it was chosen.
     const workspace = getActiveWorkspaceStorage()
     const blockedReason = claimPrimaryTabForSync()
@@ -353,6 +392,8 @@ export default function Settings() {
     if (selectedSyncProvider === 'onedrive') {
       try {
         const nextTarget = validateOneDriveTarget(oneDriveTarget)
+        const conflict = await findNotebookTargetConflict('onedrive', nextTarget)
+        if (conflict) throw new Error(conflict)
         if (!(await runWithAgentSafety(
           'change the sync target',
           () => oneDrive.updateFilePath(nextTarget),
@@ -365,6 +406,11 @@ export default function Settings() {
       }
     } else if (selectedSyncProvider === 'dropbox') {
       const nextPath = dropboxPath.trim() || DEFAULT_DROPBOX_PATH
+      const conflict = await findNotebookTargetConflict('dropbox', nextPath)
+      if (conflict) {
+        setSyncStatus(conflict)
+        return
+      }
       if (
         !(await runWithAgentSafety(
           'change the sync target',
@@ -381,6 +427,11 @@ export default function Settings() {
       const nextFileName = googleFileName.trim() || DEFAULT_GOOGLE_DRIVE_FILE_NAME
       if (nextFileName.includes('/') || !nextFileName.toLowerCase().endsWith('.md')) {
         setSyncStatus('Google Drive file name must be a Markdown file name without folders.')
+        return
+      }
+      const conflict = await findNotebookTargetConflict('google-drive', nextFileName, settingsWorkspaceId)
+      if (conflict) {
+        setSyncStatus(conflict)
         return
       }
       if (
@@ -472,12 +523,12 @@ export default function Settings() {
     await runWithAgentSafety(
       'switch sync providers',
       handleActivate,
-      agentAccess.enabled && activeProvider !== selectedSyncProvider,
+      agentAccessEnabledHere && activeProvider !== selectedSyncProvider,
     )
   }
 
   const handleConnectWithAgentSafety = async () => {
-    if (activeProvider !== 'onedrive' && !(selectedSyncProvider === 'onedrive' && agentAccess.enabled)) {
+    if (activeProvider !== 'onedrive' && !(selectedSyncProvider === 'onedrive' && agentAccessEnabledHere)) {
       handleConnect()
       return
     }
@@ -490,17 +541,30 @@ export default function Settings() {
   }
 
   const handleEnableAgentAccess = async () => {
+    let restoreOwner = () => {}
+    if (fixedWorkspacesEnabled()) {
+      try {
+        restoreOwner = claimAgentAccessWorkspace(settingsWorkspaceId)
+      } catch (error) {
+        setSyncStatus(error instanceof Error ? error.message : 'Agent access could not be enabled.')
+        return
+      }
+    }
     const dailyFolderId = activeSyncStatus.daily ? activeSyncStatus.notebookChannel ?? undefined : undefined
     const googleFile = googleDriveFileId ?? dailyFolderId
     const oneDriveFolder = activeProvider === 'onedrive' ? oneDrive.notebookFolder : null
     const enabled = selectedSyncProvider === 'dropbox'
-      ? await agentAccess.enable({ provider: 'dropbox', path: savedDropboxPath, dailyFolderId })
+      ? await agentAccess.enable({ provider: 'dropbox', path: savedDropboxPath, dailyFolderId }, settingsWorkspaceId)
       : selectedSyncProvider === 'google-drive' && googleFile
-        ? await agentAccess.enable({ provider: 'google-drive', fileId: googleFile, dailyFolderId })
+        ? await agentAccess.enable({ provider: 'google-drive', fileId: googleFile, dailyFolderId }, settingsWorkspaceId)
         : selectedSyncProvider === 'onedrive' && oneDriveFolder
-          ? await agentAccess.enable({ provider: 'onedrive', folder: oneDriveFolder })
+          ? await agentAccess.enable({ provider: 'onedrive', folder: oneDriveFolder }, settingsWorkspaceId)
           : false
-    if (enabled) await oauthPending.continueAfterEnable()
+    if (!enabled) {
+      restoreOwner()
+      return
+    }
+    await oauthPending.continueAfterEnable()
   }
 
   const handleDisableAgentAccess = async () => {
@@ -514,14 +578,21 @@ export default function Settings() {
   // force action it calls for) while that provider's panel is the one shown.
   const selectedAttention = activeProvider === selectedSyncProvider ? syncAttention : null
 
+  // As in the app shell: with workspaces, only an unconnected Team needs
+  // setup (Personal may stay on the device), and sync problems name their
+  // workspace.
   const setupNotices = getSetupNotices({
     aiNeedsSetup: !isProviderReady(provider, providerSettings, llmSecrets),
-    syncNeedsSetup: activeProvider === null,
+    syncNeedsSetup: activeProvider === null && (!workspacesReady || workspaceView === 'team'),
     dismissed: dismissedSetupNotices,
+    syncNotice: workspacesReady ? 'team' : 'default',
   })
+  const settingsRole = workspaceRoleOf(workspaceRegistry, settingsWorkspaceId)
   const attentionItems = buildAttentionItems({
     persistFailureMessage,
-    syncAttentionMessage: syncAttention?.message ?? null,
+    syncAttentionMessage: syncAttention?.message
+      ? workspacesReady && settingsRole ? `${WORKSPACE_LABELS[settingsRole].name}: ${syncAttention.message}` : syncAttention.message
+      : null,
     activeSyncProvider: activeProvider,
     setupNotices,
   })
@@ -539,6 +610,89 @@ export default function Settings() {
     })
     return () => window.cancelAnimationFrame(frame)
   }, [initialLoadDone, location.hash, location.key, syncOpenRequest])
+
+  const syncBlock = (
+      <div id="settings-sync" className="mx-3 scroll-mt-2 sm:mx-0 sm:scroll-mt-20">
+        {(() => {
+          const syncSection = (
+        <SyncSection
+          embedded={workspacesReady}
+          providers={workspacesReady && workspaceView === 'team' && !activeProvider ? ['dropbox', 'google-drive'] : undefined}
+          activeProvider={activeProvider}
+          provider={selectedSyncProvider}
+          openRequest={syncOpenRequest}
+          summaries={{
+            onedrive: oneDriveSummary,
+            dropbox: dropboxSummary,
+            'google-drive': googleDriveSummary,
+          }}
+          online={online}
+          syncPaused={!tabSync.isPrimary}
+          attention={selectedAttention?.message ?? null}
+          targetDraft={selectedTarget}
+          targetDirty={selectedTargetDirty}
+          syncBusy={syncing}
+          status={syncStatus ?? (selectedSyncProvider === 'onedrive' ? oneDrive.migrationMessage ?? oneDrive.offlineProgress : null)}
+          advanced={showAdvanced}
+          daily={activeProvider === selectedSyncProvider && activeSyncStatus.daily}
+          onMigrate={selectedSyncProvider === 'onedrive' ? undefined : handleDailyUpgrade}
+          onMigrateAgent={activeSyncStatus.daily && agentAccessBoundToSelectedProvider &&
+            agentAccess.view.state === 'enabled' && !agentAccess.view.profile.dailyFolderId ? handleAgentUpgrade : undefined}
+          showForcePull={pullRefused || selectedAttention?.operation === 'pull'}
+          showForcePush={pushBlocked || selectedAttention?.operation === 'push'}
+          onProviderChange={(nextProvider) => {
+            setSyncProviderDraft(nextProvider)
+            setSyncStatus(null)
+          }}
+          onConnect={handleConnectWithAgentSafety}
+          onDisconnect={handleDisconnectWithAgentSafety}
+          onActivate={handleActivateWithAgentSafety}
+          onTargetChange={(value) => {
+            if (selectedSyncProvider === 'onedrive') setOneDriveTargetDraft(value)
+            else if (selectedSyncProvider === 'dropbox') setDropboxPathDraft(value)
+            else setGoogleDriveFileNameDraft(value)
+          }}
+          onSaveTarget={handleSaveSyncTarget}
+          onPull={handlePull}
+          onForcePull={handleForcePull}
+          onPush={handlePush}
+          agentAccess={agentAccessHere ? {
+            view: agentAccess.view,
+            busy: agentAccess.busy,
+            online,
+            targetReady:
+              selectedSyncProvider === 'dropbox'
+                ? Boolean(savedDropboxPath.trim())
+                : selectedSyncProvider === 'onedrive'
+                  ? Boolean(oneDrive.notebookFolder)
+                  : Boolean(googleDriveFileId || activeSyncStatus.daily && activeSyncStatus.notebookChannel),
+            statusKnown: agentAccess.statusKnown,
+            enabled: agentAccess.enabled,
+            boundToProvider: agentAccessBoundToSelectedProvider,
+            onEnable: handleEnableAgentAccess,
+            onDisable: handleDisableAgentAccess,
+            onRetry: agentAccess.load,
+          } : undefined}
+        />
+          )
+          // While the workspaces open, show neither card: the sync panel would
+          // otherwise move into the Workspaces card and lose its open row.
+          if (fixedWorkspacesEnabled() && workspaceStatus === 'loading') return null
+          if (!workspacesReady) return syncSection
+          const teamDefault = teamNotebookDefault()
+          return (
+            <WorkspacesSection
+              refreshKey={`${syncing}:${activeSyncStatus.lastSyncAt ?? ''}:${activeProvider ?? ''}`}
+              teamSetup={workspaceView === 'team' && !activeProvider
+                ? <TeamNotebookSetup notebook={teamDefault} online={online} />
+                : undefined}
+            >
+              {syncSection}
+            </WorkspacesSection>
+          )
+        })()}
+      </div>
+  )
 
   return (
     <div className="space-y-4">
@@ -592,6 +746,9 @@ export default function Settings() {
           ))}
       </div>
 
+      {/* With workspaces, the notebooks come first. */}
+      {fixedWorkspacesEnabled() && syncBlock}
+
       <div id="settings-ai" className="mx-3 scroll-mt-2 sm:mx-0 sm:scroll-mt-20">
         <LlmSection
           provider={provider}
@@ -616,65 +773,7 @@ export default function Settings() {
         />
       </div>
 
-      <div id="settings-sync" className="mx-3 scroll-mt-2 sm:mx-0 sm:scroll-mt-20">
-        <SyncSection
-          activeProvider={activeProvider}
-          provider={selectedSyncProvider}
-          openRequest={syncOpenRequest}
-          summaries={{
-            onedrive: oneDriveSummary,
-            dropbox: dropboxSummary,
-            'google-drive': googleDriveSummary,
-          }}
-          online={online}
-          syncPaused={!tabSync.isPrimary}
-          attention={selectedAttention?.message ?? null}
-          targetDraft={selectedTarget}
-          targetDirty={selectedTargetDirty}
-          syncBusy={syncing}
-          status={syncStatus ?? (selectedSyncProvider === 'onedrive' ? oneDrive.migrationMessage ?? oneDrive.offlineProgress : null)}
-          advanced={showAdvanced}
-          daily={activeProvider === selectedSyncProvider && activeSyncStatus.daily}
-          onMigrate={selectedSyncProvider === 'onedrive' ? undefined : handleDailyUpgrade}
-          onMigrateAgent={activeSyncStatus.daily && agentAccessBoundToSelectedProvider &&
-            agentAccess.view.state === 'enabled' && !agentAccess.view.profile.dailyFolderId ? handleAgentUpgrade : undefined}
-          showForcePull={pullRefused || selectedAttention?.operation === 'pull'}
-          showForcePush={pushBlocked || selectedAttention?.operation === 'push'}
-          onProviderChange={(nextProvider) => {
-            setSyncProviderDraft(nextProvider)
-            setSyncStatus(null)
-          }}
-          onConnect={handleConnectWithAgentSafety}
-          onDisconnect={handleDisconnectWithAgentSafety}
-          onActivate={handleActivateWithAgentSafety}
-          onTargetChange={(value) => {
-            if (selectedSyncProvider === 'onedrive') setOneDriveTargetDraft(value)
-            else if (selectedSyncProvider === 'dropbox') setDropboxPathDraft(value)
-            else setGoogleDriveFileNameDraft(value)
-          }}
-          onSaveTarget={handleSaveSyncTarget}
-          onPull={handlePull}
-          onForcePull={handleForcePull}
-          onPush={handlePush}
-          agentAccess={{
-            view: agentAccess.view,
-            busy: agentAccess.busy,
-            online,
-            targetReady:
-              selectedSyncProvider === 'dropbox'
-                ? Boolean(savedDropboxPath.trim())
-                : selectedSyncProvider === 'onedrive'
-                  ? Boolean(oneDrive.notebookFolder)
-                  : Boolean(googleDriveFileId || activeSyncStatus.daily && activeSyncStatus.notebookChannel),
-            statusKnown: agentAccess.statusKnown,
-            enabled: agentAccess.enabled,
-            boundToProvider: agentAccessBoundToSelectedProvider,
-            onEnable: handleEnableAgentAccess,
-            onDisable: handleDisableAgentAccess,
-            onRetry: agentAccess.load,
-          }}
-        />
-      </div>
+      {!fixedWorkspacesEnabled() && syncBlock}
 
       <div className="mx-3 sm:mx-0">
         <AppearanceSection
@@ -723,6 +822,18 @@ export default function Settings() {
           onImport={handleImport}
           onExport={handleExport}
           cloudHistory={cloudHistory}
+          targetName={(() => {
+            if (!workspacesReady || workspaceView === 'all') return null
+            const role = workspaceRoleOf(workspaceRegistry, settingsWorkspaceId)
+            return role ? WORKSPACE_LABELS[role].name : null
+          })()}
+          chooseTarget={workspacesReady && workspaceView === 'all' ? {
+            options: (['personal', 'team'] as const).map((role) => ({ id: role, name: WORKSPACE_LABELS[role].name })),
+            onChoose: (role) => {
+              keepSettingsPlace('settings-data')
+              void selectWorkspaceView(role as 'personal' | 'team')
+            },
+          } : null}
           onRestored={async () => {
             await loadTimeline()
             await loadProviderStates()
@@ -732,20 +843,20 @@ export default function Settings() {
       </div>
 
       <p className="text-center text-xs text-slate-400">
-        {appIdentities[appIdentity].name} v{__APP_VERSION__} •{' '}
+        {appIdentities[deploymentIdentity].name} v{__APP_VERSION__} •{' '}
         <Link to="/privacy" className="underline hover:text-slate-600">
           Privacy Policy
         </Link>{' '}
         •{' '}
         <a
-          href={appIdentities[appIdentity].source}
+          href={appIdentities[deploymentIdentity].source}
           target="_blank"
           rel="noreferrer"
           className="underline hover:text-slate-600"
         >
           Open source
         </a>{' '}
-        • {appIdentity === 'ait' ? 'Original by' : 'Made by'}{' '}
+        • {deploymentIdentity === 'ait' ? 'Original by' : 'Made by'}{' '}
         <a
           href="https://diegobit.com"
           target="_blank"

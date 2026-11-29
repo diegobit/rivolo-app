@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { getPendingAuthWorkspaceId } from '../lib/workspaceProviders'
+import { discardOneDriveSetup, finishOneDriveSetup, oneDriveSetupConnections } from '../lib/workspaceSetup'
 import { getWorkspaceProviders, isActiveWorkspace, openWorkspaceForCallback } from '../lib/workspaceRuntime'
 import { useOneDriveStore } from '../store/useOneDriveStore'
 import { useSyncStore } from '../store/useSyncStore'
@@ -21,21 +22,27 @@ export default function OneDriveCallback() {
 
   useEffect(() => {
     if (initialError || !code) {
+      discardOneDriveSetup()
       return
     }
 
     void (async () => {
       try {
         await openWorkspaceForCallback(workspaceId)
-        await getWorkspaceProviders(workspaceId).oneDriveAuth.completeOneDriveAuth(code, state)
+        // First-run setup also gives Team its own copy of this sign-in.
+        const alsoConnect = await oneDriveSetupConnections(workspaceId, state)
+        const signIn = await getWorkspaceProviders(workspaceId).oneDriveAuth.completeOneDriveAuth(code, state, alsoConnect)
         await getWorkspaceProviders(workspaceId).sync.setActiveProviderId('onedrive')
         if (isActiveWorkspace(workspaceId)) {
           await loadOneDriveState()
           await loadSyncState()
         }
+        // The first-run setup returns to the timeline; Settings otherwise.
+        const fromSetup = await finishOneDriveSetup(workspaceId, state, signIn.alsoConnected)
         setStatus('OneDrive connected. Redirecting...')
-        navigate('/settings', { replace: true })
+        navigate(fromSetup ? '/' : '/settings', { replace: true })
       } catch (err) {
+        discardOneDriveSetup()
         setError(err instanceof Error ? err.message : 'OneDrive connect failed.')
       }
     })()

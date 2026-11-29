@@ -4,6 +4,13 @@ export type RemoteArchive = { content: string; rev: string }
 
 // Only external Dropbox HTTP is simulated; callback, exchange and cookie writes
 // use actual Pages handlers. Mutable remote content models a new cloud revision.
+// An unconnected Team row leads with OneDrive and folds the other providers.
+async function openOtherProviders(page: Page) {
+  await expect(page.getByRole('heading', { name: /^(Workspaces|Cloud sync)$/ })).toBeVisible()
+  const others = page.getByText('Other options: Dropbox, Google Drive', { exact: true })
+  if (await others.count()) await others.click()
+}
+
 export async function connectDropbox(page: Page, remote: RemoteArchive = {
   content: '<!-- day:2024-01-03 -->\nJanuary 3\n---\n\nCloud fixture\n', rev: 'fixture-rev',
 }) {
@@ -26,6 +33,7 @@ export async function connectDropbox(page: Page, remote: RemoteArchive = {
     throw new Error(`Unexpected browser provider request ${path}`)
   })
   await page.goto('/settings')
+  await openOtherProviders(page)
   await page.getByRole('button', { name: /^Dropbox / }).click()
   const revision = await page.evaluate(() => localStorage.getItem('rivolo.db.persisted-revision'))
   const exchanged = page.waitForResponse(response => response.url().endsWith('/api/dropbox/exchange'))

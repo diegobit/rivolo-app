@@ -11,6 +11,7 @@ import {
   jsonResponse,
   readStoredToken,
   validateMutationRequest,
+  requestCookieConfig,
 } from '../../_lib/tokenCookie'
 
 type Env = GoogleOAuthEnv & McpAgentAccessEnv
@@ -34,9 +35,13 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const validationError = validateMutationRequest(request, googleAllowedOrigins(env))
   if (validationError) return jsonResponse({ code: 'INVALID_REQUEST', message: validationError }, 403)
 
-  const config = googleCookieConfig(env)
+  const config = requestCookieConfig(request, googleCookieConfig(env))
+  if (config instanceof Response) return config
+  // Google revokes the whole grant for the account. The client keeps it while
+  // another workspace still syncs with that Google account.
+  const body = (await request.json().catch(() => null)) as { keepGrant?: unknown } | null
   const refreshToken = await readStoredToken(request, config)
-  if (refreshToken && !(await grantBacksAgentAccess(refreshToken, env))) {
+  if (refreshToken && body?.keepGrant !== true && !(await grantBacksAgentAccess(refreshToken, env))) {
     await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(refreshToken)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },

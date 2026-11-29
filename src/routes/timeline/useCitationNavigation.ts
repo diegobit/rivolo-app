@@ -10,6 +10,8 @@ type UseCitationNavigationParams = {
   days: Day[]
   editorRefs: React.MutableRefObject<Map<string, EditorView>>
   loadDay: (dayId: string) => Promise<unknown>
+  // False where no day may be created, such as an unconnected Team notebook.
+  canCreateDay?: () => boolean
   pinDayForEditorMount: (dayId: string, reason: EditorPinReason, recompute?: boolean) => void
   revealDay: (
     dayId: string,
@@ -73,6 +75,7 @@ export const useCitationNavigation = ({
   days,
   editorRefs,
   loadDay,
+  canCreateDay,
   pinDayForEditorMount,
   revealDay,
   setHighlightedQuote,
@@ -132,6 +135,8 @@ export const useCitationNavigation = ({
     async (citation: CitationTarget) => {
       const wasLoaded = days.some((day) => day.dayId === citation.day)
       if (!wasLoaded) {
+        // Opening a missing day creates it.
+        if (canCreateDay && !canCreateDay()) return
         await loadDay(citation.day)
       }
 
@@ -161,7 +166,7 @@ export const useCitationNavigation = ({
         }, 220)
       }
     },
-    [
+    [canCreateDay, 
       days,
       isNarrowViewportMode,
       loadDay,

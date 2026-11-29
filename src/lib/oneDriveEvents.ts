@@ -5,6 +5,8 @@ import { authorizedOneDriveFetch } from './oneDriveAuth'
 import { assertTarget, acknowledgeDailyEvent, persistDailyCheckpoint, readDailyOutbox, type DailyEvent, type NotebookTarget } from './oneDriveDailyState'
 import { validItemAddress } from './oneDriveGraph'
 import { lazy } from './lazy'
+import { LEGACY_WORKSPACE_ID } from './workspaceIds'
+import { assertWorkspaceSyncGate } from './workspaceSyncGate'
 
 const API = '/api/onedrive/events'
 const OUTBOX_KEY = 'rivolo.onedrive.events.outbox'
@@ -75,6 +77,9 @@ export type DailyEventsDeps = {
   authorizedOneDriveFetch: typeof authorizedOneDriveFetch
   authorizedDropboxFetch: typeof authorizedDropboxFetch
   authorizedGoogleDriveFetch: typeof authorizedGoogleDriveFetch
+  // Runs before every relay request, including reconnects and outbox
+  // flushes, so live updates stop when the workspace may no longer sync.
+  assertCanSync?: (provider: NonNullable<NotebookTarget['provider']>) => Promise<void>
 }
 
 // Daily notifications use the workspace's own outbox and target guard. The
@@ -82,14 +87,18 @@ export type DailyEventsDeps = {
 export const createDailyEvents = (deps: DailyEventsDeps) => {
   const {
     assertTarget, readDailyOutbox, acknowledgeDailyEvent, persistDailyCheckpoint,
-    authorizedOneDriveFetch, authorizedDropboxFetch, authorizedGoogleDriveFetch,
+    authorizedOneDriveFetch, authorizedDropboxFetch, authorizedGoogleDriveFetch, assertCanSync,
   } = deps
+  const gated = (guard: (target: NotebookTarget) => Promise<void>) => async (target: NotebookTarget) => {
+    await assertCanSync?.(target.provider ?? 'onedrive')
+    await guard(target)
+  }
   type DailyConnection = { target: NotebookTarget; onReady?: () => void; guard?: (target: NotebookTarget) => Promise<void> }
 
   const startOneDriveEvents = (item: string, onChanged: (event?: DailyEvent) => void, onError: (message: string) => void, daily?: DailyConnection) => {
     const provider = daily?.target.provider ?? 'onedrive'
     const label = SYNC_PROVIDER_LABELS[provider]
-    const guard = daily?.guard ?? assertTarget
+    const guard = gated(daily?.guard ?? assertTarget)
     let disposed = false
     let generation = 0
     let socket: WebSocket | null = null
@@ -231,8 +240,9 @@ export const createDailyEvents = (deps: DailyEventsDeps) => {
   let dailyPublishing = false
   let dailyRetry: ReturnType<typeof setTimeout> | undefined
   let dailyFailures = 0
-  const flushDailyEvents = async (target: NotebookTarget, guard: (target: NotebookTarget) => Promise<void>) => {
+  const flushDailyEvents = async (target: NotebookTarget, ungatedGuard: (target: NotebookTarget) => Promise<void>) => {
     if (dailyPublishing || !navigator.onLine) return
+    const guard = gated(ungatedGuard)
     dailyPublishing = true
     clearTimeout(dailyRetry)
     dailyRetry = undefined
@@ -262,7 +272,7 @@ export const createDailyEvents = (deps: DailyEventsDeps) => {
     } catch (error) {
       try {
         await guard(target)
-        dailyRetry = setTimeout(() => { void flushDailyEvents(target, guard) }, Math.max((error as { retryMs?: number }).retryMs ?? 0, Math.min(60_000, 1000 * 2 ** Math.min(++dailyFailures, 6))))
+        dailyRetry = setTimeout(() => { void flushDailyEvents(target, ungatedGuard) }, Math.max((error as { retryMs?: number }).retryMs ?? 0, Math.min(60_000, 1000 * 2 ** Math.min(++dailyFailures, 6))))
       } catch { /* A different account/target must never publish this outbox. */ }
     } finally { dailyPublishing = false }
   }
@@ -287,4 +297,5 @@ export const {
   authorizedOneDriveFetch: lazy(() => authorizedOneDriveFetch),
   authorizedDropboxFetch: lazy(() => authorizedDropboxFetch),
   authorizedGoogleDriveFetch: lazy(() => authorizedGoogleDriveFetch),
+  assertCanSync: (provider) => assertWorkspaceSyncGate(LEGACY_WORKSPACE_ID, provider),
 })

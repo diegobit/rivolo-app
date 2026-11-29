@@ -36,6 +36,7 @@ import * as legacySyncDirty from './syncDirty'
 import { createSyncState, type SyncProviderId } from './syncState'
 import * as legacySyncState from './syncState'
 import { LEGACY_WORKSPACE_ID } from './workspaceIds'
+import { assertWorkspaceSyncGate } from './workspaceSyncGate'
 import { getWorkspaceSyncStorage } from './workspaceSyncStorage'
 
 // Builds the provider stack over one workspace's own database. Provider state,
@@ -50,11 +51,12 @@ const bindWorkspaceProviders = (workspaceId: string) => {
   const syncDirty = createSyncDirty({ ...oneDriveState, ...dropboxState, ...googleDriveState })
   const oneDriveAuth = createOneDriveAuth(oneDriveState, workspaceId)
   const dropboxAuth = createDropboxAuth(dropboxState, workspaceId)
-  const googleDriveAuth = createGoogleDriveAuth(googleDriveState)
+  const googleDriveAuth = createGoogleDriveAuth(googleDriveState, workspaceId)
   const graph = createOneDriveGraphClient({ ...oneDriveAuth, ...oneDriveState })
   const assertOneDriveTarget = createOneDriveTargetGuard(oneDriveState.getOneDriveState)
   const oneDriveEvents = createDailyEvents({
     ...state, ...oneDriveAuth, ...dropboxAuth, ...googleDriveAuth, assertTarget: assertOneDriveTarget,
+    assertCanSync: (provider) => assertWorkspaceSyncGate(workspaceId, provider),
   })
   const oneDriveDailySync = createOneDriveDailySync({
     ...oneDriveState, graph, assertTarget: assertOneDriveTarget, storage: dailySyncStorage,
@@ -67,9 +69,11 @@ const bindWorkspaceProviders = (workspaceId: string) => {
     runAtomicDatabaseMutation: database.runAtomicDatabaseMutation,
     getPendingEditorDayIds: editor.getPendingEditorDayIds,
     persistDailyCheckpoint: state.persistDailyCheckpoint,
+    assertFolderAvailable: (folder, ancestors) => assertWorkspaceSyncGate(workspaceId, 'onedrive', { ids: [folder], ancestors }),
   })
   const oneDrive = createOneDrive({
     ...oneDriveAuth, ...oneDriveState, ...oneDriveMigration, ...oneDriveDailySync, ...oneDriveEvents,
+    assertCanSync: () => assertWorkspaceSyncGate(workspaceId, 'onedrive'),
     getNotebookProgress: state.getNotebookProgress,
     listDirtyDays: state.listDirtyDays,
   })

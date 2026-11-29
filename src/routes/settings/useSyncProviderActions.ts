@@ -1,8 +1,14 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { isImportSafetyError } from '../../lib/importExport'
 import type { SyncProviderId } from '../../lib/sync'
-import { findProviderUsedElsewhere, getActiveWorkspaceId, getWorkspaceProviders, isActiveWorkspace, isProviderUsedByOtherWorkspace, providerUsedElsewhereMessage } from '../../lib/workspaceRuntime'
+import {
+  getActiveWorkspaceId,
+  getWorkspaceProviders,
+  isActiveWorkspace,
+  isProviderAccountSharedWithOtherWorkspace,
+} from '../../lib/workspaceRuntime'
 import { prepareGoogleDriveAuth } from '../../lib/googleDriveAuth'
+import { discardOneDriveSetup } from '../../lib/workspaceSetup'
 import { SYNC_PROVIDER_LABELS } from '../../lib/syncState'
 import { claimPrimaryTabForSync } from '../../lib/tabSyncCoordinator'
 import { blockedPushMessage, pullFromSyncAndRefresh, pushToSyncAndRefresh, recordSyncAttention } from '../../store/syncActions'
@@ -36,14 +42,6 @@ export const useSyncProviderActions = ({
 }: UseSyncProviderActionsParams) => {
   const label = SYNC_PROVIDER_LABELS[provider]
   const isActive = activeProvider === provider
-  const [usedElsewhere, setUsedElsewhere] = useState<string | null>(null)
-  useEffect(() => {
-    let cancelled = false
-    void findProviderUsedElsewhere(getActiveWorkspaceId(), provider).then((other) => {
-      if (!cancelled) setUsedElsewhere(other)
-    }, () => undefined)
-    return () => { cancelled = true }
-  }, [provider])
 
   // Real reveal state for the Advanced force buttons: each flag records that
   // the last manual attempt was refused/blocked, and clears once a later sync
@@ -79,17 +77,14 @@ export const useSyncProviderActions = ({
       return
     }
     if (!requireSafeSyncTab()) return
-    // One provider sign-in can serve only one workspace for now. The check
-    // is read ahead of the click so Google's popup still opens synchronously.
-    if (usedElsewhere) {
-      setStatus(providerUsedElsewhereMessage(provider, usedElsewhere))
-      return
-    }
-    // Sign-in completes into the notebook shown now, even after a redirect.
+    // Sign-in completes into the notebook shown now, even after a redirect,
+    // and into that workspace's own credential.
     const workspaceId = getActiveWorkspaceId()
     const { oneDriveAuth, dropboxAuth, googleDriveAuth, sync } = getWorkspaceProviders(workspaceId)
 
     if (provider === 'onedrive') {
+      // A sign-in from Settings never completes an earlier first-run setup.
+      discardOneDriveSetup()
       void oneDriveAuth.startOneDriveAuth().catch((error) => {
         setStatus(error instanceof Error ? error.message : 'OneDrive connect failed.')
       })
@@ -127,8 +122,8 @@ export const useSyncProviderActions = ({
     if (!requireSafeSyncTab()) return
     try {
       const workspaceId = getActiveWorkspaceId()
-      const keepConnection = await isProviderUsedByOtherWorkspace(workspaceId, provider)
-      await getWorkspaceProviders(workspaceId).sync.disconnectProvider(provider, { keepConnection })
+      const keepGrant = provider === 'google-drive' && await isProviderAccountSharedWithOtherWorkspace(workspaceId, provider)
+      await getWorkspaceProviders(workspaceId).sync.disconnectProvider(provider, { keepGrant })
       await loadProviderStates()
       await loadSyncState()
       setStatus(`${label} disconnected.`)

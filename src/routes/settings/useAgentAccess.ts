@@ -94,7 +94,7 @@ export const useAgentAccess = (online: boolean) => {
     void load()
   }, [load])
 
-  const enable = async (target: AgentAccessEnableTarget) => {
+  const enable = async (target: AgentAccessEnableTarget, workspaceId?: string) => {
     if (!online) {
       setView({
         state: 'error',
@@ -106,7 +106,7 @@ export const useAgentAccess = (online: boolean) => {
     setBusy(true)
     try {
       const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
-      const status = await enableAgentAccessRequest(target, timeZone)
+      const status = await enableAgentAccessRequest(target, timeZone, workspaceId)
       setView({
         state: 'enabled',
         profile: status.profile,

@@ -16,6 +16,8 @@ export type OneDriveState = {
   accountEmail: string | null
   accountName: string | null
   folderId: string | null
+  // Folders containing folderId, nearest first, as far as this account can see.
+  folderAncestors?: string[]
   targetGeneration: number
   migrationStatus: 'pending' | 'running' | 'blocked' | 'complete' | null
   migrationMessage: string | null
@@ -120,6 +122,7 @@ export const createOneDriveState = ({ getJsonSetting, updateJsonSetting, flushDa
         ...current,
         filePath,
         folderId: pathChanged ? null : current.folderId,
+        folderAncestors: pathChanged ? [] : current.folderAncestors,
         targetGeneration: pathChanged ? current.targetGeneration + 1 : current.targetGeneration,
         migrationStatus: pathChanged ? 'pending' as const : current.migrationStatus,
         migrationMessage: pathChanged ? null : current.migrationMessage,

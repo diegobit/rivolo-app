@@ -1,4 +1,5 @@
 import { DEFAULT_MCP_RESOURCE_URL } from './mcpOAuthMetadata'
+import { connectionHeaders } from './connectionSlot'
 
 export const RIVOLO_MCP_ENDPOINT =
   import.meta.env.VITE_MCP_ENDPOINT || DEFAULT_MCP_RESOURCE_URL
@@ -72,9 +73,11 @@ export const getAgentAccessStatus = async (): Promise<AgentAccessStatus> => {
   return readResponse<AgentAccessStatus>(response)
 }
 
+// The profile copies the sign-in of the workspace that enables it.
 export const enableAgentAccess = async (
   target: AgentAccessEnableTarget,
   timeZone: string,
+  workspaceId?: string,
 ): Promise<Extract<AgentAccessStatus, { enabled: true }>> => {
   const body =
     target.provider === 'dropbox'
@@ -88,6 +91,7 @@ export const enableAgentAccess = async (
     headers: {
       'Content-Type': 'application/json',
       'X-Requested-With': 'XmlHttpRequest',
+      ...connectionHeaders(workspaceId),
     },
     body: JSON.stringify(body),
   })
