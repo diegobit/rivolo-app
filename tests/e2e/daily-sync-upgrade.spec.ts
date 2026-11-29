@@ -73,6 +73,13 @@ test('Dropbox upgrade keeps the original and enables daily sync', async ({ page 
     await page.goto('/')
     await page.getByRole('button', { name: /^Menu(?:,|$)/ }).click()
     const authors = page.getByRole('button', { name: /Authors/ })
+    // The quick actions share one row, with no empty column.
+    const tiles = await page.getByRole('button', { name: /^Clear chat/ }).locator('xpath=..').evaluate((grid) => ({
+      right: Math.round(grid.getBoundingClientRect().right),
+      tiles: [...grid.children].map((tile) => ({ top: Math.round(tile.getBoundingClientRect().top), right: Math.round(tile.getBoundingClientRect().right) })),
+    }))
+    expect(new Set(tiles.tiles.map((tile) => tile.top)).size).toBe(1)
+    expect(tiles.tiles.at(-1)!.right).toBeCloseTo(tiles.right, -1)
     // With workspaces this notebook is Personal, which has a single author and
     // so offers no line authors; a single-notebook build offers them.
     if (await page.getByRole('button', { name: /^Change workspace/ }).count()) {

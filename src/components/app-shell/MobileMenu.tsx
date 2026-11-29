@@ -101,6 +101,7 @@ export default function MobileMenu({
   const updateMobileAuthors = useSettingsStore((state) => state.updateMobileAuthors)
   const activeSyncProvider = useSyncStore((state) => state.activeProvider)
   const syncStatus = useSyncStore((state) => state.status)
+  const showAuthorsTile = !readOnlyView && !personalShown && (activeSyncProvider === 'onedrive' || syncStatus.daily)
   const syncOperation = useSyncStore((state) => state.syncOperation)
   const syncPushBlocked = useSyncStore((state) => state.syncAttention?.blocked ?? false)
   const [online, setOnline] = useState(() => navigator.onLine)
@@ -536,7 +537,7 @@ export default function MobileMenu({
               }}
             />}
 
-            <div className={`grid items-start gap-2 py-1 ${readOnlyView ? 'grid-cols-2' : activeSyncProvider === 'onedrive' ? 'grid-cols-4' : 'grid-cols-3'}`}>
+            <div className={`grid items-start gap-2 py-1 ${readOnlyView ? 'grid-cols-2' : showAuthorsTile ? 'grid-cols-4' : 'grid-cols-3'}`}>
               {!readOnlyView && <button
                 type="button"
                 className={menuTileClass}
@@ -554,7 +555,7 @@ export default function MobileMenu({
                 <span className={menuTileLabelClass}>Clear chat</span>
                 {chatSending && <span className={menuTileMetaClass}>Replying…</span>}
               </button>}
-              {!readOnlyView && !personalShown && (activeSyncProvider === 'onedrive' || syncStatus.daily) && (
+              {showAuthorsTile && (
                 <button
                   type="button"
                   className={menuTileClass}

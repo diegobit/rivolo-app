@@ -8,7 +8,7 @@ import {
 } from '../../lib/workspaceRuntime'
 import { PERSONAL_COLORS, workspaceIdForRole } from '../../lib/workspaceRegistry'
 import { WORKSPACE_LABELS, workspaceTone } from '../../lib/workspacePresentation'
-import { keepSettingsPlace } from '../../lib/settingsPlace'
+import { switchWorkspaceFromSettings } from '../../lib/settingsPlace'
 
 const COLOR_NAMES: Record<PersonalColor, string> = {
   green: 'Green',
@@ -106,13 +106,16 @@ type WorkspacesSectionProps = {
   // Changes when sync finishes, so the row summaries refresh.
   refreshKey: unknown
   teamSetup?: ReactNode
+  // Changes when something asks for the sync controls, which reopens a closed row.
+  openRequest?: number
 }
 
 // Settings for the fixed AIT workspaces. The open row is the notebook shown in
 // the timeline; opening the other row switches to it, so every control below
 // it acts on the notebook named in its header.
-export default function WorkspacesSection({ children, refreshKey, teamSetup }: WorkspacesSectionProps) {
+export default function WorkspacesSection({ children, refreshKey, teamSetup, openRequest = 0 }: WorkspacesSectionProps) {
   const view = useWorkspaceStore((state) => state.view)
+  const activeId = useWorkspaceStore((state) => state.activeId)
   const registry = useWorkspaceStore((state) => state.registry)
   const switching = useWorkspaceStore((state) => state.switching)
   const selectView = useWorkspaceStore((state) => state.selectView)
@@ -126,6 +129,11 @@ export default function WorkspacesSection({ children, refreshKey, teamSetup }: W
   // other row switches workspace.
   const [closedRole, setClosedRole] = useState<WorkspaceRole | null>(null)
   const openRole = shownRole && closedRole !== shownRole ? shownRole : null
+  const [lastOpenRequest, setLastOpenRequest] = useState(openRequest)
+  if (openRequest !== lastOpenRequest) {
+    setLastOpenRequest(openRequest)
+    setClosedRole(null)
+  }
 
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4" aria-labelledby={`${baseId}-title`}>
@@ -148,16 +156,22 @@ export default function WorkspacesSection({ children, refreshKey, teamSetup }: W
               <button
                 type="button"
                 className="flex min-h-12 w-full items-center gap-2.5 px-3 py-2 text-left outline-none transition-colors hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[rgb(var(--theme-accent-rgb)/0.42)] disabled:cursor-wait sm:px-4"
+                id={`settings-workspace-${role}`}
                 aria-expanded={open}
-                aria-controls={panelId}
+                aria-controls={open ? panelId : undefined}
+                aria-current={role === shownRole ? 'true' : undefined}
                 disabled={switching}
                 onClick={() => {
                   if (role === shownRole) {
                     setClosedRole(open ? role : null)
                     return
                   }
-                  keepSettingsPlace('settings-sync')
-                  void selectView(role)
+                  switchWorkspaceFromSettings(
+                    { anchorId: `settings-workspace-${role}`, sectionId: 'settings-sync' },
+                    activeId,
+                    registry ? workspaceIdForRole(registry, role) : null,
+                    () => selectView(role),
+                  )
                 }}
               >
                 <Dot tone={workspaceTone(role, personalColor)} />
