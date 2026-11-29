@@ -99,13 +99,15 @@ export const oneDriveSetupConnections = async (signedInWorkspaceId: string, oaut
 
 // After the sign-in completed into one workspace and its copy reached Team,
 // bind Team to the same account. Returns whether a setup was in progress.
-export const finishOneDriveSetup = async (signedInWorkspaceId: string, oauthState: string | null) => {
+// `alsoConnected` lists the workspaces whose empty slot received this
+// sign-in; one that connected on its own meanwhile keeps its own.
+export const finishOneDriveSetup = async (signedInWorkspaceId: string, oauthState: string | null, alsoConnected: string[] = []) => {
   const request = matchingRequest(oauthState)
   discardOneDriveSetup()
   if (!request) return false
   const signedIn = await getWorkspaceProviders(signedInWorkspaceId).oneDriveState.getOneDriveState()
   const team = request.team
-  if (team && team.id !== signedInWorkspaceId && signedIn.connected && signedIn.accountId) {
+  if (team && team.id !== signedInWorkspaceId && alsoConnected.includes(team.id) && signedIn.connected && signedIn.accountId) {
     const providers = getWorkspaceProviders(team.id)
     if (!(await providers.sync.getActiveProviderId())) {
       await providers.oneDriveState.updateOneDriveFilePath(team.folder)

@@ -53,3 +53,27 @@ it('names the workspace for Dropbox and Google Drive, and asks Google to keep a 
     ['/api/google-drive/disconnect', TEAM, { keepGrant: true }],
   ])
 })
+
+it('makes a workspace reconnect when its refreshed sign-in belongs to another account', async () => {
+  vi.resetModules()
+  vi.stubEnv('VITE_APP_IDENTITY', 'ait')
+  const { createOneDriveAuth: createAuth } = await import('./oneDriveAuth')
+  let signedInAs = 'bob'
+  const fetchMock = vi.fn(async (url: string) => url.endsWith('/api/onedrive/token')
+    ? Response.json({ accessToken: 'team-token', expiresAt: Date.now() + 3_600_000 })
+    : Response.json({ id: signedInAs, displayName: 'Someone' }))
+  vi.stubGlobal('fetch', fetchMock)
+  const updateOneDriveState = vi.fn()
+  const team = createAuth({ getOneDriveState: vi.fn(async () => ({ accountId: 'alice' })), updateOneDriveState } as never, TEAM)
+
+  // Team recorded Alice, but its credential now belongs to Bob.
+  await expect(team.getOneDriveAccessToken()).rejects.toThrow('signed in with another account than this workspace uses')
+  expect(updateOneDriveState).toHaveBeenCalledWith({ connected: false })
+
+  // Alice's credential is used, and checked once per session.
+  signedInAs = 'alice'
+  expect(await team.getOneDriveAccessToken(true)).toBe('team-token')
+  expect(await team.getOneDriveAccessToken(true)).toBe('team-token')
+  expect(fetchMock.mock.calls.filter(([url]) => !String(url).endsWith('/api/onedrive/token'))).toHaveLength(2)
+  vi.unstubAllEnvs()
+})

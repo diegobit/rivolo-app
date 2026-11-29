@@ -6,6 +6,7 @@ import {
 import { createAuthorizedFetch, parseApiError } from './syncAuth'
 import { lazy } from './lazy'
 import { connectionHeaders } from './connectionSlot'
+import { createSignInAccountCheck } from './signInAccountCheck'
 
 const GOOGLE_IDENTITY_SCRIPT = 'https://accounts.google.com/gsi/client'
 const ACCESS_TOKEN_REFRESH_BUFFER = 60_000
@@ -129,6 +130,12 @@ export type GoogleDriveAuthState = {
 // workspace has its own sign-in, so its own access token cache.
 export const createGoogleDriveAuth = ({ getGoogleDriveState, updateGoogleDriveState, markGoogleDriveLocalDirty }: GoogleDriveAuthState, workspaceId?: string) => {
   let memoryToken: TokenPayload | null = null
+  const accountCheck = createSignInAccountCheck({
+    label: 'Google Drive',
+    recordedAccount: async () => (await getGoogleDriveState()).accountId,
+    accountOf: async (accessToken) => (await fetchGoogleDriveUser(accessToken)).permissionId ?? null,
+    disconnect: () => updateGoogleDriveState({ connected: false }),
+  })
   const startGoogleDriveAuth = () => {
     if (!googleClientId || !window.google?.accounts.oauth2) {
       throw new Error('Google sign-in is still loading. Try again.')
@@ -149,8 +156,11 @@ export const createGoogleDriveAuth = ({ getGoogleDriveState, updateGoogleDriveSt
           void exchangeAuthorizationCode(response.code, workspaceId)
             .then(async (token) => {
               memoryToken = token
+              accountCheck.trust()
               const current = await getGoogleDriveState()
-              await updateGoogleDriveState({ connected: true })
+              // A new credential may belong to another account than the last
+              // one; until it is read, the account is unknown.
+              await updateGoogleDriveState({ connected: true, accountId: null, accountEmail: null, accountName: null })
               let verified: string | null = null
               try {
                 const user = await fetchGoogleDriveUser(token.accessToken)
@@ -205,7 +215,9 @@ export const createGoogleDriveAuth = ({ getGoogleDriveState, updateGoogleDriveSt
       }
       throw await parseApiError(response, 'Google Drive authorization failed.')
     }
-    memoryToken = (await response.json()) as TokenPayload
+    const token = (await response.json()) as TokenPayload
+    await accountCheck.check(token.accessToken)
+    memoryToken = token
     return memoryToken.accessToken
   }
 
@@ -223,6 +235,7 @@ export const createGoogleDriveAuth = ({ getGoogleDriveState, updateGoogleDriveSt
       }).catch(() => undefined)
     } finally {
       memoryToken = null
+      accountCheck.forget()
     }
   }
 

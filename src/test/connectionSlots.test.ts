@@ -77,7 +77,7 @@ describe('per-workspace provider sign-ins', () => {
 
   it('gives Team its own copy of the first-run sign-in', async () => {
     const url = 'https://rivolo.test/api/onedrive/exchange'
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ access_token: 'access', refresh_token: 'shared-refresh', expires_in: 3600 })))
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ access_token: 'access', refresh_token: 'shared-refresh', expires_in: 3600 })))
     const result = await oneDriveExchange({ request: request(url, { body: { code: 'code', codeVerifier: 'verifier', alsoConnect: [TEAM] } }),
       env: oneDriveEnv } as never) as Response
     expect(result.status).toBe(200)
@@ -87,6 +87,16 @@ describe('per-workspace provider sign-ins', () => {
     const team = cookieConfigForSlot(base, TEAM)
     expect(await readStoredToken(request(url, { cookie: written.map(cookiePair).join('; ') }), base)).toBe('shared-refresh')
     expect(await readStoredToken(request(url, { cookie: written.map(cookiePair).join('; ') }), team)).toBe('shared-refresh')
+
+    expect(await result.clone().json()).toMatchObject({ alsoConnected: [TEAM] })
+
+    // Team signed in on its own in another tab: its sign-in is kept.
+    const teamCookie = cookiePair(await createTokenCookieHeader(request(url), team, 'team-own-refresh'))
+    const kept = await oneDriveExchange({ request: request(url, { cookie: teamCookie, body: { code: 'code', codeVerifier: 'verifier', alsoConnect: [TEAM] } }),
+      env: oneDriveEnv } as never) as Response
+    expect(await kept.json()).toMatchObject({ alsoConnected: [] })
+    expect(kept.headers.getSetCookie()).toHaveLength(1)
+    expect(kept.headers.getSetCookie()[0].startsWith(`${base.name}=`)).toBe(true)
 
     const invalid = await oneDriveExchange({ request: request(url, { body: { code: 'code', codeVerifier: 'verifier', alsoConnect: ['../x'] } }),
       env: oneDriveEnv } as never) as Response

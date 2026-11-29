@@ -48,7 +48,7 @@ it('binds Team to the shared folder with the account that signed in for Personal
   await personal.oneDriveState.updateOneDriveState({ connected: true, accountId: 'alice', accountEmail: 'alice@contoso.com', accountName: 'Alice' })
   await personal.sync.setActiveProviderId('onedrive')
 
-  expect(await finishOneDriveSetup(personalId, 'hero-state')).toBe(true)
+  expect(await finishOneDriveSetup(personalId, 'hero-state', [teamId])).toBe(true)
   const team = getWorkspaceProviders(teamId)
   expect(await team.sync.getActiveProviderId()).toBe('onedrive')
   expect(await team.oneDriveState.getOneDriveState()).toMatchObject({
@@ -83,4 +83,16 @@ it('ignores a cancelled setup when a later sign-in from Settings completes', asy
   expect(await finishOneDriveSetup(personalId, 'settings-state')).toBe(false)
   expect(await getWorkspaceProviders(teamId).sync.getActiveProviderId()).toBeNull()
   expect(window.sessionStorage.getItem('rivolo.workspace.onedrive-setup')).toBeNull()
+})
+
+it('leaves Team alone when it signed in on its own while setup ran', async () => {
+  vi.stubEnv('VITE_TEAM_ONEDRIVE_FOLDER', '/Team')
+  const { planOneDriveSetup, finishOneDriveSetup, getWorkspaceProviders, personalId, teamId } = await load()
+  window.sessionStorage.setItem('rivolo.workspace.onedrive-setup', JSON.stringify({ ...await planOneDriveSetup(), oauthState: 'hero-state' }))
+  await getWorkspaceProviders(personalId).oneDriveState.updateOneDriveState({ connected: true, accountId: 'alice' })
+
+  // The server kept Team's own sign-in, so the exchange reports no copy for Team.
+  expect(await finishOneDriveSetup(personalId, 'hero-state', [])).toBe(true)
+  expect(await getWorkspaceProviders(teamId).sync.getActiveProviderId()).toBeNull()
+  expect((await getWorkspaceProviders(teamId).oneDriveState.getOneDriveState()).accountId).toBeNull()
 })

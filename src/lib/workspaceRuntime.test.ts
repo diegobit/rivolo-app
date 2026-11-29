@@ -178,6 +178,10 @@ it('lets both workspaces sync with one provider and account, each on its own sig
   expect(await isProviderAccountSharedWithOtherWorkspace(teamId, 'google-drive')).toBe(true)
   await personal.googleDriveState.updateGoogleDriveState({ accountId: 'bob' })
   expect(await isProviderAccountSharedWithOtherWorkspace(teamId, 'google-drive')).toBe(false)
+  // A reconnect whose account is not yet known may be the same account: keep.
+  await team.googleDriveState.updateGoogleDriveState({ accountId: null })
+  expect(await isProviderAccountSharedWithOtherWorkspace(teamId, 'google-drive')).toBe(true)
+  await team.googleDriveState.updateGoogleDriveState({ accountId: 'alice' })
   await personal.googleDriveState.updateGoogleDriveState({ connected: false, accountId: 'alice' })
   expect(await isProviderAccountSharedWithOtherWorkspace(teamId, 'google-drive')).toBe(false)
 })

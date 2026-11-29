@@ -3,6 +3,7 @@ import { createAuthorizedFetch, parseApiError } from './syncAuth'
 import { lazy } from './lazy'
 import { LEGACY_WORKSPACE_ID } from './workspaceIds'
 import { connectionHeaders, connectionSlot } from './connectionSlot'
+import { createSignInAccountCheck } from './signInAccountCheck'
 
 const ONEDRIVE_AUTH = 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize'
 const ONEDRIVE_API = 'https://graph.microsoft.com/v1.0'
@@ -14,6 +15,12 @@ type TokenPayload = {
   accessToken: string
   expiresAt: number
 }
+
+type ExchangePayload = TokenPayload & { alsoConnected?: string[] }
+
+// What a completed sign-in connected: its account, and which other
+// workspaces received their own copy of it.
+export type OneDriveSignIn = { account: string | null; alsoConnected: string[] }
 
 type OneDriveOAuthSession = {
   codeVerifier: string
@@ -130,13 +137,13 @@ const exchangeAuthorizationCode = async (code: string, codeVerifier: string, wor
     body: JSON.stringify({ code, codeVerifier, ...(alsoConnect.length ? { alsoConnect: alsoConnect.map((id) => connectionSlot(id)) } : {}) }),
   })
   if (!response.ok) throw await parseApiError(response, 'OneDrive connect failed.')
-  return (await response.json()) as TokenPayload
+  return (await response.json()) as ExchangePayload
 }
 
 // The workspace that started the sign-in waiting for this tab's callback.
 export const getPendingOneDriveAuthWorkspaceId = () => loadOAuthSession()?.workspaceId ?? LEGACY_WORKSPACE_ID
 
-let completion: { code: string; state: string | null; promise: Promise<string | null> } | null = null
+let completion: { code: string; state: string | null; promise: Promise<OneDriveSignIn> } | null = null
 
 export type OneDriveAuthState = {
   getOneDriveState: typeof getOneDriveState
@@ -148,6 +155,12 @@ export type OneDriveAuthState = {
 export const createOneDriveAuth = ({ getOneDriveState, updateOneDriveState }: OneDriveAuthState, workspaceId?: string) => {
   let memoryToken: TokenPayload | null = null
   let tokenRefresh: Promise<string> | null = null
+  const accountCheck = createSignInAccountCheck({
+    label: 'OneDrive',
+    recordedAccount: async () => (await getOneDriveState()).accountId,
+    accountOf: async (accessToken) => (await fetchOneDriveAccount(accessToken)).id,
+    disconnect: () => updateOneDriveState({ connected: false }),
+  })
 
   const refreshOneDriveAccessToken = async () => {
     const response = await fetch('/api/onedrive/token', {
@@ -162,7 +175,9 @@ export const createOneDriveAuth = ({ getOneDriveState, updateOneDriveState }: On
       }
       throw await parseApiError(response, 'OneDrive authorization failed.')
     }
-    memoryToken = (await response.json()) as TokenPayload
+    const token = (await response.json()) as TokenPayload
+    await accountCheck.check(token.accessToken)
+    memoryToken = token
     return memoryToken.accessToken
   }
 
@@ -175,11 +190,12 @@ export const createOneDriveAuth = ({ getOneDriveState, updateOneDriveState }: On
       }).catch(() => undefined)
     } finally {
       memoryToken = null
+      accountCheck.forget()
     }
   }
 
   // Resolves with the verified Microsoft account, or null when it could not be read.
-  const completeAuth = async (code: string, returnedState: string | null, alsoConnect: string[]): Promise<string | null> => {
+  const completeAuth = async (code: string, returnedState: string | null, alsoConnect: string[]): Promise<OneDriveSignIn> => {
     const oauthSession = loadOAuthSession()
     if (!oauthSession || typeof oauthSession.createdAt !== 'number' ||
         typeof oauthSession.codeVerifier !== 'string' || !oauthSession.state ||
@@ -191,8 +207,10 @@ export const createOneDriveAuth = ({ getOneDriveState, updateOneDriveState }: On
     }
     clearOAuthSession()
 
-    const token = await exchangeAuthorizationCode(code, oauthSession.codeVerifier, workspaceId, alsoConnect)
+    const { alsoConnected: slots = [], ...token } = await exchangeAuthorizationCode(code, oauthSession.codeVerifier, workspaceId, alsoConnect)
+    const alsoConnected = alsoConnect.filter((id) => slots.includes(connectionSlot(id)))
     memoryToken = token
+    accountCheck.trust()
     const previous = await getOneDriveState()
     await updateOneDriveState({ connected: true })
     try {
@@ -204,11 +222,11 @@ export const createOneDriveAuth = ({ getOneDriveState, updateOneDriveState }: On
         ...(previous?.accountId !== account.id ? { folderId: null, migrationSource: null, migrationStatus: 'pending' as const,
           migrationMessage: null, lastRemoteRev: null, lastPushedHash: null, mergeBaseContent: null, lastSyncAt: null } : {}),
       })
-      return account.id
+      return { account: account.id, alsoConnected }
     } catch {
       // Resolve account identity before using account-scoped daily baselines.
       await updateOneDriveState({ accountId: null, folderId: null, migrationStatus: 'pending', migrationMessage: 'Reconnect OneDrive to verify the Microsoft account before syncing.' })
-      return null
+      return { account: null, alsoConnected }
     }
   }
 

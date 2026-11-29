@@ -3,6 +3,7 @@ import { createAuthorizedFetch, parseApiError } from './syncAuth'
 import { lazy } from './lazy'
 import { LEGACY_WORKSPACE_ID } from './workspaceIds'
 import { connectionHeaders } from './connectionSlot'
+import { createSignInAccountCheck } from './signInAccountCheck'
 
 const DROPBOX_AUTH = 'https://www.dropbox.com/oauth2/authorize'
 const DROPBOX_API = 'https://api.dropboxapi.com/2'
@@ -143,6 +144,12 @@ let completion: { code: string; state: string | null; promise: Promise<string | 
 // Each workspace has its own Dropbox sign-in, so its own access token cache.
 export const createDropboxAuth = ({ getDropboxState, updateDropboxState }: DropboxAuthState, workspaceId?: string) => {
   let memoryToken: TokenPayload | null = null
+  const accountCheck = createSignInAccountCheck({
+    label: 'Dropbox',
+    recordedAccount: async () => (await getDropboxState()).accountId,
+    accountOf: async (accessToken) => (await fetchDropboxAccount(accessToken)).account_id,
+    disconnect: () => updateDropboxState({ connected: false }),
+  })
 
   // Resolves with the verified Dropbox account, or null when it could not be read.
   const completeAuth = async (code: string, returnedState: string | null): Promise<string | null> => {
@@ -157,7 +164,9 @@ export const createDropboxAuth = ({ getDropboxState, updateDropboxState }: Dropb
 
     const token = await exchangeAuthorizationCode(code, oauthSession.codeVerifier, workspaceId)
     memoryToken = token
-    await updateDropboxState({ connected: true })
+    // A new credential may belong to another account than the last one.
+    await updateDropboxState({ connected: true, accountId: null, accountEmail: null, accountName: null })
+    accountCheck.trust()
     try {
       const account = await fetchDropboxAccount(token.accessToken)
       await updateDropboxState({
@@ -200,7 +209,9 @@ export const createDropboxAuth = ({ getDropboxState, updateDropboxState }: Dropb
       }
       throw await parseApiError(response, 'Dropbox authorization failed.')
     }
-    memoryToken = (await response.json()) as TokenPayload
+    const token = (await response.json()) as TokenPayload
+    await accountCheck.check(token.accessToken)
+    memoryToken = token
     return memoryToken.accessToken
   }
 
@@ -213,6 +224,7 @@ export const createDropboxAuth = ({ getDropboxState, updateDropboxState }: Dropb
       }).catch(() => undefined)
     } finally {
       memoryToken = null
+      accountCheck.forget()
     }
   }
 

@@ -11,6 +11,7 @@ import {
   createTokenCookieHeader,
   isConnectionSlot,
   jsonResponse,
+  readCookie,
   validateMutationRequest,
   requestCookieConfig,
 } from '../../_lib/tokenCookie'
@@ -39,8 +40,13 @@ export const onRequestPost: PagesFunction<OneDriveOAuthEnv> = async ({ request, 
   const redirectUri = `${new URL(request.url).origin}/auth/onedrive/callback`
   const config = requestCookieConfig(request, oneDriveCookieConfig(env))
   if (config instanceof Response) return config
-  const slotConfigs = [config, ...alsoConnect.map((slot) => cookieConfigForSlot(oneDriveCookieConfig(env), slot))]
-    .filter((candidate, index, all) => all.findIndex((other) => other.name === candidate.name) === index)
+  // A slot that already holds a sign-in keeps it: that workspace connected on
+  // its own, perhaps in another tab, and is not overwritten.
+  const copies = alsoConnect
+    .map((slot) => ({ slot, config: cookieConfigForSlot(oneDriveCookieConfig(env), slot) }))
+    .filter(({ config: candidate }, index, all) => candidate.name !== config.name &&
+      all.findIndex((other) => other.config.name === candidate.name) === index && !readCookie(request, candidate.name))
+  const slotConfigs = [config, ...copies.map((copy) => copy.config)]
   try {
     const token = await exchangeOneDriveCode(body.code, body.codeVerifier, redirectUri, env)
     if (!token.refresh_token) {
@@ -53,6 +59,7 @@ export const onRequestPost: PagesFunction<OneDriveOAuthEnv> = async ({ request, 
       {
         accessToken: token.access_token,
         expiresAt: Date.now() + token.expires_in * 1000,
+        alsoConnected: copies.map((copy) => copy.slot),
       },
       200,
       await Promise.all(slotConfigs.map(async (slotConfig): Promise<[string, string]> =>

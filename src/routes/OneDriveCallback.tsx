@@ -31,14 +31,14 @@ export default function OneDriveCallback() {
         await openWorkspaceForCallback(workspaceId)
         // First-run setup also gives Team its own copy of this sign-in.
         const alsoConnect = await oneDriveSetupConnections(workspaceId, state)
-        await getWorkspaceProviders(workspaceId).oneDriveAuth.completeOneDriveAuth(code, state, alsoConnect)
+        const signIn = await getWorkspaceProviders(workspaceId).oneDriveAuth.completeOneDriveAuth(code, state, alsoConnect)
         await getWorkspaceProviders(workspaceId).sync.setActiveProviderId('onedrive')
         if (isActiveWorkspace(workspaceId)) {
           await loadOneDriveState()
           await loadSyncState()
         }
         // The first-run setup returns to the timeline; Settings otherwise.
-        const fromSetup = await finishOneDriveSetup(workspaceId, state)
+        const fromSetup = await finishOneDriveSetup(workspaceId, state, signIn.alsoConnected)
         setStatus('OneDrive connected. Redirecting...')
         navigate(fromSetup ? '/' : '/settings', { replace: true })
       } catch (err) {
