@@ -4,8 +4,6 @@ import { validateOneDriveTarget } from '../../lib/oneDrive'
 import { claimPrimaryTabForSync } from '../../lib/tabSyncCoordinator'
 import { buttonPrimary, buttonSecondary } from '../../lib/ui'
 import {
-  beginProviderSignIn,
-  cancelProviderSignIn,
   findNotebookTargetConflict,
   getActiveWorkspaceId,
   getWorkspaceProviders,
@@ -13,20 +11,23 @@ import {
 } from '../../lib/workspaceRuntime'
 
 type TeamNotebookSetupProps = {
-  notebook: TeamNotebookDefault
+  // The deployment's Team folder, or null when it names none: then the
+  // person enters the folder link first.
+  notebook: TeamNotebookDefault | null
   online: boolean
 }
 
 // First connection of the Team workspace to the deployment's shared OneDrive
 // folder. Other providers and folders stay available in the list below.
 export default function TeamNotebookSetup({ notebook, online }: TeamNotebookSetupProps) {
-  const [folder, setFolder] = useState(notebook.folder)
-  const [draft, setDraft] = useState(notebook.folder)
-  const [editing, setEditing] = useState(false)
+  const defaultFolder = notebook?.folder ?? ''
+  const [folder, setFolder] = useState(defaultFolder)
+  const [draft, setDraft] = useState(defaultFolder)
+  const [editing, setEditing] = useState(!defaultFolder)
   const [status, setStatus] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const formId = useId()
-  const customFolder = folder !== notebook.folder
+  const customFolder = Boolean(folder) && folder !== defaultFolder
 
   const connect = async () => {
     setStatus(null)
@@ -45,17 +46,18 @@ export default function TeamNotebookSetup({ notebook, online }: TeamNotebookSetu
     const teamId = getActiveWorkspaceId()
     const { oneDriveState, oneDriveAuth } = getWorkspaceProviders(teamId)
     try {
-      const target = validateOneDriveTarget(folder)
+      // A folder typed but not yet applied is the one meant.
+      const target = validateOneDriveTarget(editing ? draft : folder)
+      if (editing) {
+        setFolder(target)
+        setEditing(false)
+      }
       const conflict = await findNotebookTargetConflict('onedrive', target, teamId)
       if (conflict) throw new Error(conflict)
       if (!isActiveWorkspace(teamId)) throw new Error('Open Team to connect its notebook.')
       await oneDriveState.updateOneDriveFilePath(target)
-      // Microsoft sign-in redirects back and completes into Team.
-      const attemptId = beginProviderSignIn('onedrive')
-      await oneDriveAuth.startOneDriveAuth().catch((error: unknown) => {
-        cancelProviderSignIn('onedrive', attemptId)
-        throw error
-      })
+      // Microsoft sign-in redirects back and completes into Team's own credential.
+      await oneDriveAuth.startOneDriveAuth()
     } catch (error) {
       setStatus(error instanceof Error ? error.message : 'Could not connect the Team notebook.')
       setBusy(false)
@@ -63,9 +65,9 @@ export default function TeamNotebookSetup({ notebook, online }: TeamNotebookSetu
   }
 
   return (
-    <div className="space-y-3 rounded-xl bg-slate-50 p-3">
+    <div className="space-y-3 rounded-xl border border-[var(--theme-border)] bg-[var(--theme-surface-soft)] p-3">
       <div>
-        <p className="text-sm font-semibold text-slate-700">{notebook.label}</p>
+        <p className="text-sm font-semibold text-slate-700">{notebook?.label ?? 'Team notebook'}</p>
         <p className="mt-1 text-sm text-slate-600">
           Sign in with your work Microsoft account to load and sync the team notes.
         </p>
@@ -74,18 +76,20 @@ export default function TeamNotebookSetup({ notebook, online }: TeamNotebookSetu
         )}
       </div>
       <div className="flex flex-wrap gap-2">
-        <button type="button" className={buttonPrimary} disabled={busy} onClick={() => void connect()}>
+        <button type="button" className={`${buttonPrimary} !h-auto min-h-11`} disabled={busy || !(editing ? draft.trim() : folder)} onClick={() => void connect()}>
           {busy ? 'Opening Microsoft sign-in…' : 'Connect Team OneDrive'}
         </button>
-        <button
-          type="button"
-          className={buttonSecondary}
-          aria-expanded={editing}
-          aria-controls={formId}
-          onClick={() => setEditing((open) => !open)}
-        >
-          Edit OneDrive folder
-        </button>
+        {defaultFolder && (
+          <button
+            type="button"
+            className={`${buttonSecondary} !h-auto min-h-11`}
+            aria-expanded={editing}
+            aria-controls={formId}
+            onClick={() => setEditing((open) => !open)}
+          >
+            Edit OneDrive folder
+          </button>
+        )}
       </div>
       {editing && (
         <form
@@ -109,24 +113,26 @@ export default function TeamNotebookSetup({ notebook, online }: TeamNotebookSetu
               inputMode="url"
               autoComplete="off"
               spellCheck={false}
-              className="mt-1 block min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-800 outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--theme-accent-rgb)/0.42)]"
+              className="mt-1 block min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-base text-slate-800 outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--theme-accent-rgb)/0.42)]"
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
             />
           </label>
           <div className="flex flex-wrap gap-2">
-            <button type="submit" className={buttonSecondary}>Use this folder</button>
-            <button
-              type="button"
-              className={buttonSecondary}
-              onClick={() => {
-                setDraft(notebook.folder)
-                setFolder(notebook.folder)
-                setEditing(false)
-              }}
-            >
-              Use the team default
-            </button>
+            <button type="submit" className={`${buttonSecondary} !h-auto min-h-11`}>Use this folder</button>
+            {defaultFolder && (
+              <button
+                type="button"
+                className={`${buttonSecondary} !h-auto min-h-11`}
+                onClick={() => {
+                  setDraft(defaultFolder)
+                  setFolder(defaultFolder)
+                  setEditing(false)
+                }}
+              >
+                Use the team default
+              </button>
+            )}
           </div>
         </form>
       )}

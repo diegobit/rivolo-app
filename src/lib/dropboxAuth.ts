@@ -2,6 +2,8 @@ import { getDropboxState, updateDropboxState } from './dropboxState'
 import { createAuthorizedFetch, parseApiError } from './syncAuth'
 import { lazy } from './lazy'
 import { LEGACY_WORKSPACE_ID } from './workspaceIds'
+import { connectionHeaders } from './connectionSlot'
+import { createSignInAccountCheck } from './signInAccountCheck'
 
 const DROPBOX_AUTH = 'https://www.dropbox.com/oauth2/authorize'
 const DROPBOX_API = 'https://api.dropboxapi.com/2'
@@ -29,8 +31,6 @@ type DropboxAccount = {
     display_name: string
   }
 }
-
-let memoryToken: TokenPayload | null = null
 
 const encoder = new TextEncoder()
 
@@ -115,37 +115,23 @@ const startAuth = async (workspaceId?: string) => {
   window.location.assign(`${DROPBOX_AUTH}?${params.toString()}`)
 }
 
-const exchangeAuthorizationCode = async (code: string, codeVerifier: string) => {
+const exchangeAuthorizationCode = async (code: string, codeVerifier: string, workspaceId?: string) => {
   const response = await fetch('/api/dropbox/exchange', {
     method: 'POST',
     credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       'X-Requested-With': 'XmlHttpRequest',
+      ...connectionHeaders(workspaceId),
     },
     body: JSON.stringify({ code, codeVerifier }),
   })
   if (!response.ok) throw await parseApiError(response, 'Dropbox connect failed.')
-  memoryToken = (await response.json()) as TokenPayload
-  return memoryToken
+  return (await response.json()) as TokenPayload
 }
 
 // The workspace that started the sign-in waiting for this tab's callback.
 export const getPendingDropboxAuthWorkspaceId = () => loadOAuthSession()?.workspaceId ?? LEGACY_WORKSPACE_ID
-
-// The access token belongs to the provider connection (its refresh cookie),
-// so every workspace shares one cache.
-export const disconnectDropboxAuth = async () => {
-  try {
-    await fetch('/api/dropbox/disconnect', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'X-Requested-With': 'XmlHttpRequest' },
-    }).catch(() => undefined)
-  } finally {
-    memoryToken = null
-  }
-}
 
 export type DropboxAuthState = {
   getDropboxState: typeof getDropboxState
@@ -155,7 +141,16 @@ export type DropboxAuthState = {
 // StrictMode replays the callback effect; both runs share one exchange.
 let completion: { code: string; state: string | null; promise: Promise<string | null> } | null = null
 
+// Each workspace has its own Dropbox sign-in, so its own access token cache.
 export const createDropboxAuth = ({ getDropboxState, updateDropboxState }: DropboxAuthState, workspaceId?: string) => {
+  let memoryToken: TokenPayload | null = null
+  const checkAccount = createSignInAccountCheck({
+    label: 'Dropbox',
+    recordedAccount: async () => (await getDropboxState()).accountId,
+    accountOf: async (accessToken) => (await fetchDropboxAccount(accessToken)).account_id,
+    disconnect: () => updateDropboxState({ connected: false }),
+  })
+
   // Resolves with the verified Dropbox account, or null when it could not be read.
   const completeAuth = async (code: string, returnedState: string | null): Promise<string | null> => {
     const oauthSession = loadOAuthSession()
@@ -167,8 +162,10 @@ export const createDropboxAuth = ({ getDropboxState, updateDropboxState }: Dropb
     }
     clearOAuthSession()
 
-    const token = await exchangeAuthorizationCode(code, oauthSession.codeVerifier)
-    await updateDropboxState({ connected: true })
+    const token = await exchangeAuthorizationCode(code, oauthSession.codeVerifier, workspaceId)
+    memoryToken = token
+    // A new credential may belong to another account than the last one.
+    await updateDropboxState({ connected: true, accountId: null, accountEmail: null, accountName: null })
     try {
       const account = await fetchDropboxAccount(token.accessToken)
       await updateDropboxState({
@@ -202,7 +199,7 @@ export const createDropboxAuth = ({ getDropboxState, updateDropboxState }: Dropb
     const response = await fetch('/api/dropbox/token', {
       method: 'POST',
       credentials: 'include',
-      headers: { 'X-Requested-With': 'XmlHttpRequest' },
+      headers: { 'X-Requested-With': 'XmlHttpRequest', ...connectionHeaders(workspaceId) },
     })
     if (!response.ok) {
       if (response.status === 401) {
@@ -211,8 +208,22 @@ export const createDropboxAuth = ({ getDropboxState, updateDropboxState }: Dropb
       }
       throw await parseApiError(response, 'Dropbox authorization failed.')
     }
-    memoryToken = (await response.json()) as TokenPayload
+    const token = (await response.json()) as TokenPayload
+    await checkAccount(token.accessToken)
+    memoryToken = token
     return memoryToken.accessToken
+  }
+
+  const disconnectDropboxAuth = async () => {
+    try {
+      await fetch('/api/dropbox/disconnect', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'X-Requested-With': 'XmlHttpRequest', ...connectionHeaders(workspaceId) },
+      }).catch(() => undefined)
+    } finally {
+      memoryToken = null
+    }
   }
 
   const isDropboxConnected = async () => {
@@ -231,7 +242,7 @@ export const createDropboxAuth = ({ getDropboxState, updateDropboxState }: Dropb
 }
 
 export const {
-  startDropboxAuth, completeDropboxAuth, getDropboxAccessToken, authorizedDropboxFetch, isDropboxConnected,
+  startDropboxAuth, completeDropboxAuth, getDropboxAccessToken, authorizedDropboxFetch, isDropboxConnected, disconnectDropboxAuth,
 } = createDropboxAuth({
   getDropboxState: lazy(() => getDropboxState),
   updateDropboxState: lazy(() => updateDropboxState),

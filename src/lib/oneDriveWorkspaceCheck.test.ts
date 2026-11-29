@@ -69,3 +69,73 @@ it('refuses a sharing link inside the other workspace folder before storing or r
   expect(updateOneDriveState).not.toHaveBeenCalledWith(expect.objectContaining({ folderId: expect.anything() }))
   expect(inventoryDays).not.toHaveBeenCalled()
 })
+
+it('checks a folder saved before its containing folders were recorded, once', async () => {
+  const { createOneDriveMigration } = await import('./oneDriveMigration')
+  let state = {
+    connected: true, filePath: 'https://contoso-my.sharepoint.com/:f:/g/personal/alice/child', lastRemoteRev: null, lastPushedHash: null,
+    mergeBaseContent: null, lastSyncAt: null, localDirty: false, localRevision: 0, accountId: 'alice', accountEmail: null,
+    accountName: null, folderId: '/drives/d/items/child', targetGeneration: 1, migrationStatus: 'complete' as const,
+    migrationMessage: null, migrationSource: null, folderAncestors: undefined as string[] | undefined,
+  }
+  const items: Record<string, object> = {
+    '/drives/d/items/child': { id: 'child', name: 'child', eTag: 'c', folder: {}, parentReference: { driveId: 'd', id: 'rivolo' } },
+    '/drives/d/items/rivolo': { id: 'rivolo', name: 'Rivolo', eTag: 'r', folder: {}, parentReference: { driveId: 'd' } },
+  }
+  const getItem = vi.fn(async (address: string) => items[address] ?? null)
+  const updateOneDriveState = vi.fn(async (patch: object) => { state = { ...state, ...patch }; return state })
+  let refuse = true
+  const assertFolderAvailable = vi.fn(async () => { if (refuse) throw new Error('Personal already syncs with this OneDrive folder.') })
+  const { prepareOneDriveNotebook } = createOneDriveMigration({
+    graph: { getItem, resolveTarget: vi.fn(), inventoryDays: vi.fn(), downloadItem: vi.fn(), ensureDayParent: vi.fn(), ensureFolder: vi.fn(),
+      graphRequest: vi.fn(), uploadDay: vi.fn(), deleteItem: vi.fn(), listChildren: vi.fn() } as never,
+    getOneDriveState: vi.fn(async () => state),
+    updateOneDriveState,
+    getPendingEditorDayIds: vi.fn(() => new Set<string>()),
+    assertFolderAvailable,
+  } as never)
+
+  await expect(prepareOneDriveNotebook()).rejects.toThrow('Personal already syncs')
+  expect(assertFolderAvailable).toHaveBeenCalledWith('/drives/d/items/child', ['/drives/d/items/rivolo'])
+  expect(state.folderAncestors).toBeUndefined()
+
+  refuse = false
+  await expect(prepareOneDriveNotebook()).resolves.toMatchObject({ folder: '/drives/d/items/child' })
+  expect(state.folderAncestors).toEqual(['/drives/d/items/rivolo'])
+  const lookups = getItem.mock.calls.length
+  await prepareOneDriveNotebook()
+  expect(getItem).toHaveBeenCalledTimes(lookups)
+})
+
+it('does not save a folder chain cut short by a passing Graph error', async () => {
+  const { createOneDriveMigration } = await import('./oneDriveMigration')
+  let state = {
+    connected: true, filePath: '/Team', lastRemoteRev: null, lastPushedHash: null, mergeBaseContent: null, lastSyncAt: null,
+    localDirty: false, localRevision: 0, accountId: 'alice', accountEmail: null, accountName: null, folderId: '/drives/d/items/team',
+    targetGeneration: 1, migrationStatus: 'complete' as const, migrationMessage: null, migrationSource: null,
+    folderAncestors: undefined as string[] | undefined,
+  }
+  let parentFails: number | null = 503
+  const getItem = vi.fn(async (address: string) => {
+    if (address === '/drives/d/items/team') return { id: 'team', name: 'Team', eTag: 't', folder: {}, parentReference: { driveId: 'd', id: 'shared' } }
+    if (parentFails) throw Object.assign(new Error('OneDrive request failed'), { status: parentFails })
+    return { id: 'shared', name: 'Shared', eTag: 's', folder: {}, parentReference: { driveId: 'd' } }
+  })
+  const updateOneDriveState = vi.fn(async (patch: object) => { state = { ...state, ...patch }; return state })
+  const { prepareOneDriveNotebook } = createOneDriveMigration({
+    graph: { getItem, resolveTarget: vi.fn(), inventoryDays: vi.fn(), downloadItem: vi.fn(), ensureDayParent: vi.fn(), ensureFolder: vi.fn(),
+      graphRequest: vi.fn(), uploadDay: vi.fn(), deleteItem: vi.fn(), listChildren: vi.fn() } as never,
+    getOneDriveState: vi.fn(async () => state),
+    updateOneDriveState,
+    getPendingEditorDayIds: vi.fn(() => new Set<string>()),
+    assertFolderAvailable: vi.fn(async () => undefined),
+  } as never)
+
+  await expect(prepareOneDriveNotebook()).rejects.toThrow('OneDrive request failed')
+  expect(state.folderAncestors).toBeUndefined()
+
+  // A folder this account may not read ends the chain where access ends.
+  parentFails = 403
+  await prepareOneDriveNotebook()
+  expect(state.folderAncestors).toEqual(['/drives/d/items/shared'])
+})

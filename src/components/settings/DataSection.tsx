@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { ImportRollbackBackup } from '../../lib/importExport'
-import { getWorkspaceStorage, useWorkspaceStore } from '../../lib/workspaceRuntime'
+import { assertWorkspaceTakesNotes, getWorkspaceStorage, useWorkspaceStore } from '../../lib/workspaceRuntime'
 import { claimPrimaryTabForSync } from '../../lib/tabSyncCoordinator'
 import { buttonPrimary, buttonSecondary } from '../../lib/ui'
 import type { SyncProviderId } from '../../lib/syncState'
@@ -78,6 +78,8 @@ export default function DataSection({
 
     setRestoring(true)
     try {
+      // A restore would give an unconnected, empty Team notebook local notes.
+      await assertWorkspaceTakesNotes(workspaceId)
       await getWorkspaceStorage(workspaceId).importer.importMarkdownToDb(backup.contentMd, {
         replace: true,
         markDirty: true,

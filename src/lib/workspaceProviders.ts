@@ -51,7 +51,7 @@ const bindWorkspaceProviders = (workspaceId: string) => {
   const syncDirty = createSyncDirty({ ...oneDriveState, ...dropboxState, ...googleDriveState })
   const oneDriveAuth = createOneDriveAuth(oneDriveState, workspaceId)
   const dropboxAuth = createDropboxAuth(dropboxState, workspaceId)
-  const googleDriveAuth = createGoogleDriveAuth(googleDriveState)
+  const googleDriveAuth = createGoogleDriveAuth(googleDriveState, workspaceId)
   const graph = createOneDriveGraphClient({ ...oneDriveAuth, ...oneDriveState })
   const assertOneDriveTarget = createOneDriveTargetGuard(oneDriveState.getOneDriveState)
   const oneDriveEvents = createDailyEvents({

@@ -27,7 +27,7 @@ afterEach(() => {
 const pressShortcut = () => fireEvent.keyDown(window, { key: '>', code: 'Period', ctrlKey: true, shiftKey: true })
 
 it('opens from the shortcut on the current workspace and chooses by number', async () => {
-  render(<WorkspaceChooser identity="ait" narrow={false} shortcutEnabled />)
+  render(<WorkspaceChooser narrow={false} shortcutEnabled />)
   const trigger = screen.getByRole('button', { name: 'Change workspace · Personal' })
 
   act(() => { pressShortcut() })
@@ -44,7 +44,7 @@ it('opens from the shortcut on the current workspace and chooses by number', asy
 })
 
 it('moves with arrows, closes on Escape without switching, and ignores repeats and composition', async () => {
-  render(<WorkspaceChooser identity="rivolo" narrow={false} shortcutEnabled />)
+  render(<WorkspaceChooser narrow={false} shortcutEnabled />)
   const trigger = screen.getByRole('button', { name: 'Change workspace · Personal' })
 
   fireEvent.keyDown(window, { key: '>', code: 'Period', ctrlKey: true, shiftKey: true, repeat: true })
@@ -76,7 +76,7 @@ it('asks once where an existing notebook belongs before offering the workspaces'
   })
   useWorkspaceStore.setState({ status: 'needs-role', registry: null, assignLegacyRole })
   const onSheetOpenChange = vi.fn()
-  render(<WorkspaceChooser identity="ait" narrow shortcutEnabled existingNotebook="OneDrive · /AIT/Team" onSheetOpenChange={onSheetOpenChange} />)
+  render(<WorkspaceChooser narrow shortcutEnabled existingNotebook="OneDrive · /AIT/Team" onSheetOpenChange={onSheetOpenChange} />)
 
   fireEvent.click(screen.getByRole('button', { name: 'Set up workspaces' }))
   const dialog = await screen.findByRole('dialog', { name: 'Set up workspaces' })
@@ -101,7 +101,7 @@ it('lets a desktop keyboard reach both choices in the role prompt', async () => 
     useWorkspaceStore.setState({ status: 'ready', view: 'team' })
   })
   useWorkspaceStore.setState({ status: 'needs-role', registry: null, assignLegacyRole })
-  render(<WorkspaceChooser identity="ait" narrow={false} shortcutEnabled />)
+  render(<WorkspaceChooser narrow={false} shortcutEnabled />)
 
   fireEvent.click(screen.getByRole('button', { name: 'Set up workspaces' }))
   const dialog = await screen.findByRole('dialog', { name: 'Set up workspaces' })

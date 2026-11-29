@@ -10,6 +10,7 @@ import {
   createTokenCookieHeader,
   jsonResponse,
   validateMutationRequest,
+  requestCookieConfig,
 } from '../../_lib/tokenCookie'
 
 export const onRequestPost: PagesFunction<DropboxOAuthEnv> = async ({ request, env }) => {
@@ -27,7 +28,8 @@ export const onRequestPost: PagesFunction<DropboxOAuthEnv> = async ({ request, e
   }
 
   const redirectUri = `${new URL(request.url).origin}/auth/dropbox/callback`
-  const config = dropboxCookieConfig(env)
+  const config = requestCookieConfig(request, dropboxCookieConfig(env))
+  if (config instanceof Response) return config
   try {
     const token = await exchangeDropboxCode(body.code, body.codeVerifier, redirectUri, env)
     if (!token.refresh_token) {

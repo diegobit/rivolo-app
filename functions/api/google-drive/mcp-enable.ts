@@ -25,6 +25,7 @@ import {
   jsonResponse,
   readStoredToken,
   validateMutationRequest,
+  requestCookieConfig,
 } from '../../_lib/tokenCookie'
 
 type Env = GoogleOAuthEnv & McpAgentAccessEnv
@@ -52,7 +53,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     return jsonResponse({ code: 'INVALID_REQUEST', message }, 400)
   }
 
-  const providerCookie = googleCookieConfig(env)
+  const providerCookie = requestCookieConfig(request, googleCookieConfig(env))
+  if (providerCookie instanceof Response) return providerCookie
   const refreshToken = await readStoredToken(request, providerCookie)
   if (!refreshToken) {
     return jsonResponse(

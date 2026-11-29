@@ -13,8 +13,9 @@ import LlmSection from '../components/settings/LlmSection'
 import AttentionBanner from '../components/settings/AttentionBanner'
 import McpOAuthPendingBanner from '../components/settings/McpOAuthPendingBanner'
 import SyncSection from '../components/settings/SyncSection'
-import { agentAccessWorkspaceId, claimAgentAccessWorkspace, findNotebookTargetConflict, getActiveWorkspaceId, getActiveWorkspaceStorage, isActiveWorkspace, useWorkspaceStore, workspaceRoleOf } from '../lib/workspaceRuntime'
+import { agentAccessWorkspaceId, assertWorkspaceTakesNotes, claimAgentAccessWorkspace, findNotebookTargetConflict, getActiveWorkspaceId, getActiveWorkspaceStorage, isActiveWorkspace, useWorkspaceStore, workspaceRoleOf } from '../lib/workspaceRuntime'
 import { WORKSPACE_LABELS } from '../lib/workspacePresentation'
+import { keepSettingsPlace, takeSettingsPlace } from '../lib/settingsPlace'
 import { fixedWorkspacesEnabled, teamNotebookDefault } from '../lib/deploymentPolicy'
 import WorkspacesSection from '../components/settings/WorkspacesSection'
 import TeamNotebookSetup from '../components/settings/TeamNotebookSetup'
@@ -78,6 +79,8 @@ export default function Settings() {
   const aiLanguage = useSettingsStore((state) => state.aiLanguage)
   const themePreference = useSettingsStore((state) => state.themePreference)
   const appIdentity = useSettingsStore((state) => state.appIdentity)
+  // The AIT build names its own fork and source; the App icon is cosmetic.
+  const deploymentIdentity = fixedWorkspacesEnabled() ? 'ait' : appIdentity
   const updateAppIdentity = useSettingsStore((state) => state.updateAppIdentity)
   const wallpaper = useSettingsStore((state) => state.wallpaper)
   const highlightInputMode = useSettingsStore((state) => state.highlightInputMode)
@@ -174,7 +177,21 @@ export default function Settings() {
         : null
 
   useEffect(() => {
-    window.scrollTo(0, 0)
+    const sectionId = takeSettingsPlace()
+    if (!sectionId) {
+      window.scrollTo(0, 0)
+      return
+    }
+    const frame = window.requestAnimationFrame(() => {
+      const section = document.getElementById(sectionId)
+      if (!section) return
+      section.scrollIntoView({ block: 'start' })
+      // The open workspace row, or the section's first control.
+      const target = section.querySelector<HTMLElement>('button[aria-expanded="true"]') ??
+        section.querySelector<HTMLElement>('button, input, a[href]')
+      target?.focus({ preventScroll: true })
+    })
+    return () => window.cancelAnimationFrame(frame)
   }, [])
 
   useEffect(() => {
@@ -325,6 +342,14 @@ export default function Settings() {
   const handleImport = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
     if (!file) return
+    // Team notes are shared, so an unconnected, empty Team notebook takes none.
+    try {
+      await assertWorkspaceTakesNotes(settingsWorkspaceId)
+    } catch {
+      setImportStatus('Connect the Team notebook before importing notes into it.')
+      event.target.value = ''
+      return
+    }
     // The file goes to the notebook shown when it was chosen.
     const workspace = getActiveWorkspaceStorage()
     const blockedReason = claimPrimaryTabForSync()
@@ -529,11 +554,11 @@ export default function Settings() {
     const googleFile = googleDriveFileId ?? dailyFolderId
     const oneDriveFolder = activeProvider === 'onedrive' ? oneDrive.notebookFolder : null
     const enabled = selectedSyncProvider === 'dropbox'
-      ? await agentAccess.enable({ provider: 'dropbox', path: savedDropboxPath, dailyFolderId })
+      ? await agentAccess.enable({ provider: 'dropbox', path: savedDropboxPath, dailyFolderId }, settingsWorkspaceId)
       : selectedSyncProvider === 'google-drive' && googleFile
-        ? await agentAccess.enable({ provider: 'google-drive', fileId: googleFile, dailyFolderId })
+        ? await agentAccess.enable({ provider: 'google-drive', fileId: googleFile, dailyFolderId }, settingsWorkspaceId)
         : selectedSyncProvider === 'onedrive' && oneDriveFolder
-          ? await agentAccess.enable({ provider: 'onedrive', folder: oneDriveFolder })
+          ? await agentAccess.enable({ provider: 'onedrive', folder: oneDriveFolder }, settingsWorkspaceId)
           : false
     if (!enabled) {
       restoreOwner()
@@ -553,14 +578,21 @@ export default function Settings() {
   // force action it calls for) while that provider's panel is the one shown.
   const selectedAttention = activeProvider === selectedSyncProvider ? syncAttention : null
 
+  // As in the app shell: with workspaces, only an unconnected Team needs
+  // setup (Personal may stay on the device), and sync problems name their
+  // workspace.
   const setupNotices = getSetupNotices({
     aiNeedsSetup: !isProviderReady(provider, providerSettings, llmSecrets),
-    syncNeedsSetup: activeProvider === null,
+    syncNeedsSetup: activeProvider === null && (!workspacesReady || workspaceView === 'team'),
     dismissed: dismissedSetupNotices,
+    syncNotice: workspacesReady ? 'team' : 'default',
   })
+  const settingsRole = workspaceRoleOf(workspaceRegistry, settingsWorkspaceId)
   const attentionItems = buildAttentionItems({
     persistFailureMessage,
-    syncAttentionMessage: syncAttention?.message ?? null,
+    syncAttentionMessage: syncAttention?.message
+      ? workspacesReady && settingsRole ? `${WORKSPACE_LABELS[settingsRole].name}: ${syncAttention.message}` : syncAttention.message
+      : null,
     activeSyncProvider: activeProvider,
     setupNotices,
   })
@@ -579,87 +611,13 @@ export default function Settings() {
     return () => window.cancelAnimationFrame(frame)
   }, [initialLoadDone, location.hash, location.key, syncOpenRequest])
 
-  return (
-    <div className="space-y-4">
-      <div className="space-y-4">
-        <header className="flex items-center justify-between px-3 pt-1">
-          <h1 className="text-2xl font-bold tracking-normal text-slate-700">Settings</h1>
-          <SegmentedControl
-            options={[
-              { value: 'basic', label: 'Basic' },
-              { value: 'advanced', label: 'Advanced' },
-            ]}
-            value={settingsView}
-            onChange={(next) => {
-              void updateSettingsView(next)
-            }}
-          />
-        </header>
-
-        {(oauthPending.view.state === 'pending' ||
-          oauthPending.view.state === 'restart' ||
-          oauthPending.view.state === 'error') && (
-          <McpOAuthPendingBanner
-            view={oauthPending.view}
-            onContinue={oauthPending.continueNow}
-            onCancel={oauthPending.cancel}
-            onRetry={() => {
-              void oauthPending.load()
-            }}
-          />
-        )}
-
-        {initialLoadDone &&
-          attentionItems.map((item) => (
-            <AttentionBanner
-              key={item.id}
-              item={item}
-              onOpen={() => {
-                if (item.settingsSectionId === 'settings-sync') openSyncPanel(item.syncProvider ?? activeProvider)
-                window.requestAnimationFrame(() => scrollToSection(item.settingsSectionId))
-              }}
-              onDismiss={
-                item.dismissibleSetupNoticeId
-                  ? () => {
-                      void dismissSetupNotice(item.dismissibleSetupNoticeId!).catch((error) => {
-                        console.error('[Setup reminder dismissal failed]', error)
-                      })
-                    }
-                  : undefined
-              }
-            />
-          ))}
-      </div>
-
-      <div id="settings-ai" className="mx-3 scroll-mt-2 sm:mx-0 sm:scroll-mt-20">
-        <LlmSection
-          provider={provider}
-          providerSettings={providerSettings}
-          llmSecrets={llmSecrets}
-          aiLanguage={aiLanguage}
-          allowWebSearch={allowWebSearch}
-          settingsError={settingsError}
-          advanced={showAdvanced}
-          onSelectProvider={selectProvider}
-          onSaveProviderSettings={saveProviderSettings}
-          onSaveProviderKey={saveProviderKey}
-          onClearProviderKey={clearProviderKey}
-          onFollowLanguage={() => {
-            void updateAiLanguage('follow')
-          }}
-          onAiLanguageChange={(value) => {
-            const nextValue = value.trim()
-            void updateAiLanguage(nextValue || 'follow')
-          }}
-          onAllowWebSearchChange={updateAllowWebSearch}
-        />
-      </div>
-
+  const syncBlock = (
       <div id="settings-sync" className="mx-3 scroll-mt-2 sm:mx-0 sm:scroll-mt-20">
         {(() => {
           const syncSection = (
         <SyncSection
           embedded={workspacesReady}
+          providers={workspacesReady && workspaceView === 'team' && !activeProvider ? ['dropbox', 'google-drive'] : undefined}
           activeProvider={activeProvider}
           provider={selectedSyncProvider}
           openRequest={syncOpenRequest}
@@ -725,7 +683,7 @@ export default function Settings() {
           return (
             <WorkspacesSection
               refreshKey={`${syncing}:${activeSyncStatus.lastSyncAt ?? ''}:${activeProvider ?? ''}`}
-              teamSetup={workspaceView === 'team' && !activeProvider && teamDefault
+              teamSetup={workspaceView === 'team' && !activeProvider
                 ? <TeamNotebookSetup notebook={teamDefault} online={online} />
                 : undefined}
             >
@@ -734,6 +692,88 @@ export default function Settings() {
           )
         })()}
       </div>
+  )
+
+  return (
+    <div className="space-y-4">
+      <div className="space-y-4">
+        <header className="flex items-center justify-between px-3 pt-1">
+          <h1 className="text-2xl font-bold tracking-normal text-slate-700">Settings</h1>
+          <SegmentedControl
+            options={[
+              { value: 'basic', label: 'Basic' },
+              { value: 'advanced', label: 'Advanced' },
+            ]}
+            value={settingsView}
+            onChange={(next) => {
+              void updateSettingsView(next)
+            }}
+          />
+        </header>
+
+        {(oauthPending.view.state === 'pending' ||
+          oauthPending.view.state === 'restart' ||
+          oauthPending.view.state === 'error') && (
+          <McpOAuthPendingBanner
+            view={oauthPending.view}
+            onContinue={oauthPending.continueNow}
+            onCancel={oauthPending.cancel}
+            onRetry={() => {
+              void oauthPending.load()
+            }}
+          />
+        )}
+
+        {initialLoadDone &&
+          attentionItems.map((item) => (
+            <AttentionBanner
+              key={item.id}
+              item={item}
+              onOpen={() => {
+                if (item.settingsSectionId === 'settings-sync') openSyncPanel(item.syncProvider ?? activeProvider)
+                window.requestAnimationFrame(() => scrollToSection(item.settingsSectionId))
+              }}
+              onDismiss={
+                item.dismissibleSetupNoticeId
+                  ? () => {
+                      void dismissSetupNotice(item.dismissibleSetupNoticeId!).catch((error) => {
+                        console.error('[Setup reminder dismissal failed]', error)
+                      })
+                    }
+                  : undefined
+              }
+            />
+          ))}
+      </div>
+
+      {/* With workspaces, the notebooks come first. */}
+      {fixedWorkspacesEnabled() && syncBlock}
+
+      <div id="settings-ai" className="mx-3 scroll-mt-2 sm:mx-0 sm:scroll-mt-20">
+        <LlmSection
+          provider={provider}
+          providerSettings={providerSettings}
+          llmSecrets={llmSecrets}
+          aiLanguage={aiLanguage}
+          allowWebSearch={allowWebSearch}
+          settingsError={settingsError}
+          advanced={showAdvanced}
+          onSelectProvider={selectProvider}
+          onSaveProviderSettings={saveProviderSettings}
+          onSaveProviderKey={saveProviderKey}
+          onClearProviderKey={clearProviderKey}
+          onFollowLanguage={() => {
+            void updateAiLanguage('follow')
+          }}
+          onAiLanguageChange={(value) => {
+            const nextValue = value.trim()
+            void updateAiLanguage(nextValue || 'follow')
+          }}
+          onAllowWebSearchChange={updateAllowWebSearch}
+        />
+      </div>
+
+      {!fixedWorkspacesEnabled() && syncBlock}
 
       <div className="mx-3 sm:mx-0">
         <AppearanceSection
@@ -789,7 +829,10 @@ export default function Settings() {
           })()}
           chooseTarget={workspacesReady && workspaceView === 'all' ? {
             options: (['personal', 'team'] as const).map((role) => ({ id: role, name: WORKSPACE_LABELS[role].name })),
-            onChoose: (role) => { void selectWorkspaceView(role as 'personal' | 'team') },
+            onChoose: (role) => {
+              keepSettingsPlace('settings-data')
+              void selectWorkspaceView(role as 'personal' | 'team')
+            },
           } : null}
           onRestored={async () => {
             await loadTimeline()
@@ -800,20 +843,20 @@ export default function Settings() {
       </div>
 
       <p className="text-center text-xs text-slate-400">
-        {appIdentities[appIdentity].name} v{__APP_VERSION__} •{' '}
+        {appIdentities[deploymentIdentity].name} v{__APP_VERSION__} •{' '}
         <Link to="/privacy" className="underline hover:text-slate-600">
           Privacy Policy
         </Link>{' '}
         •{' '}
         <a
-          href={appIdentities[appIdentity].source}
+          href={appIdentities[deploymentIdentity].source}
           target="_blank"
           rel="noreferrer"
           className="underline hover:text-slate-600"
         >
           Open source
         </a>{' '}
-        • {appIdentity === 'ait' ? 'Original by' : 'Made by'}{' '}
+        • {deploymentIdentity === 'ait' ? 'Original by' : 'Made by'}{' '}
         <a
           href="https://diegobit.com"
           target="_blank"

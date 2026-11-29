@@ -6,6 +6,8 @@ import { EditorSelection } from '@codemirror/state'
 import BottomTrayPortal from '../components/BottomTrayPortal'
 import DayEditorCard from '../components/timeline/DayEditorCard'
 import EmptyStateHero from '../components/timeline/EmptyStateHero'
+import { Link } from 'react-router-dom'
+import type { AppIdentity } from '../lib/appIdentity'
 import AppLogo from '../components/AppLogo'
 import ChatMessageList from '../components/timeline/ChatMessageList'
 import { isIOS, isPrimaryModifierPressed, preferredScrollBehavior, prefersReducedMotion } from '../lib/device'
@@ -27,7 +29,7 @@ import { addDays, formatHumanDate, getTodayId, parseDayId } from '../lib/dates'
 import { SEARCH_FILTER_LABELS } from '../lib/searchFilters'
 import { debugLog, startDebugTimer } from '../lib/debugLogs'
 import type { Day, DaySearchResult, SearchFilter } from '../lib/dayRepository'
-import { getActiveWorkspaceStorage, getWorkspaceProviders, registerWorkspaceLeaveHook, useWorkspaceStore, workspaceRoleOf } from '../lib/workspaceRuntime'
+import { assertWorkspaceTakesNotes, getActiveWorkspaceStorage, getWorkspaceProviders, registerWorkspaceLeaveHook, useWorkspaceStore, workspaceRoleOf } from '../lib/workspaceRuntime'
 import { startOneDriveSetup } from '../lib/workspaceSetup'
 import { claimPrimaryTabForSync } from '../lib/tabSyncCoordinator'
 import { fixedWorkspacesEnabled, teamNotebookDefault } from '../lib/deploymentPolicy'
@@ -1074,8 +1076,15 @@ export default function Timeline() {
 
   // --- Handlers ---
 
+  // Whether this notebook may take new notes; set below once Team's binding
+  // is known (an unconnected Team notebook takes none).
+  const teamNeedsConnectionRef = useRef(false)
+  const canCreateDay = useCallback(() => !teamNeedsConnectionRef.current, [])
+
   const handleChatInsertNote = useCallback(
     async (targetDay: string, text: string) => {
+      if (teamNeedsConnectionRef.current) throw new Error('Connect the Team notebook before adding notes to it.')
+      await assertWorkspaceTakesNotes(workspace.id)
       await workspace.days.appendToDay(targetDay, text)
       await loadTimeline()
       await handleAutoPush()
@@ -1255,6 +1264,7 @@ export default function Timeline() {
         focusScroll?: boolean
       },
     ) => {
+      if (teamNeedsConnectionRef.current) return
       const { focusPosition = 'end', scrollBlock = 'center', focusScroll = true } = options ?? {}
       const focusOwner = document.activeElement
       const canFocusEditor = () => {
@@ -1378,6 +1388,7 @@ export default function Timeline() {
     days,
     editorRefs,
     loadDay,
+    canCreateDay,
     pinDayForEditorMount,
     revealDay,
     setHighlightedQuote,
@@ -1462,23 +1473,37 @@ export default function Timeline() {
   // sets up Personal and, when the deployment names it, the Team folder.
   // Whether it applies depends only on this notebook, so the hero never opens
   // the other workspace's database; the setup plans both when it starts.
-  const [setupApplies, setSetupApplies] = useState<boolean | null>(() => (fixedWorkspacesEnabled() ? null : false))
+  const workspaceRole = workspaceRoleOf(useWorkspaceStore.getState().registry, workspace.id)
+  // This notebook's own sync binding; undefined until read.
+  const [ownProvider, setOwnProvider] = useState<string | null | undefined>(() => (fixedWorkspacesEnabled() ? undefined : null))
   const [setupBusy, setSetupBusy] = useState(false)
   const [setupError, setSetupError] = useState<string | null>(null)
   useEffect(() => {
-    if (!hasNoNotes || !fixedWorkspacesEnabled()) return
+    if (!fixedWorkspacesEnabled()) return
     let cancelled = false
-    const role = workspaceRoleOf(useWorkspaceStore.getState().registry, workspace.id)
-    const eligible = role === 'personal' || (role === 'team' && Boolean(teamNotebookDefault()))
     void getWorkspaceProviders(workspace.id).sync.getActiveProviderId().then(
-      (provider) => { if (!cancelled) setSetupApplies(eligible && !provider) },
-      () => { if (!cancelled) setSetupApplies(false) },
+      (provider) => { if (!cancelled) setOwnProvider(provider) },
+      () => { if (!cancelled) setOwnProvider(null) },
     )
     return () => { cancelled = true }
-  }, [hasNoNotes, workspace])
+  }, [workspace])
+  const setupApplies = ownProvider === undefined ? null
+    : !ownProvider && (workspaceRole === 'personal' || (workspaceRole === 'team' && Boolean(teamNotebookDefault())))
   // The hero holds its buttons until this is known, so a tap on Start Today
   // never lands on Connect OneDrive when the answer arrives mid-tap.
   const setupPlanKnown = setupApplies !== null
+  // Team notes are shared: an unconnected Team notebook takes no new notes.
+  // One that already holds local notes stays editable and asks to connect;
+  // an expired sign-in keeps its binding, so it stays editable too.
+  const teamUnsynced = fixedWorkspacesEnabled() && workspaceRole === 'team' && ownProvider === null
+  const teamNeedsConnection = teamUnsynced && hasNoNotes
+  // Writes are refused until Team's binding is known to exist, including
+  // while the timeline or the binding is still loading.
+  const teamWriteBlocked = fixedWorkspacesEnabled() && workspaceRole === 'team' && !ownProvider && visibleDays.length === 0
+  teamNeedsConnectionRef.current = teamWriteBlocked
+  // In the AIT build the wordmark follows the open workspace: Personal is
+  // Rivolo, Team is Rivolo × AIT. The app icon is a separate device choice.
+  const heroBrand: AppIdentity = fixedWorkspacesEnabled() ? (workspaceRole === 'team' ? 'ait' : 'rivolo') : appIdentity
   const handleConnectOneDrive = useCallback(() => {
     setSetupError(null)
     if (!navigator.onLine) {
@@ -1491,11 +1516,11 @@ export default function Timeline() {
       return
     }
     setSetupBusy(true)
-    void startOneDriveSetup().catch((error: unknown) => {
+    void startOneDriveSetup(workspace.id).catch((error: unknown) => {
       setSetupBusy(false)
       setSetupError(error instanceof Error ? error.message : 'Could not open Microsoft sign-in.')
     })
-  }, [])
+  }, [workspace.id])
   const oneDriveSetup = setupApplies ? {
     busy: setupBusy,
     error: setupError,
@@ -2236,7 +2261,14 @@ export default function Timeline() {
           buttonPrimaryClassName={buttonPrimary}
           onStartToday={handleEmptyCta}
           heroLogoRef={heroLogoRef}
-          personalWorkspace={workspaceRoleOf(useWorkspaceStore.getState().registry, workspace.id) === 'personal'}
+          brand={heroBrand}
+          copy={fixedWorkspacesEnabled() ? (workspaceRole === 'team' ? 'team' : 'personal') : appIdentity === 'ait' ? 'team' : 'rivolo'}
+          requireConnection={teamNeedsConnection}
+          setupNote={workspaceRole === 'team'
+            ? 'Team notes are shared, so they sync before you write.'
+            : workspaceRole === 'personal' && teamNotebookDefault()
+              ? 'Connects your Personal and Team notebooks with one Microsoft sign-in.'
+              : null}
           oneDriveSetup={oneDriveSetup}
           actionsReady={setupPlanKnown}
         />
@@ -2296,6 +2328,17 @@ export default function Timeline() {
             onToggleTodo={handleToggleMatchedLineTodo}
           />
         </div>
+      )}
+
+      {teamUnsynced && !loading && !hasNoNotes && !hasSearchIntent && (
+        <Link
+          role="status"
+          to="/settings#settings-sync"
+          className="mx-3 mb-3 flex min-h-11 items-center gap-2 rounded-xl border border-[var(--theme-warning-border)] bg-[var(--theme-warning-soft)] px-3 py-2 text-sm text-[var(--theme-warning-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[rgb(var(--theme-accent-rgb)/0.42)] sm:mx-0"
+        >
+          <span className="min-w-0 flex-1">Team notes stay on this device until you connect the Team notebook.</span>
+          <span className="shrink-0 font-semibold underline">Connect</span>
+        </Link>
       )}
 
       {!loading && !hasNoNotes && !showMatchedLineResults && activeItems.length > 0 && (
@@ -2692,7 +2735,7 @@ export default function Timeline() {
                 {/* The wordmark sits at the top of the chat scroller: pinned at the top
                     when the thread is short, scrolling upward when the thread gets long. */}
                 <div className="mt-2 mb-auto flex h-16 shrink-0 items-center justify-center">
-                  <AppLogo identity={appIdentity} size="brand" />
+                  <AppLogo identity={heroBrand} size="brand" />
                 </div>
                 <ChatMessageList
                   messages={messages}

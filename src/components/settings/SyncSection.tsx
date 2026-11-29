@@ -36,6 +36,8 @@ type SyncSectionProps = {
   onMigrate?: () => Promise<void>
   onMigrateAgent?: () => Promise<void>
   openRequest?: number
+  // The rows to offer; Team's unconnected row offers OneDrive separately.
+  providers?: readonly SyncProviderId[]
   // Progressive disclosure: each force button renders only while its
   // operation is actually blocked, next to the message explaining why.
   showForcePull: boolean
@@ -81,6 +83,7 @@ export default function SyncSection({
   onMigrate,
   onMigrateAgent,
   openRequest = 0,
+  providers = SYNC_PROVIDER_IDS,
   showForcePull,
   showForcePush,
   onProviderChange,
@@ -180,7 +183,7 @@ export default function SyncSection({
 
   const renderProviderRows = () => (
     <div className="space-y-2">
-      {SYNC_PROVIDER_IDS.map((id) => {
+      {providers.map((id) => {
         const rowSummary = summaries[id]
         const isSelected = id === provider
         const rowLabel = SYNC_PROVIDER_LABELS[id]

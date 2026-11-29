@@ -164,7 +164,14 @@ test('wrapped nested todo text aligns on a narrow touch layout', async ({ page }
 test('J4: appearance changes persist; fonts render; controls and preview stay contained', async ({ page }) => {
   await start(page)
   await settings(page)
-  const openSyncReminder = page.getByRole('button', { name: 'Open Cloud sync is off', exact: true })
+  // With workspaces, Personal may stay on this device; only an unconnected
+  // Team gets the sync reminder.
+  let reminder = 'Cloud sync is off'
+  if (await page.locator('#settings-sync').getByRole('heading', { name: 'Workspaces', exact: true }).count()) {
+    await page.locator('#settings-sync').getByRole('button', { name: /^Team/ }).click()
+    reminder = "Team notebook isn't connected"
+  }
+  const openSyncReminder = page.getByRole('button', { name: `Open ${reminder}`, exact: true })
   await expect(openSyncReminder).toBeVisible()
   const syncScrollPosition = await page.locator('#settings-sync').evaluate(element => {
     const start = window.scrollY + element.getBoundingClientRect().top - Number.parseFloat(getComputedStyle(element).scrollMarginTop)
@@ -174,7 +181,7 @@ test('J4: appearance changes persist; fonts render; controls and preview stay co
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBeCloseTo(syncScrollPosition, 0)
   // The AIT build keeps sync inside the Workspaces card; Rivolo builds show Cloud sync.
   await insideViewport(page, page.locator('#settings-sync').getByRole('heading', { name: /^(Workspaces|Cloud sync)$/ }))
-  await page.getByRole('button', { name: 'Dismiss Cloud sync is off', exact: true }).click()
+  await page.getByRole('button', { name: `Dismiss ${reminder}`, exact: true }).click()
   await page.getByRole('button', { name: 'Advanced', exact: true }).click()
   await expect(page.getByLabel('Body font', { exact: true })).toHaveValue('iawriter')
   const theme = page.getByRole('group', { name: 'Theme', exact: true })

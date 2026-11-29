@@ -164,9 +164,12 @@ describe('Google OAuth backend boundary', () => {
       googleCookieConfig(env),
       'existing-refresh-token',
     )
+    // The stored grant and the new sign-in belong to the same Google account.
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => Response.json({ access_token: 'new-access-token', expires_in: 3600 })),
+      vi.fn(async (url: string) => String(url).includes('/drive/v3/about')
+        ? Response.json({ user: { permissionId: 'account-a', displayName: 'A', emailAddress: 'a@example.test' } })
+        : Response.json({ access_token: 'new-access-token', expires_in: 3600 })),
     )
     const request = new Request('https://rivolo.app/api/google-drive/exchange', {
       method: 'POST',
@@ -191,5 +194,35 @@ describe('Google OAuth backend boundary', () => {
         googleCookieConfig(env).tokenPayloadKey,
       ),
     ).toBe('existing-refresh-token')
+  })
+
+  it('does not pair a new sign-in with a stored grant from another Google account', async () => {
+    const cookie = await createTokenCookieHeader(
+      new Request('https://rivolo.app/api/google-drive/exchange'),
+      googleCookieConfig(env),
+      'account-a-refresh-token',
+    )
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit = {}) => {
+      if (String(url).includes('/drive/v3/about')) {
+        const bearer = new Headers(init.headers).get('Authorization')
+        return Response.json({ user: { permissionId: bearer === 'Bearer account-b-access' ? 'account-b' : 'account-a' } })
+      }
+      const body = String(init.body ?? '')
+      return Response.json({ access_token: body.includes('refresh_token') ? 'account-a-access' : 'account-b-access', expires_in: 3600 })
+    }))
+    const request = new Request('https://rivolo.app/api/google-drive/exchange', {
+      method: 'POST',
+      headers: {
+        Origin: 'https://rivolo.app',
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XmlHttpRequest',
+        Cookie: cookie.split(';', 1)[0],
+      },
+      body: JSON.stringify({ code: 'account-b-code' }),
+    })
+
+    const response = (await exchangeAuthorizationCode({ request, env } as never)) as Response
+    expect(response.status).toBe(409)
+    expect(response.headers.get('Set-Cookie')).toBeNull()
   })
 })
