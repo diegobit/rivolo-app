@@ -94,9 +94,9 @@ Each milestone is one PR into `dev`. After each one, get a design, UX, and inter
 
 | # | Milestone | Scope | Status |
 | --- | --- | --- | --- |
-| A | Workspace runtime and chooser | Provider and sync modules become per-workspace factories. `workspaceRuntime` owns the active workspace per tab and drains saves and sync before a switch. Startup provisions the registry. The title badge chooser, the shortcut, and the read-only All timeline are gated on the AIT deployment. | in progress |
-| B | OneDrive setup and Settings → Workspaces | The AIT hero offers **Connect OneDrive** first and **Start Today** below it. One Microsoft sign-in binds Personal to `/Rivolo` and Team to the deployment's shared folder. Settings gets the Workspaces card with Personal and Team rows, the Personal palette, Team setup, and target overlap checks. Workspaces may share a provider sign-in only when both are bound to the same verified account. | in progress |
-| C | Separate sign-ins | Each workspace keeps its own OAuth credential for OneDrive, Dropbox, and Google Drive. One sign-in can fill both slots during first-run setup. Disconnect never revokes a grant the other workspace still uses. Ships with A and B as the third stacked PR. | in progress |
+| A | Workspace runtime and chooser | Provider and sync modules become per-workspace factories. `workspaceRuntime` owns the active workspace per tab and drains saves and sync before a switch. Startup provisions the registry. The title badge chooser, the shortcut, and the read-only All timeline are gated on the AIT deployment. | on dev |
+| B | OneDrive setup and Settings → Workspaces | The AIT hero offers **Connect OneDrive** first and **Start Today** below it. One Microsoft sign-in binds Personal to `/Rivolo` and Team to the deployment's shared folder. Settings gets the Workspaces card with Personal and Team rows, the Personal palette, Team setup, and target overlap checks. Workspaces may share a provider sign-in only when both are bound to the same verified account. | on dev |
+| C | Separate sign-ins | Each workspace keeps its own OAuth credential for OneDrive, Dropbox, and Google Drive. One sign-in can fill both slots during first-run setup. Disconnect never revokes a grant the other workspace still uses. Ships with A and B as the third stacked PR. | on dev |
 | D | Copy to Team | Selected-text copy with preview and exactly-once append. | planned |
 | E | AIT Assistant | Managed AI route, membership check, quotas, and the default provider choice. | planned |
 
@@ -127,6 +127,15 @@ Each milestone is one PR into `dev`. After each one, get a design, UX, and inter
 - The first-run setup request belongs to the sign-in attempt that made it. A later sign-in from Settings in the same tab cannot complete a cancelled setup.
 - Settings → Data names its workspace. Opened from All, it asks which workspace to use before offering import, export, or restore.
 - Without `VITE_TEAM_ONEDRIVE_FOLDER`, setup binds only Personal. Team connects from its row in Settings.
+
+### Fast switching
+
+On dev, moving between two connected OneDrive workspaces was slow and the line authors flickered. Leaving waited for the outgoing workspace's uploads and for any running sync, including a full folder check. Arriving remounted the timeline, ran a full OneDrive check as if the app had just started (often two or three times as the sync status loaded in steps), and reloaded the timeline after each pass. The hidden workspace received no live updates.
+
+- **Switch without the network.** Leaving saves drafts and persists the database, then switches. Uploads and syncs keep running in the background, bound to their workspace.
+- **Both workspaces stay live.** Each connected workspace keeps its live-update subscription while hidden and applies remote changes, so it is current when opened. Arriving runs at most one sync, and a light one when the workspace synced recently.
+- **Instant timeline.** Each workspace's loaded days stay in memory and paint at once on switch; a sync reloads the timeline only when it changed something.
+- **Evidence.** A built-app journey with two OneDrive workspaces measures switch time, Graph requests and timeline reloads before and after.
 
 ### Workspace polish (fourth stacked PR)
 
