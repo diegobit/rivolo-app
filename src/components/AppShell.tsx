@@ -425,7 +425,8 @@ export default function AppShell() {
   // Without a verified workspace mapping, nothing syncs: the notebook behind
   // the shell may not be the one the person expects.
   const workspaceSyncBlocked = workspaceStatus === 'loading' || workspaceStatus === 'error'
-  useAutoSync(workspaceSyncBlocked ? DISCONNECTED_SYNC_STATUS : syncStatus, workspaceSyncBlocked ? null : activeProvider)
+  const syncStatusWorkspaceId = useSyncStore((state) => state.statusWorkspaceId)
+  useAutoSync(workspaceSyncBlocked ? DISCONNECTED_SYNC_STATUS : syncStatus, workspaceSyncBlocked ? null : activeProvider, syncStatusWorkspaceId)
 
   useEffect(() => {
     if (!showShortcuts) return

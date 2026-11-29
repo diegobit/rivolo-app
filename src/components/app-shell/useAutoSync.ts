@@ -2,9 +2,7 @@ import type { DailyEvent } from '../../lib/dailySyncState'
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { getTabSyncBlockReason } from '../../lib/tabSyncCoordinator'
 import type { SyncProviderId } from '../../lib/sync'
-import { targetFromState } from '../../lib/oneDriveDailyState'
 import {
-  assertWorkspaceCanSync,
   getWorkspaceProviders,
   getWorkspaceStorage,
   isActiveWorkspace,
@@ -13,11 +11,15 @@ import {
 import {
   catchUpInactiveWorkspaces,
   pullFromSyncAndRefresh,
+  pullHiddenWorkspace,
   pushToSyncAndRefresh,
   recordBlockedPush,
   recordSyncAttention,
   clearSyncIssue,
 } from '../../store/syncActions'
+import { followWorkspace, isFollowingLive, releaseForeground, stopFollowing } from '../../store/workspaceRelays'
+import { workspaceIdForRole } from '../../lib/workspaceRegistry'
+import { fixedWorkspacesEnabled } from '../../lib/deploymentPolicy'
 
 type AutoSyncStatus = {
   connected: boolean
@@ -33,7 +35,9 @@ const FOREGROUND_BACKGROUND_MIN_MS = 15 * 1000
 
 type AutoSyncReason = 'start' | 'reconnect' | 'foreground' | 'interval' | 'queued' | 'remote-event' | 'draft-wait'
 
-export const useAutoSync = (status: AutoSyncStatus, provider: SyncProviderId | null = null) => {
+// `statusWorkspaceId` names the workspace `status` describes; right after a
+// switch it still names the previous one.
+export const useAutoSync = (status: AutoSyncStatus, provider: SyncProviderId | null = null, statusWorkspaceId: string | null = null) => {
   // Auto sync follows the shown notebook. A switch resets retries, queued
   // remote notices and relay subscriptions for the new one.
   const workspaceId = useWorkspaceStore((state) => state.activeId)
@@ -75,9 +79,14 @@ export const useAutoSync = (status: AutoSyncStatus, provider: SyncProviderId | n
     clearTimeout(retryTimer.current)
   }, [provider, status.targetName, status.connected, workspaceId])
 
-  useEffect(() => {
+  // Remote notices not yet pulled stay with the workspace they belong to:
+  // on a switch they are pulled into it in the background.
+  useEffect(() => () => {
+    if (!pendingDays.current.size && !pendingInventory.current) return
+    const dayIds = pendingInventory.current ? undefined : [...pendingDays.current]
     pendingDays.current.clear()
     pendingInventory.current = false
+    void pullHiddenWorkspace(workspaceId, dayIds)
   }, [workspaceId])
 
   const reconcileOnce = useCallback(
@@ -136,6 +145,12 @@ export const useAutoSync = (status: AutoSyncStatus, provider: SyncProviderId | n
         if (!daily || retryAt.current > Date.now()) return
       }
 
+      // A workspace whose live updates stayed connected while hidden already
+      // holds every remote change; arriving there needs no full check.
+      if (daily && reason === 'start' && isFollowingLive(workspace.id) && !pendingInventory.current && !pendingDays.current.size) {
+        succeeded()
+        return
+      }
       console.info('[Sync] auto-pull:trigger', { reason })
       try {
         const dayIds = reason === 'remote-event' || reason === 'queued' || reason === 'draft-wait' ? [...pendingDays.current] : []
@@ -194,34 +209,45 @@ export const useAutoSync = (status: AutoSyncStatus, provider: SyncProviderId | n
 
   useEffect(() => {
     if (!provider || !status.connected || !eventItem) return
-    let cancelled = false
-    let stop: (() => void) | undefined
-    const { oneDriveState, oneDriveEvents, dropbox, googleDrive } = workspace.providers
-    const resolveTarget = provider === 'onedrive' ? async () => targetFromState(await oneDriveState.getOneDriveState())
-      : provider === 'dropbox' ? dropbox.getDropboxDailyTarget : googleDrive.getGoogleDriveDailyTarget
-    const startEvents = provider === 'onedrive' ? oneDriveEvents.startDailyOneDriveEvents
-      : provider === 'dropbox' ? dropbox.startDropboxDailyEvents : googleDrive.startGoogleDriveDailyEvents
     // Live updates use the provider sign-in too, so they pause with sync.
-    void assertWorkspaceCanSync(workspace.id).then(() => resolveTarget()).then((target) => {
-      if (cancelled || !target || target.folder !== eventItem) return
-      const receive = (event?: DailyEvent) => {
+    // The connection outlives a switch: the workspace keeps receiving changes
+    // in the background and is current when it is shown again.
+    void followWorkspace(workspace.id, { provider, notebookChannel: eventItem }, {
+      receive: (event?: DailyEvent) => {
         if (event?.type === 'day-changed') pendingDays.current.add(event.dayId)
         else pendingInventory.current = true
         void maybeAutoSync('remote-event')
-      }
-      stop = startEvents(target, receive, (message) => {
-            if (message) recordSyncAttention('pull', message, { category: 'relay' })
-      }, () => {
-        clearSyncIssue('relay')
-      })
-    }).catch((error) => { if (!cancelled) recordSyncAttention('pull', String(error), { category: 'relay' }) })
-    return () => { cancelled = true; stop?.() }
+      },
+      onError: (message) => { if (message) recordSyncAttention('pull', message, { category: 'relay' }) },
+      onReady: () => { clearSyncIssue('relay') },
+    })
+    return () => {
+      if (isActiveWorkspace(workspace.id)) stopFollowing(workspace.id)
+      else releaseForeground(workspace.id)
+    }
   }, [eventItem, maybeAutoSync, provider, status.connected, workspace])
 
+  // The workspaces that are not shown keep their live updates too.
+  const registry = useWorkspaceStore((state) => state.registry)
   useEffect(() => {
+    if (!registry) return
+    for (const role of ['personal', 'team'] as const) {
+      const id = workspaceIdForRole(registry, role)
+      if (id !== workspace.id) void followWorkspace(id)
+    }
+  }, [registry, workspace.id])
+
+  // One start per workspace and connection. Right after a switch the status
+  // still describes the previous workspace; the start waits for its own.
+  const startedFor = useRef<string | null>(null)
+  useEffect(() => {
+    if (fixedWorkspacesEnabled() && statusWorkspaceId !== workspace.id) return
+    const key = `${workspace.id}|${provider ?? ''}|${status.connected}|${status.targetName ?? ''}`
+    if (startedFor.current === key) return
+    startedFor.current = key
     console.info('[Sync] auto-sync:event', { reason: 'start' })
     void maybeAutoSync('start')
-  }, [maybeAutoSync, status.connected, status.targetName, provider])
+  }, [maybeAutoSync, status.connected, status.targetName, provider, statusWorkspaceId, workspace.id])
 
   useEffect(() => {
     if (!status.connected || !status.targetName || provider === 'onedrive') return

@@ -19,6 +19,7 @@ const syncActions = vi.hoisted(() => ({
   recordSyncAttention: vi.fn(),
   clearSyncIssue: vi.fn(),
   catchUpInactiveWorkspaces: vi.fn(async () => undefined),
+  pullHiddenWorkspace: vi.fn(async () => undefined),
 }))
 
 vi.mock('../../lib/tabSyncCoordinator', () => coordinator)
