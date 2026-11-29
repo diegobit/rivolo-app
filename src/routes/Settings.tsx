@@ -717,6 +717,9 @@ export default function Settings() {
           } : undefined}
         />
           )
+          // While the workspaces open, show neither card: the sync panel would
+          // otherwise move into the Workspaces card and lose its open row.
+          if (fixedWorkspacesEnabled() && workspaceStatus === 'loading') return null
           if (!workspacesReady) return syncSection
           const teamDefault = teamNotebookDefault()
           return (
