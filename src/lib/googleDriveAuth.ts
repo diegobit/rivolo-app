@@ -128,7 +128,9 @@ export type GoogleDriveAuthState = {
 // Google sign-in completes in a popup inside the calling workspace. The token
 // cache belongs to the provider connection and is shared by every workspace.
 export const createGoogleDriveAuth = ({ getGoogleDriveState, updateGoogleDriveState, markGoogleDriveLocalDirty }: GoogleDriveAuthState) => {
-  const startGoogleDriveAuth = () => {
+  // onExchange runs once Google returns a code, before it replaces the
+  // stored credential; a failure after that point leaves the account unknown.
+  const startGoogleDriveAuth = (options: { onExchange?: () => void } = {}) => {
     if (!googleClientId || !window.google?.accounts.oauth2) {
       throw new Error('Google sign-in is still loading. Try again.')
     }
@@ -145,6 +147,7 @@ export const createGoogleDriveAuth = ({ getGoogleDriveState, updateGoogleDriveSt
             reject(new Error(response.error_description || response.error || 'Google authorization was cancelled.'))
             return
           }
+          options.onExchange?.()
           void exchangeAuthorizationCode(response.code)
             .then(async (token) => {
               const current = await getGoogleDriveState()

@@ -4,6 +4,7 @@ import type { SyncProviderId } from '../../lib/sync'
 import {
   beginProviderSignIn,
   cancelProviderSignIn,
+  failProviderSignIn,
   finishProviderSignIn,
   getActiveWorkspaceId,
   getWorkspaceProviders,
@@ -105,9 +106,12 @@ export const useSyncProviderActions = ({
 
     try {
       beginProviderSignIn('google-drive')
-      void googleDriveAuth.startGoogleDriveAuth()
+      let exchanged = false
+      let signInSettled = false
+      void googleDriveAuth.startGoogleDriveAuth({ onExchange: () => { exchanged = true } })
         .then(async (verifiedAccount) => {
           finishProviderSignIn('google-drive', verifiedAccount)
+          signInSettled = true
           await sync.setActiveProviderId('google-drive')
           if (!isActiveWorkspace(workspaceId)) return
           await loadProviderStates()
@@ -116,7 +120,8 @@ export const useSyncProviderActions = ({
           await onConnected?.()
         })
         .catch((error) => {
-          cancelProviderSignIn('google-drive')
+          if (exchanged && !signInSettled) failProviderSignIn('google-drive')
+          else if (!exchanged) cancelProviderSignIn('google-drive')
           setStatus(error instanceof Error ? error.message : 'Google Drive connect failed.')
         })
     } catch (error) {

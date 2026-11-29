@@ -140,7 +140,7 @@ it('shares a provider sign-in only between notebooks bound to its verified accou
   const fetchSpy = vi.fn(async () => new Response('{}', { status: 500 }))
   vi.stubGlobal('fetch', fetchSpy)
   const runtime = await loadRuntime()
-  const { useWorkspaceStore, getWorkspaceProviders, assertWorkspaceCanSync, beginProviderSignIn, finishProviderSignIn, cancelProviderSignIn } = runtime
+  const { useWorkspaceStore, getWorkspaceProviders, assertWorkspaceCanSync, beginProviderSignIn, finishProviderSignIn, cancelProviderSignIn, failProviderSignIn } = runtime
   const { pushToSyncAndRefresh } = await import('../store/syncActions')
   await useWorkspaceStore.getState().initialize()
   const personalId = useWorkspaceStore.getState().activeId
@@ -174,7 +174,35 @@ it('shares a provider sign-in only between notebooks bound to its verified accou
   finishProviderSignIn('dropbox', 'bob')
   await expect(pushToSyncAndRefresh(false, personalId)).rejects.toThrow('Reconnect Personal')
   await expect(assertWorkspaceCanSync(teamId)).rejects.toThrow('another account than Personal uses')
+
+  // Team disconnects and keeps the sign-in because Personal still uses it.
+  // Personal is alone now, yet the sign-in still belongs to Bob.
+  await team.sync.disconnectProvider('dropbox', { keepConnection: true })
+  await expect(pushToSyncAndRefresh(false, personalId)).rejects.toThrow('Reconnect Dropbox in Personal')
+  beginProviderSignIn('dropbox')
+  finishProviderSignIn('dropbox', 'alice')
+  await expect(assertWorkspaceCanSync(personalId)).resolves.toBeUndefined()
+
+  // A sign-in that fails after its code exchange may have replaced the
+  // credential, so the account behind it is unknown.
+  beginProviderSignIn('dropbox')
+  failProviderSignIn('dropbox')
+  await expect(pushToSyncAndRefresh(false, personalId)).rejects.toThrow('could not confirm which Dropbox account')
   expect(fetchSpy).not.toHaveBeenCalled()
+})
+
+it('pauses sync in a tab still asking for a role once another tab sets up workspaces', async () => {
+  await storage.repository.saveDay('2026-11-28', 'Existing note')
+  await storage.db.flushDatabaseSave()
+  const { useWorkspaceStore, assertWorkspaceCanSync } = await loadRuntime()
+  const { initializeWorkspaceRegistry } = await import('./workspaceRegistry')
+  await useWorkspaceStore.getState().initialize()
+  expect(useWorkspaceStore.getState().status).toBe('needs-role')
+  await expect(assertWorkspaceCanSync(storage.db.LEGACY_WORKSPACE_ID)).resolves.toBeUndefined()
+
+  // The other tab writes the registry straight to IndexedDB.
+  await initializeWorkspaceRegistry('team')
+  await expect(assertWorkspaceCanSync(storage.db.LEGACY_WORKSPACE_ID)).rejects.toThrow('Reload this tab')
 })
 
 it('refuses two notebooks on the same or nested target of one account', async () => {

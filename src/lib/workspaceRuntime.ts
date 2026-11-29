@@ -24,6 +24,7 @@ import {
 } from './workspaceRegistry'
 import { getWorkspaceSyncStorage } from './workspaceSyncStorage'
 import { runWorkspaceLeaveHooks } from './workspaceLeaveHooks'
+import { setWorkspaceSyncGate } from './workspaceSyncGate'
 
 export { registerWorkspaceLeaveHook } from './workspaceLeaveHooks'
 export { getWorkspaceProviders } from './workspaceProviders'
@@ -306,8 +307,13 @@ const overlaps = (left: NotebookIdentity, right: NotebookIdentity) => {
   return longer === shorter || longer.startsWith(`${shorter}/`)
 }
 
-const otherWorkspaceIds = (workspaceId: string) => {
-  const { registry } = useWorkspaceStore.getState()
+// A tab still waiting for the role prompt has no registry in memory, but
+// another tab may already have created one and its sibling workspace.
+const currentRegistry = async () =>
+  useWorkspaceStore.getState().registry ?? (fixedWorkspacesEnabled() ? await loadWorkspaceRegistry() : null)
+
+const otherWorkspaceIds = async (workspaceId: string) => {
+  const registry = await currentRegistry()
   if (!registry) return []
   return (['personal', 'team'] as const)
     .map((role) => workspaceIdForRole(registry, role))
@@ -328,7 +334,7 @@ export const findNotebookTargetConflict = async (provider: SyncProviderId, targe
     path: normalizePath(target),
     account: null,
   }
-  for (const otherId of otherWorkspaceIds(workspaceId)) {
+  for (const otherId of await otherWorkspaceIds(workspaceId)) {
     if ((await getWorkspaceProviders(otherId).sync.getActiveProviderId()) !== provider) continue
     if (overlaps(candidate, await readNotebookIdentity(otherId, provider))) return conflictMessage(workspaceId, provider)
   }
@@ -340,7 +346,7 @@ export const assertDistinctNotebook = async (workspaceId: string) => {
   const provider = await getWorkspaceProviders(workspaceId).sync.getActiveProviderId()
   if (!provider) return
   const own = await readNotebookIdentity(workspaceId, provider)
-  for (const otherId of otherWorkspaceIds(workspaceId)) {
+  for (const otherId of await otherWorkspaceIds(workspaceId)) {
     if ((await getWorkspaceProviders(otherId).sync.getActiveProviderId()) !== provider) continue
     if (overlaps(own, await readNotebookIdentity(otherId, provider))) throw new Error(conflictMessage(workspaceId, provider))
   }
@@ -424,6 +430,13 @@ export const cancelProviderSignIn = (provider: SyncProviderId) => {
   if (record.state === 'pending') writeRawConnection(provider, record.previous)
 }
 
+// A sign-in that failed after its code exchange may already have replaced the
+// shared credential, so the account behind it is no longer known.
+export const failProviderSignIn = (provider: SyncProviderId) => {
+  if (!fixedWorkspacesEnabled()) return
+  writeRawConnection(provider, UNVERIFIED_ACCOUNT)
+}
+
 const readProviderBinding = async (workspaceId: string, provider: SyncProviderId) => {
   const providers = getWorkspaceProviders(workspaceId)
   const state = provider === 'onedrive' ? await providers.oneDriveState.getOneDriveState()
@@ -438,21 +451,13 @@ const roleName = (workspaceId: string) => {
   return role === 'team' ? 'Team' : role === 'personal' ? 'Personal' : 'this notebook'
 }
 
-const otherRoleIds = (workspaceId: string) => {
-  const { registry } = useWorkspaceStore.getState()
-  if (!registry) return []
-  return (['personal', 'team'] as const)
-    .map((role) => workspaceIdForRole(registry, role))
-    .filter((id) => id !== workspaceId)
-}
-
 // Why this workspace may not use the provider right now, or null.
 export const findProviderSharingProblem = async (workspaceId: string, provider: SyncProviderId) => {
   if (!fixedWorkspacesEnabled()) return null
   const label = PROVIDER_LABELS[provider]
   const record = readConnection(provider)
   const own = await readProviderBinding(workspaceId, provider)
-  for (const otherId of otherRoleIds(workspaceId)) {
+  for (const otherId of await otherWorkspaceIds(workspaceId)) {
     const other = await readProviderBinding(otherId, provider)
     if (!other.uses) continue
     if (record.state === 'pending') return `Finish signing in to ${label} to keep syncing.`
@@ -466,8 +471,17 @@ export const findProviderSharingProblem = async (workspaceId: string, provider: 
       return `${label} is signed in with another account than ${roleName(otherId)} uses. Both workspaces sync with one ${label} account for now.`
     }
   }
+  if (!own.uses) return null
   // A sign-in in progress for another workspace could hand this one a new token.
-  if (record.state === 'pending' && own.uses) return `Finish signing in to ${label} to keep syncing.`
+  if (record.state === 'pending') return `Finish signing in to ${label} to keep syncing.`
+  // The sign-in can belong to another account even with no other user, for
+  // example after the workspace that signed in last disconnects.
+  if (own.account && record.state === 'verified' && record.account !== own.account) {
+    return `${label} is signed in with another account than ${roleName(workspaceId)} uses. Reconnect ${label} in ${roleName(workspaceId)} to keep syncing.`
+  }
+  if (own.account && record.state === 'unverified') {
+    return `Rivolo could not confirm which ${label} account is signed in. Reconnect ${label} in ${roleName(workspaceId)} to keep syncing.`
+  }
   return null
 }
 
@@ -479,11 +493,36 @@ export const assertWorkspaceCanSync = async (workspaceId: string) => {
   if (status === 'loading' || status === 'error') {
     throw new Error('Your workspaces are not open yet, so sync is paused.')
   }
+  if (status === 'needs-role' && fixedWorkspacesEnabled() && await loadWorkspaceRegistry()) {
+    throw new Error('Workspaces were set up in another tab. Reload this tab to keep syncing.')
+  }
   const provider = await getWorkspaceProviders(workspaceId).sync.getActiveProviderId()
   if (!provider) return
   const problem = await findProviderSharingProblem(workspaceId, provider)
   if (problem) throw new Error(problem)
   await assertDistinctNotebook(workspaceId)
+}
+setWorkspaceSyncGate(assertWorkspaceCanSync)
+
+// Agent access is one profile per browser. In the AIT build it belongs to the
+// workspace that enabled it; a profile from before workspaces belongs to the
+// original notebook.
+const AGENT_ACCESS_WORKSPACE_KEY = 'rivolo.agent-access-workspace'
+
+export const agentAccessWorkspaceId = () => {
+  try {
+    return window.localStorage.getItem(AGENT_ACCESS_WORKSPACE_KEY) ?? LEGACY_WORKSPACE_ID
+  } catch {
+    return LEGACY_WORKSPACE_ID
+  }
+}
+
+export const recordAgentAccessWorkspace = (workspaceId: string) => {
+  try {
+    window.localStorage.setItem(AGENT_ACCESS_WORKSPACE_KEY, workspaceId)
+  } catch {
+    // Without storage the profile stays with the original notebook.
+  }
 }
 
 // The empty-state hero stays free of workspace chrome only on a true first

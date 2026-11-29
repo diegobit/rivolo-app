@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { getPendingAuthWorkspaceId } from '../lib/workspaceProviders'
-import { cancelProviderSignIn, finishProviderSignIn, getWorkspaceProviders, isActiveWorkspace, openWorkspaceForCallback } from '../lib/workspaceRuntime'
+import { beginProviderSignIn, cancelProviderSignIn, failProviderSignIn, finishProviderSignIn, getWorkspaceProviders, isActiveWorkspace, openWorkspaceForCallback } from '../lib/workspaceRuntime'
 import { useDropboxStore } from '../store/useDropboxStore'
 import { useSyncStore } from '../store/useSyncStore'
 
@@ -21,14 +21,21 @@ export default function DropboxCallback() {
 
   useEffect(() => {
     if (initialError || !code) {
+      // Nothing was exchanged, so the previous sign-in still holds.
+      cancelProviderSignIn('dropbox')
       return
     }
 
     void (async () => {
+      // Another tab may have finished its own sign-in since this one began;
+      // sync stays paused until this exchange confirms the account.
+      beginProviderSignIn('dropbox')
+      let signInSettled = false
       try {
         await openWorkspaceForCallback(workspaceId)
         const verifiedAccount = await getWorkspaceProviders(workspaceId).dropboxAuth.completeDropboxAuth(code, state)
         finishProviderSignIn('dropbox', verifiedAccount)
+        signInSettled = true
         await getWorkspaceProviders(workspaceId).sync.setActiveProviderId('dropbox')
         if (isActiveWorkspace(workspaceId)) {
           await loadDropboxState()
@@ -37,7 +44,7 @@ export default function DropboxCallback() {
         setStatus('Dropbox connected. Redirecting...')
         navigate('/settings', { replace: true })
       } catch (err) {
-        cancelProviderSignIn('dropbox')
+        if (!signInSettled) failProviderSignIn('dropbox')
         setError(err instanceof Error ? err.message : 'Dropbox connect failed.')
       }
     })()

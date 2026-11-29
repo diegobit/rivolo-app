@@ -36,6 +36,7 @@ import * as legacySyncDirty from './syncDirty'
 import { createSyncState, type SyncProviderId } from './syncState'
 import * as legacySyncState from './syncState'
 import { LEGACY_WORKSPACE_ID } from './workspaceIds'
+import { assertWorkspaceSyncGate } from './workspaceSyncGate'
 import { getWorkspaceSyncStorage } from './workspaceSyncStorage'
 
 // Builds the provider stack over one workspace's own database. Provider state,
@@ -55,6 +56,7 @@ const bindWorkspaceProviders = (workspaceId: string) => {
   const assertOneDriveTarget = createOneDriveTargetGuard(oneDriveState.getOneDriveState)
   const oneDriveEvents = createDailyEvents({
     ...state, ...oneDriveAuth, ...dropboxAuth, ...googleDriveAuth, assertTarget: assertOneDriveTarget,
+    assertCanSync: () => assertWorkspaceSyncGate(workspaceId),
   })
   const oneDriveDailySync = createOneDriveDailySync({
     ...oneDriveState, graph, assertTarget: assertOneDriveTarget, storage: dailySyncStorage,

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { getPendingAuthWorkspaceId } from '../lib/workspaceProviders'
 import { finishOneDriveSetup } from '../lib/workspaceSetup'
-import { cancelProviderSignIn, finishProviderSignIn, getWorkspaceProviders, isActiveWorkspace, openWorkspaceForCallback } from '../lib/workspaceRuntime'
+import { beginProviderSignIn, cancelProviderSignIn, failProviderSignIn, finishProviderSignIn, getWorkspaceProviders, isActiveWorkspace, openWorkspaceForCallback } from '../lib/workspaceRuntime'
 import { useOneDriveStore } from '../store/useOneDriveStore'
 import { useSyncStore } from '../store/useSyncStore'
 
@@ -22,14 +22,21 @@ export default function OneDriveCallback() {
 
   useEffect(() => {
     if (initialError || !code) {
+      // Nothing was exchanged, so the previous sign-in still holds.
+      cancelProviderSignIn('onedrive')
       return
     }
 
     void (async () => {
+      // Another tab may have finished its own sign-in since this one began;
+      // sync stays paused until this exchange confirms the account.
+      beginProviderSignIn('onedrive')
+      let signInSettled = false
       try {
         await openWorkspaceForCallback(workspaceId)
         const verifiedAccount = await getWorkspaceProviders(workspaceId).oneDriveAuth.completeOneDriveAuth(code, state)
         finishProviderSignIn('onedrive', verifiedAccount)
+        signInSettled = true
         await getWorkspaceProviders(workspaceId).sync.setActiveProviderId('onedrive')
         if (isActiveWorkspace(workspaceId)) {
           await loadOneDriveState()
@@ -40,7 +47,7 @@ export default function OneDriveCallback() {
         setStatus('OneDrive connected. Redirecting...')
         navigate(fromSetup ? '/' : '/settings', { replace: true })
       } catch (err) {
-        cancelProviderSignIn('onedrive')
+        if (!signInSettled) failProviderSignIn('onedrive')
         setError(err instanceof Error ? err.message : 'OneDrive connect failed.')
       }
     })()

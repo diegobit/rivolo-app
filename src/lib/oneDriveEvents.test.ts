@@ -63,3 +63,35 @@ it('retries a failed event independently from the uploaded notebook', async () =
   expect(authorizedOneDriveFetch).toHaveBeenCalledTimes(2)
   expect(localStorage.getItem('rivolo.onedrive.events.outbox')).toBe('[]')
 })
+
+it('does not reconnect live updates after the workspace loses its sign-in', async () => {
+  const { createDailyEvents } = await import('./oneDriveEvents')
+  let mayUseSignIn = true
+  const fetchEvent = vi.fn(async () => Response.json({ ticket: 'encrypted-ticket' }))
+  const events = createDailyEvents({
+    assertTarget: async () => undefined,
+    readDailyOutbox: vi.fn(async () => []),
+    acknowledgeDailyEvent: vi.fn(),
+    persistDailyCheckpoint: vi.fn(),
+    authorizedOneDriveFetch: fetchEvent,
+    authorizedDropboxFetch: vi.fn(),
+    authorizedGoogleDriveFetch: vi.fn(),
+    assertCanSync: async () => { if (!mayUseSignIn) throw new Error('Reconnect OneDrive in Personal to keep syncing.') },
+  })
+  const target = { provider: 'onedrive' as const, account: 'alice', folder: '/drives/d/items/notebook', generation: 1 }
+  stop = events.startDailyOneDriveEvents(target, vi.fn(), vi.fn())
+  await vi.advanceTimersByTimeAsync(0)
+  expect(Socket.instances).toHaveLength(1)
+  const subscriptions = fetchEvent.mock.calls.length
+
+  // The tab goes to the background; meanwhile another tab moves the sign-in.
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+  document.dispatchEvent(new Event('visibilitychange'))
+  mayUseSignIn = false
+  Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+  document.dispatchEvent(new Event('visibilitychange'))
+  await vi.advanceTimersByTimeAsync(120_000)
+
+  expect(fetchEvent).toHaveBeenCalledTimes(subscriptions)
+  expect(Socket.instances).toHaveLength(1)
+})

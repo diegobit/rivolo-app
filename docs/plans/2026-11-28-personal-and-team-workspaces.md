@@ -114,6 +114,11 @@ Each milestone is one PR into `dev`. After each one, get a design, UX, and inter
 - The hero CTA appears in the AIT build while the open notebook has no sync provider. **Connect OneDrive** records a setup request in this tab, sets Personal's target to `/Rivolo`, and starts the Microsoft sign-in from Personal. The callback completes into Personal, then binds Team to `VITE_TEAM_ONEDRIVE_FOLDER` with the same account when that folder is configured and Team has no provider. Both notebooks use OneDrive, and the app returns to the timeline.
 - A sign-in marks its provider `pending` on this device before the exchange. When it completes, the marker becomes the verified account ID, or `unverified` if the account could not be read. Two workspaces may share a provider only when the marker is a verified ID and both bindings use that account. Otherwise both stop before any request, including during a sign-in. A cancelled sign-in restores the previous marker.
 - Each sync run also checks that the two notebooks are not the same or nested target.
+- A workspace stops syncing whenever its recorded account differs from the verified sign-in, even if no other workspace uses the provider. This covers the workspace that remains after the other one disconnects.
+- A redirect callback marks the provider `pending` again before it exchanges its code. If the exchange or the write after it fails, the marker becomes `unverified`, because the shared credential may already have changed. A cancelled or never-started sign-in still restores the previous marker.
+- Live-update relays run the same workspace check before every ticket request, reconnect, and outbox flush, through `workspaceSyncGate`.
+- A tab still in `needs-role` re-reads the persisted registry before syncing. If another tab has created workspaces, it pauses and asks for a reload.
+- The Agent profile is one per browser. It belongs to the workspace that enabled it. A profile from before workspaces belongs to the original notebook. Other workspaces show no token controls and never prompt to revoke it.
 - Without `VITE_TEAM_ONEDRIVE_FOLDER`, setup binds only Personal. Team connects from its row in Settings.
 
 ## Verification and release

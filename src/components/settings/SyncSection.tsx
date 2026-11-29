@@ -371,7 +371,8 @@ export default function SyncSection({
                   <AgentAccessPanel {...agentAccess} provider={provider} advanced={advanced} />
                 )}
 
-                {summary.connected && (
+                {/* An expired sign-in can still be detached from this notebook. */}
+                {(summary.connected || activeProvider === id) && (
                   <button
                     className={`${buttonDangerQuiet} -ml-3 min-h-11 text-left`}
                     type="button"

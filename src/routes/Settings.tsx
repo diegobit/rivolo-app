@@ -13,7 +13,7 @@ import LlmSection from '../components/settings/LlmSection'
 import AttentionBanner from '../components/settings/AttentionBanner'
 import McpOAuthPendingBanner from '../components/settings/McpOAuthPendingBanner'
 import SyncSection from '../components/settings/SyncSection'
-import { findNotebookTargetConflict, getActiveWorkspaceId, getActiveWorkspaceStorage, isActiveWorkspace, useWorkspaceStore } from '../lib/workspaceRuntime'
+import { agentAccessWorkspaceId, findNotebookTargetConflict, getActiveWorkspaceId, getActiveWorkspaceStorage, isActiveWorkspace, recordAgentAccessWorkspace, useWorkspaceStore } from '../lib/workspaceRuntime'
 import { fixedWorkspacesEnabled, teamNotebookDefault } from '../lib/deploymentPolicy'
 import WorkspacesSection from '../components/settings/WorkspacesSection'
 import TeamNotebookSetup from '../components/settings/TeamNotebookSetup'
@@ -267,7 +267,12 @@ export default function Settings() {
   const selectedTarget = selectedSyncProvider === 'onedrive' ? oneDriveTarget : selectedSyncProvider === 'dropbox' ? dropboxPath : googleFileName
   const selectedTargetDirty =
     selectedSyncProvider === 'onedrive' ? oneDriveTarget.trim() !== oneDrive.filePath : selectedSyncProvider === 'dropbox' ? isDropboxPathDirty : isGoogleFileNameDirty
+  // Another workspace's Agent profile is neither shown nor revoked here.
+  const agentAccessHere = !fixedWorkspacesEnabled() || agentAccess.view.state !== 'enabled' ||
+    agentAccessWorkspaceId() === settingsWorkspaceId
+  const agentAccessEnabledHere = agentAccess.enabled && agentAccessHere
   const agentAccessBoundToSelectedProvider =
+    agentAccessHere &&
     agentAccess.view.state === 'enabled' &&
     agentAccess.view.profile.provider === selectedSyncProvider
 
@@ -278,7 +283,7 @@ export default function Settings() {
   const runWithAgentSafety = async (
     actionLabel: string,
     action: () => Promise<void>,
-    requiresDisable = agentAccess.enabled,
+    requiresDisable = agentAccessEnabledHere,
   ) => {
     let skipped = false
     const result = await runWithAgentAccessSafety({
@@ -485,12 +490,12 @@ export default function Settings() {
     await runWithAgentSafety(
       'switch sync providers',
       handleActivate,
-      agentAccess.enabled && activeProvider !== selectedSyncProvider,
+      agentAccessEnabledHere && activeProvider !== selectedSyncProvider,
     )
   }
 
   const handleConnectWithAgentSafety = async () => {
-    if (activeProvider !== 'onedrive' && !(selectedSyncProvider === 'onedrive' && agentAccess.enabled)) {
+    if (activeProvider !== 'onedrive' && !(selectedSyncProvider === 'onedrive' && agentAccessEnabledHere)) {
       handleConnect()
       return
     }
@@ -513,7 +518,10 @@ export default function Settings() {
         : selectedSyncProvider === 'onedrive' && oneDriveFolder
           ? await agentAccess.enable({ provider: 'onedrive', folder: oneDriveFolder })
           : false
-    if (enabled) await oauthPending.continueAfterEnable()
+    if (enabled) {
+      recordAgentAccessWorkspace(settingsWorkspaceId)
+      await oauthPending.continueAfterEnable()
+    }
   }
 
   const handleDisableAgentAccess = async () => {
@@ -672,7 +680,7 @@ export default function Settings() {
           onPull={handlePull}
           onForcePull={handleForcePull}
           onPush={handlePush}
-          agentAccess={{
+          agentAccess={agentAccessHere ? {
             view: agentAccess.view,
             busy: agentAccess.busy,
             online,
@@ -688,7 +696,7 @@ export default function Settings() {
             onEnable: handleEnableAgentAccess,
             onDisable: handleDisableAgentAccess,
             onRetry: agentAccess.load,
-          }}
+          } : undefined}
         />
           )
           if (!workspacesReady) return syncSection

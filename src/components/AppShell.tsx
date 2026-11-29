@@ -538,7 +538,9 @@ export default function AppShell() {
     }, () => undefined)
     return () => { cancelled = true }
   }, [activeWorkspaceId, heroCheckWanted])
-  const chooserOnHero = heroCheckWanted && heroCheck?.workspaceId === activeWorkspaceId && heroCheck.keep
+  // A notebook waiting for its role keeps the badge: it opens the role prompt.
+  const chooserOnHero = (showWorkspaceChooser && workspaceStatus === 'needs-role') ||
+    (heroCheckWanted && heroCheck?.workspaceId === activeWorkspaceId && heroCheck.keep)
   const logoLink = (
     <NavLink
       to="/"
