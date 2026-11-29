@@ -33,6 +33,14 @@ beforeEach(() => {
 })
 
 describe('useCitationNavigation', () => {
+  it('does not create a missing cited day where no day may be created', async () => {
+    const params = { ...makeParams(), canCreateDay: () => false }
+    const { result } = renderHook(() => useCitationNavigation(params))
+    await act(async () => { await result.current.handleCitationClick({ day: '2026-09-26', quote: 'far fare agente' }) })
+    expect(params.loadDay).not.toHaveBeenCalled()
+    expect(params.setHighlightedQuote).not.toHaveBeenCalled()
+  })
+
   it.each(['click', 'Enter', ' '])('returns from a citation activated by %s', async (activation) => {
     const params = makeParams()
     const { result } = renderHook(() => useCitationNavigation(params))

@@ -128,6 +128,14 @@ Each milestone is one PR into `dev`. After each one, get a design, UX, and inter
 - Settings → Data names its workspace. Opened from All, it asks which workspace to use before offering import, export, or restore.
 - Without `VITE_TEAM_ONEDRIVE_FOLDER`, setup binds only Personal. Team connects from its row in Settings.
 
+### Workspace polish (fourth stacked PR)
+
+- **Team connects first.** Team notes are written for teammates, so an AIT Team notebook with no sync binding and no notes takes no new notes. Its empty screen offers only the connection: **Connect OneDrive** when the deployment names the Team folder, otherwise **Connect the Team notebook**, which opens Team's Settings row. Day creation and chat inserts refuse to write there. Once Team has a binding, writing works offline and queues as usual; an expired sign-in keeps its binding, so it stays editable and asks to reconnect. A notebook that already holds local Team notes stays editable with a banner asking to connect.
+- **Team row.** An unconnected Team row leads with **Connect Team OneDrive** and the deployment folder; without one, it asks for the folder link first. Dropbox and Google Drive sit under "Other options".
+- **Settings order.** With workspaces, the Workspaces card comes first.
+- **App icon.** Appearance → App identity becomes **App icon**: two tiles that set the installed icon, name, favicon and manifest on this device. In the AIT build the in-app branding follows the open workspace: Personal shows the Rivolo wordmark and its own copy, Team shows Rivolo × AIT, and the Team badge always carries the AIT artwork. Rivolo builds keep the choice as their only branding switch and look as before.
+- **Team folder.** Set `VITE_TEAM_ONEDRIVE_FOLDER` (and optionally `VITE_TEAM_NOTEBOOK_LABEL`) in the Cloudflare Pages build environment for Preview and Production. It is a build-time variable, so a new deployment picks it up.
+
 ### Milestone C design
 
 Round 7 of the A+B review showed that one credential per provider cannot be shared safely between workspaces. A token refresh already in flight can put back the previous account's cookie after another sign-in was confirmed, and the browser cannot see that. C therefore replaces the shared sign-in and its localStorage marker with one credential slot per workspace. It ships with A and B.

@@ -2352,6 +2352,7 @@ html[data-theme='dark'] .text-red-400 {
   color: var(--theme-danger-text) !important;
 }
 
+html[data-theme='dark'] .text-amber-900,
 html[data-theme='dark'] .text-amber-800,
 html[data-theme='dark'] .text-amber-700 {
   color: var(--theme-warning-text) !important;
@@ -2519,6 +2520,10 @@ html[data-theme='dark'] .workspace-badge[data-artwork='ait'] .ait-brain { filter
 .workspace-sheet {
   padding-bottom: calc(env(safe-area-inset-bottom) + 0.75rem);
 }
+
+/* The hidden header wordmark on the hero stays out of the keyboard order;
+   it keeps its box so the Start Today logo animation can measure it. */
+body[data-hero-ui='true'] .app-logo-link { visibility: hidden; }
 
 /* An empty workspace keeps the centred badge when the other one has notes,
    so the hero is never a dead end; a first run shows the hero alone. */

@@ -1,4 +1,3 @@
-import type { AppIdentity } from '../../lib/appIdentity'
 import type { PersonalColor, WorkspaceView } from '../../lib/workspaceRuntime'
 import { WORKSPACE_LABELS, workspaceTone } from '../../lib/workspacePresentation'
 
@@ -26,14 +25,14 @@ const BlendGlyph = () => (
 
 type WorkspaceBadgeProps = {
   view: WorkspaceView
-  identity: AppIdentity
   personalColor: PersonalColor
   size?: 'trigger' | 'option'
   animateKey?: string
 }
 
-export default function WorkspaceBadge({ view, identity, personalColor, size = 'trigger', animateKey }: WorkspaceBadgeProps) {
-  const artwork = view === 'team' && identity === 'ait' ? 'ait' : undefined
+export default function WorkspaceBadge({ view, personalColor, size = 'trigger', animateKey }: WorkspaceBadgeProps) {
+  // Team carries the AIT artwork: branding follows the workspace.
+  const artwork = view === 'team' ? 'ait' : undefined
   const dimension = size === 'trigger' ? 'h-[30px] w-[30px] text-[18px]' : 'h-7 w-7 text-[16px]'
   return (
     <span

@@ -14,17 +14,17 @@ test('Team signs in to Dropbox with its own credential and leaves Personal signe
   // Builds with one notebook (Rivolo) have no workspaces to keep apart.
   await expect(page.getByRole('heading', { name: /^(Workspaces|Cloud sync)$/ })).toBeVisible()
   test.skip(await page.getByRole('heading', { name: 'Workspaces', exact: true }).count() === 0, 'Single-notebook build')
-  await page.getByRole('button', { name: /^Team/ }).click()
-  await expect(page.getByRole('button', { name: /^Team/ })).toHaveAttribute('aria-expanded', 'true')
+  await page.locator('#settings-sync').getByRole('button', { name: /^Team/ }).click()
+  await expect(page.locator('#settings-sync').getByRole('button', { name: /^Team/ })).toHaveAttribute('aria-expanded', 'true')
 
   await connectDropbox(page)
-  await expect(page.getByRole('button', { name: /^Team/ })).toHaveAttribute('aria-expanded', 'true')
+  await expect(page.locator('#settings-sync').getByRole('button', { name: /^Team/ })).toHaveAttribute('aria-expanded', 'true')
   const names = (await page.context().cookies()).map((cookie) => cookie.name).filter((name) => name.startsWith('rivolo_dropbox_refresh'))
   expect(names).toHaveLength(1)
   expect(names[0]).toMatch(/^rivolo_dropbox_refresh__[0-9a-f-]{36}$/)
 
   // Personal has no Dropbox sign-in of its own.
-  await page.getByRole('button', { name: /^Personal/ }).click()
-  await expect(page.getByRole('button', { name: /^Personal/ })).toHaveAttribute('aria-expanded', 'true')
+  await page.locator('#settings-sync').getByRole('button', { name: /^Personal/ }).click()
+  await expect(page.locator('#settings-sync').getByRole('button', { name: /^Personal/ })).toHaveAttribute('aria-expanded', 'true')
   await expect(page.getByRole('button', { name: /^Dropbox / })).toContainText('Not connected')
 })

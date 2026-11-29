@@ -550,7 +550,9 @@ export default function AppShell() {
       aria-label="Home"
       onClick={handleLogoClick}
     >
-      <AppLogo identity={appIdentity} signature={!showWorkspaceChooser} />
+      {/* The AIT build keeps its own branding in the header; the App icon
+          choice only changes the installed icon and name. */}
+      <AppLogo identity={fixedWorkspacesEnabled() ? 'ait' : appIdentity} signature={!showWorkspaceChooser} />
       <svg
         className="logo-current"
         viewBox="0 0 120 12"
@@ -577,7 +579,6 @@ export default function AppShell() {
     >
       {logoLink}
       <WorkspaceChooser
-        identity={appIdentity}
         narrow={isNarrowViewportMode}
         shortcutEnabled={isHome && (!isWelcomeVisible || chooserOnHero)}
         onSheetOpenChange={setWorkspaceSheetOpen}

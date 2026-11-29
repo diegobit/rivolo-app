@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
-import type { AppIdentity } from '../../lib/appIdentity'
 import { isApplePlatform } from '../../lib/device'
 import { lockPageScroll } from '../../lib/pageScrollLock'
 import { isWorkspaceShortcut, WORKSPACE_LABELS, workspaceShortcutLabel } from '../../lib/workspacePresentation'
@@ -11,7 +10,6 @@ const VIEWS: WorkspaceView[] = ['personal', 'team', 'all']
 
 
 type WorkspaceChooserProps = {
-  identity: AppIdentity
   narrow: boolean
   // The shortcut only opens the chooser on the timeline.
   shortcutEnabled: boolean
@@ -21,7 +19,7 @@ type WorkspaceChooserProps = {
   existingNotebook?: string
 }
 
-export default function WorkspaceChooser({ identity, narrow, shortcutEnabled, onSheetOpenChange, existingNotebook }: WorkspaceChooserProps) {
+export default function WorkspaceChooser({ narrow, shortcutEnabled, onSheetOpenChange, existingNotebook }: WorkspaceChooserProps) {
   const status = useWorkspaceStore((state) => state.status)
   const view = useWorkspaceStore((state) => state.view)
   const registry = useWorkspaceStore((state) => state.registry)
@@ -222,7 +220,7 @@ export default function WorkspaceChooser({ identity, narrow, shortcutEnabled, on
               selected ? 'bg-[var(--theme-accent-soft)]' : 'hover:bg-[var(--theme-hover)]'
             }`}
           >
-            <WorkspaceBadge view={candidate} identity={identity} personalColor={personalColor} size="option" />
+            <WorkspaceBadge view={candidate} personalColor={personalColor} size="option" />
             <span className="grid min-w-0 leading-snug">
               <span className="font-medium text-[var(--theme-text)] [overflow-wrap:anywhere]">{WORKSPACE_LABELS[candidate].name}</span>
               <span className="text-xs text-[var(--theme-text-muted)]">{WORKSPACE_LABELS[candidate].detail}</span>
@@ -263,7 +261,7 @@ export default function WorkspaceChooser({ identity, narrow, shortcutEnabled, on
             onClick={() => void assignRole(role)}
             className="flex min-h-12 items-center justify-center gap-2 rounded-xl border border-[var(--theme-border)] bg-[var(--theme-surface)] px-3 text-sm font-medium text-[var(--theme-text)] transition hover:bg-[var(--theme-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)] disabled:cursor-wait disabled:opacity-60"
           >
-            <WorkspaceBadge view={role} identity={identity} personalColor={personalColor} size="option" />
+            <WorkspaceBadge view={role} personalColor={personalColor} size="option" />
             {WORKSPACE_LABELS[role].name}
           </button>
         ))}
@@ -298,8 +296,8 @@ export default function WorkspaceChooser({ identity, narrow, shortcutEnabled, on
       >
         <span className="relative">
           {needsRole
-            ? <WorkspaceBadge view="all" identity={identity} personalColor={personalColor} />
-            : <WorkspaceBadge view={view} identity={identity} personalColor={personalColor} animateKey={view} />}
+            ? <WorkspaceBadge view="all" personalColor={personalColor} />
+            : <WorkspaceBadge view={view} personalColor={personalColor} animateKey={view} />}
           {needsRole && (
             <span aria-hidden="true" className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full border-2 border-[var(--theme-surface)] bg-[var(--theme-accent)]" />
           )}

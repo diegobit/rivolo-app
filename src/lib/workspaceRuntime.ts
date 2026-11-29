@@ -397,7 +397,7 @@ const otherWorkspaceIds = async (workspaceId: string) => {
 const conflictMessage = (workspaceId: string, provider: SyncProviderId) => {
   const role = workspaceRoleOf(useWorkspaceStore.getState().registry, workspaceId)
   const other = role === 'team' ? 'Personal' : 'Team'
-  return `${other} already syncs with this ${provider === 'onedrive' ? 'OneDrive folder' : provider === 'dropbox' ? 'Dropbox location' : 'Google Drive notebook'}. Choose a separate folder for each workspace.`
+  return `${other} already syncs with this ${provider === 'onedrive' ? 'OneDrive folder' : provider === 'dropbox' ? 'Dropbox location' : 'Google Drive notebook'}. Choose a separate ${provider === 'google-drive' ? 'file name' : 'folder'} for each workspace.`
 }
 
 // Checks a target typed for the shown workspace against the other one.
@@ -465,6 +465,17 @@ export const assertWorkspaceCanSync = async (workspaceId: string, relayProvider?
   await assertDistinctNotebook(workspaceId, candidate)
 }
 setWorkspaceSyncGate(assertWorkspaceCanSync)
+
+// Team notes are shared, so an AIT Team notebook with no sync binding and no
+// notes takes none. Checked when a write lands, not when it was requested:
+// Team may have been disconnected in the meantime.
+export const assertWorkspaceTakesNotes = async (workspaceId: string) => {
+  if (!fixedWorkspacesEnabled()) return
+  if (workspaceRoleOf(useWorkspaceStore.getState().registry, workspaceId) !== 'team') return
+  if (await getWorkspaceProviders(workspaceId).sync.getActiveProviderId()) return
+  if ((await getWorkspaceStorage(workspaceId).days.listDays(1)).length) return
+  throw new Error('Connect the Team notebook before adding notes to it.')
+}
 
 // Agent access is one profile per browser. In the AIT build it belongs to the
 // workspace that enabled it; a profile from before workspaces belongs to the
