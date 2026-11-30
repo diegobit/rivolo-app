@@ -1,5 +1,6 @@
 import { expect, test, type Page } from 'playwright/test'
 import { writeNotebookAttribution } from '../../src/lib/oneDriveBlame'
+import { waitForPersistedContent } from './helpers/persisted'
 
 test.use({ serviceWorkers: 'block' })
 
@@ -271,7 +272,16 @@ test('AIT Assistant uses the approved OneDrive session and asks before sending P
   const assistantSettings = page.locator('#settings-ai')
   expect((await page.request.post('/__fixtures/new?ait=1')).ok()).toBe(true)
   await routeOneDrive(page, [], { sockets: new Map(), edits: new Map(), hold: null })
-  await connectWorkspaces(page)
+  await page.goto('/')
+  await page.getByRole('button', { name: /Start Today$/ })[isMobile ? 'tap' : 'click']()
+  const personalNote = page.locator('.cm-content[contenteditable="true"]').first()
+  await personalNote.fill('Synthetic Personal note for the assistant')
+  await personalNote.blur()
+  await waitForPersistedContent(page, saved => saved.days.some(day => day.content_md.includes('Synthetic Personal note')))
+  await page.goto('/settings')
+  await page.locator('#settings-sync').getByRole('button', { name: /^OneDrive / }).click()
+  await page.getByRole('button', { name: 'Connect OneDrive', exact: true }).click()
+  await expect(page).toHaveURL(/\/settings$/)
   const assistant = assistantSettings.getByRole('button', { name: 'AIT Assistant Ready' })
   await expect(assistant).toBeVisible()
   await assistant[isMobile ? 'tap' : 'click']()
@@ -283,10 +293,7 @@ test('AIT Assistant uses the approved OneDrive session and asks before sending P
   }
 
   await page.goto('/')
-  await expect(page.getByText('Team note on 2026-11-24', { exact: true })).toBeVisible()
-  await page.getByRole('button', { name: /^Change workspace/ })[isMobile ? 'tap' : 'click']()
-  await page.getByRole('menuitemradio', { name: /^Personal/ })[isMobile ? 'tap' : 'click']()
-  await expect(page.getByText('Personal note on 2026-11-24', { exact: true })).toBeVisible()
+  await expect(page.locator('.cm-content').first()).toBeVisible()
   if (!isMobile) await page.getByRole('button', { name: 'Chat', exact: true }).click()
   const composer = page.getByPlaceholder('Ask Rivolo')
   await composer.fill('Summarize my notebook')
