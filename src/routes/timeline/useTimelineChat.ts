@@ -5,6 +5,7 @@ import { hasAssistantPayloadContent, parseAssistantPayload, stripCodeFences, typ
 import { CITATION_MARKER_REGEX, createStreamTagParser, toCitationMarker, type StreamTagPiece } from '../../lib/llm/streamTagParser'
 import { DAILY_ANALYST_SYSTEM_PROMPT } from '../../lib/llm/systemPrompts'
 import { validateActiveLlmConfig, type ActiveLlmConfig } from '../../lib/llm/types'
+import { approvePersonalAitContext } from '../../lib/llm/aitAssistant'
 import { buildContextDays as buildLegacyContextDays, formatContext } from '../../lib/llmContext'
 import type { ChatCitation as Citation, ChatUiMessage } from '../../store/useChatStore'
 
@@ -16,6 +17,7 @@ type UseTimelineChatParams = {
   aiLanguage: string
   allowWebSearch: boolean
   activeLlmConfig: ActiveLlmConfig
+  personalWorkspace?: boolean
   isNarrowViewport: boolean
   chatPanelOpen: boolean
   setChatPanelOpen: (open: boolean) => void
@@ -49,6 +51,7 @@ export const useTimelineChat = ({
   aiLanguage,
   allowWebSearch,
   activeLlmConfig,
+  personalWorkspace,
   isNarrowViewport,
   chatPanelOpen,
   setChatPanelOpen,
@@ -80,6 +83,7 @@ export const useTimelineChat = ({
         setChatError(configError)
         return false
       }
+      if (activeLlmConfig.provider === 'ait-assistant' && personalWorkspace && !approvePersonalAitContext()) return false
       const requestConfig = { ...activeLlmConfig } as ActiveLlmConfig
 
       const userMessage: ChatUiMessage = {
@@ -392,6 +396,7 @@ export const useTimelineChat = ({
     [
       aiLanguage,
       activeLlmConfig,
+      personalWorkspace,
       allowWebSearch,
       buildContextDays,
       chatPanelOpen,

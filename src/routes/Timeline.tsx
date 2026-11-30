@@ -54,7 +54,9 @@ import { HEADING_LINE_REGEX, getHeadingPreviewFromDay, getHeadingPreviewFromSect
 import SearchModePills from './timeline/SearchModePills'
 import { MatchedLineResultList, type MatchedLineResultItem } from './timeline/MatchedLineResultCard'
 import { useSettingsStore } from '../store/useSettingsStore'
-import { resolveActiveLlmConfig } from '../lib/llm/types'
+import { resolveActiveLlmConfig, type ActiveLlmConfig } from '../lib/llm/types'
+import { aitAssistantSelected, useAitAssistantStore } from '../lib/llm/aitAssistant'
+import { isProviderReady } from '../lib/llm/readiness'
 import { useSyncStore } from '../store/useSyncStore'
 import { useDaysStore } from '../store/useDaysStore'
 import { useUIStore } from '../store/useUIStore'
@@ -553,15 +555,20 @@ export default function Timeline() {
   const llmProvider = useSettingsStore((state) => state.provider)
   const llmProviderSettings = useSettingsStore((state) => state.providerSettings)
   const llmSecrets = useSettingsStore((state) => state.llmSecrets)
+  const aitAssistant = useAitAssistantStore()
+  const aitAssistantChoice = useSettingsStore((state) => state.aitAssistantChoice)
   const allowWebSearch = useSettingsStore((state) => state.allowWebSearch)
   const aiLanguage = useSettingsStore((state) => state.aiLanguage)
   const autocorrection = useSettingsStore((state) => state.autocorrection)
   const fontPreference = useSettingsStore((state) => state.fontPreference)
   const bodyFont = useSettingsStore((state) => state.bodyFont)
   const monospaceFont = useSettingsStore((state) => state.monospaceFont)
-  const activeLlmConfig = useMemo(
-    () => resolveActiveLlmConfig(llmProvider, llmProviderSettings, llmSecrets),
-    [llmProvider, llmProviderSettings, llmSecrets],
+  const managedModel = aitAssistantSelected(aitAssistant, aitAssistantChoice,
+    isProviderReady(llmProvider, llmProviderSettings, llmSecrets)) ? aitAssistant.model : null
+  const activeLlmConfig = useMemo<ActiveLlmConfig>(
+    () => managedModel ? { provider: 'ait-assistant', model: managedModel }
+      : resolveActiveLlmConfig(llmProvider, llmProviderSettings, llmSecrets),
+    [managedModel, llmProvider, llmProviderSettings, llmSecrets],
   )
   const loadSyncState = useSyncStore((state) => state.loadState)
   const syncStatus = useSyncStore((state) => state.status)
@@ -1092,12 +1099,14 @@ export default function Timeline() {
     [handleAutoPush, loadTimeline, workspace],
   )
 
+  const workspaceRole = workspaceRoleOf(useWorkspaceStore.getState().registry, workspace.id)
   const { sending, chatError, handleChatSend, handleChatInsert, handleNewChat } = useTimelineChat({
     messages,
     setMessages,
     aiLanguage,
     allowWebSearch,
     activeLlmConfig,
+    personalWorkspace: workspaceRole !== 'team',
     isNarrowViewport: isNarrowViewportMode,
     chatPanelOpen,
     setChatPanelOpen,
@@ -1473,7 +1482,6 @@ export default function Timeline() {
   // sets up Personal and, when the deployment names it, the Team folder.
   // Whether it applies depends only on this notebook, so the hero never opens
   // the other workspace's database; the setup plans both when it starts.
-  const workspaceRole = workspaceRoleOf(useWorkspaceStore.getState().registry, workspace.id)
   // This notebook's own sync binding; undefined until read.
   const [ownProvider, setOwnProvider] = useState<string | null | undefined>(() => (fixedWorkspacesEnabled() ? undefined : null))
   const [setupBusy, setSetupBusy] = useState(false)

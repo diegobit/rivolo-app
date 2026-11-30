@@ -4,6 +4,7 @@ import { createOpenAI, type OpenAIResponsesProviderOptions } from '@ai-sdk/opena
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { APICallError, RetryError, generateText, streamText } from 'ai'
 import { LLM_PROVIDER_REGISTRY, type ActiveLlmConfig } from './types'
+import { fetchAitAssistant } from './aitAssistant'
 
 export type ChatMessage = {
   role: 'system' | 'user' | 'assistant'
@@ -29,6 +30,17 @@ const createProviderRequest = (
   config: ActiveLlmConfig,
   allowWebSearch: boolean,
 ): ProviderRequest => {
+  if (config.provider === 'ait-assistant') {
+    const openai = createOpenAI({
+      baseURL: `${window.location.origin}/api/ait-assistant`,
+      apiKey: 'same-origin-session', // Stripped before fetch. The Pages route supplies its own key.
+      fetch: fetchAitAssistant,
+    })
+    return {
+      model: openai.responses(config.model),
+      tools: allowWebSearch ? { web_search: openai.tools.webSearch() } : undefined,
+    }
+  }
   if (config.provider === 'gemini') {
     const google = createGoogleGenerativeAI({ apiKey: config.apiKey })
     const googleOptions = {
@@ -112,7 +124,7 @@ export const normalizeProviderError = (
   error: unknown,
   allowWebSearch: boolean,
 ) => {
-  const providerLabel = LLM_PROVIDER_REGISTRY[config.provider].label
+  const providerLabel = config.provider === 'ait-assistant' ? 'AIT Assistant' : LLM_PROVIDER_REGISTRY[config.provider].label
   if (isAbortFailure(error)) return 'The AI request was cancelled.'
 
   const unwrapped = unwrapProviderError(error)
@@ -133,6 +145,7 @@ export const normalizeProviderError = (
   }
 
   if (status === 401 || status === 403) {
+    if (config.provider === 'ait-assistant') return 'Connect OneDrive with your approved AIT account to use AIT Assistant.'
     if (allowWebSearch && /web.?search|search tool|organization|permission|not enabled/.test(diagnosticText)) {
       return `Web search is not enabled for this ${providerLabel} account or organization.`
     }
@@ -144,6 +157,7 @@ export const normalizeProviderError = (
   }
 
   if (status === 429) {
+    if (config.provider === 'ait-assistant') return 'AIT Assistant is busy or has reached its daily limit.'
     return `${providerLabel} rate limit or quota reached. Try again later.`
   }
 

@@ -25,6 +25,7 @@ import { shareOrDownload } from '../lib/share'
 import { DEFAULT_DROPBOX_PATH } from '../lib/dropbox'
 import { prepareGoogleDriveAuth } from '../lib/googleDriveAuth'
 import { isProviderReady } from '../lib/llm/readiness'
+import { aitAssistantSelected, useAitAssistantStore } from '../lib/llm/aitAssistant'
 import { getSetupNotices } from '../lib/setupAttention'
 import { buildAttentionItems } from '../lib/attention'
 import { DEFAULT_GOOGLE_DRIVE_FILE_NAME, getGoogleDrivePath } from '../lib/googleDriveState'
@@ -78,6 +79,11 @@ export default function Settings() {
   const provider = useSettingsStore((state) => state.provider)
   const providerSettings = useSettingsStore((state) => state.providerSettings)
   const llmSecrets = useSettingsStore((state) => state.llmSecrets)
+  const aitAssistant = useAitAssistantStore()
+  const aitAssistantChoice = useSettingsStore((state) => state.aitAssistantChoice)
+  const selectAitAssistant = useSettingsStore((state) => state.selectAitAssistant)
+  const directAssistantReady = isProviderReady(provider, providerSettings, llmSecrets)
+  const managedAssistant = aitAssistantSelected(aitAssistant, aitAssistantChoice, directAssistantReady)
   const settingsError = useSettingsStore((state) => state.settingsError)
   const allowWebSearch = useSettingsStore((state) => state.allowWebSearch)
   const aiLanguage = useSettingsStore((state) => state.aiLanguage)
@@ -620,7 +626,7 @@ export default function Settings() {
   // setup (Personal may stay on the device), and sync problems name their
   // workspace.
   const setupNotices = getSetupNotices({
-    aiNeedsSetup: !isProviderReady(provider, providerSettings, llmSecrets),
+    aiNeedsSetup: managedAssistant ? !aitAssistant.expiresAt : !directAssistantReady,
     syncNeedsSetup: activeProvider === null && (!workspacesReady || workspaceView === 'team'),
     dismissed: dismissedSetupNotices,
     syncNotice: workspacesReady ? 'team' : 'default',
@@ -795,6 +801,12 @@ export default function Settings() {
       <div id="settings-ai" className="mx-3 scroll-mt-2 sm:mx-0 sm:scroll-mt-20">
         <LlmSection
           provider={provider}
+          aitAssistant={aitAssistant.model ? {
+            model: aitAssistant.model,
+            ready: Boolean(aitAssistant.expiresAt),
+            active: managedAssistant,
+            onSelect: () => selectAitAssistant('managed'),
+          } : undefined}
           providerSettings={providerSettings}
           llmSecrets={llmSecrets}
           aiLanguage={aiLanguage}
