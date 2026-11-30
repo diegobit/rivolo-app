@@ -98,6 +98,8 @@ const connectWorkspaces = async (page: Page) => {
   await page.getByRole('button', { name: 'Connect Team OneDrive' }).click()
   await expect(page).toHaveURL(/\/settings$/)
   await expect(page.locator('#settings-sync').getByRole('button', { name: /^Team/ })).toContainText('OneDrive')
+  // Keep the new connection's first sync alive while leaving Settings.
+  await page.getByRole('link', { name: 'Back', exact: true }).click()
 }
 
 test('switching between two connected OneDrive workspaces', async ({ page }, testInfo) => {
@@ -112,7 +114,6 @@ test('switching between two connected OneDrive workspaces', async ({ page }, tes
   await routeOneDrive(page, graphCalls, remote)
   await connectWorkspaces(page)
 
-  await page.goto('/')
   await expect(page.locator('.cm-content').filter({ hasText: 'Team note on 2026-11-24' })).toBeVisible({ timeout: 20000 })
   await page.waitForTimeout(3000)
   const results: string[] = []
@@ -227,7 +228,6 @@ test('All shows Team authors on demand after switching from Personal', async ({ 
     }
     await expect(chooser).toHaveAccessibleName(`Change workspace · ${name}`)
   }
-  await page.goto('/')
   await expect(page.getByText('Team note on 2026-11-24', { exact: true })).toBeVisible()
   await switchTo('Personal', 'p')
   await expect(page.getByText('Personal note on 2026-11-24', { exact: true })).toBeVisible()
