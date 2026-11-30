@@ -27,6 +27,7 @@ import SettingsToggle from './SettingsToggle'
 
 type LlmSectionProps = {
   provider: LlmProviderId
+  aitAssistant?: { model: string; ready: boolean; active: boolean; onSelect: () => Promise<void> }
   providerSettings: LlmProviderSettings
   llmSecrets: LlmSecrets
   aiLanguage: string
@@ -64,6 +65,7 @@ type Status = { kind: 'ok' | 'error'; message: string } | null
 
 export default function LlmSection({
   provider,
+  aitAssistant,
   providerSettings,
   llmSecrets,
   aiLanguage,
@@ -78,7 +80,7 @@ export default function LlmSection({
   onAiLanguageChange,
   onAllowWebSearchChange,
 }: LlmSectionProps) {
-  const [expanded, setExpanded] = useState<LlmProviderId | null>(null)
+  const [expanded, setExpanded] = useState<LlmProviderId | 'ait-assistant' | null>(null)
   const [customLanguageOpen, setCustomLanguageOpen] = useState(false)
   const [languageDraft, setLanguageDraft] = useState<string | null>(null)
   const [status, setStatus] = useState<Status>(null)
@@ -102,12 +104,37 @@ export default function LlmSection({
       </div>
 
       <div className="mt-4 space-y-2">
+        {aitAssistant && <AccordionRow
+          label="AIT Assistant"
+          badgeText={aitAssistant.ready ? 'Ready' : 'Sign-in needed'}
+          badgeClass={aitAssistant.ready ? 'bg-green-200 text-green-800' : 'bg-rose-100 text-rose-700'}
+          isActive={aitAssistant.active}
+          isOpen={expanded === 'ait-assistant'}
+          onToggle={() => {
+            setExpanded((current) => current === 'ait-assistant' ? null : 'ait-assistant')
+            setStatus(null)
+          }}
+          panelId="llm-panel-ait-assistant"
+        >
+          {aitAssistant.ready ? <p className="break-words text-sm text-[var(--theme-text-soft)]">{aitAssistant.model}</p>
+            : <a className="inline-flex min-h-11 items-center text-sm font-medium text-[var(--theme-accent-text)] underline" href="#settings-sync">
+              Connect OneDrive with your AIT work email
+            </a>}
+          {status && <p role="status" className="text-sm text-[var(--theme-text-soft)]">{status.message}</p>}
+          {!aitAssistant.active && aitAssistant.ready && <button
+            type="button"
+            className={buttonPrimary}
+            onClick={() => void aitAssistant.onSelect().catch(() => {
+              setStatus({ kind: 'error', message: 'Could not select AIT Assistant.' })
+            })}
+          >Use AIT Assistant</button>}
+        </AccordionRow>}
         {LLM_PROVIDER_IDS.map((id) => (
           <ProviderRow
             key={id}
             id={id}
             advanced={advanced}
-            isActive={id === provider}
+            isActive={!aitAssistant?.active && id === provider}
             isOpen={expanded === id}
             onToggle={() => {
               setExpanded((current) => (current === id ? null : id))

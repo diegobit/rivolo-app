@@ -242,10 +242,10 @@ export const verifyGoogleDailyTarget = async (accessToken: string, folder: strin
   return source ?? { fileId: folder, folderId: item.parents?.[0] ?? null, fileName: item.name }
 }
 
-export const fetchOneDriveAccount = async (accessToken: string) => {
+export const fetchOneDriveAccount = async (accessToken: string, signal?: AbortSignal) => {
   const response = await fetch(
     `${GRAPH_API}/me?$select=id,displayName,mail,userPrincipalName`,
-    { headers: { Authorization: `Bearer ${accessToken}` } },
+    { headers: { Authorization: `Bearer ${accessToken}` }, signal },
   )
   await providerResponse(response, 'OneDrive')
   const user = (await response.json()) as OneDriveUser

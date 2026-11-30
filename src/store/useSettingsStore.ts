@@ -29,6 +29,8 @@ import {
   type SetupNoticeId,
 } from '../lib/setupAttention'
 import { getJsonSetting, getSetting, setSetting, setSettings, updateJsonSetting } from '../lib/settingsRepository'
+import type { AitAssistantChoice } from '../lib/llm/aitAssistant'
+import { fixedWorkspacesEnabled } from '../lib/deploymentPolicy'
 import {
   getLocalThemePreference,
   normalizeThemePreference,
@@ -45,6 +47,8 @@ type SettingsView = 'basic' | 'advanced'
 
 type SettingsState = {
   provider: LlmProviderId
+  aitAssistantChoice: AitAssistantChoice
+  selectAitAssistant: (choice: Exclude<AitAssistantChoice, null>) => Promise<void>
   providerSettings: LlmProviderSettings
   llmSecrets: LlmSecrets
   allowWebSearch: boolean
@@ -200,6 +204,13 @@ const addModelSourcesToPersistedProviders = (
 
 export const useSettingsStore = create<SettingsState>((set, get) => ({
   provider: 'gemini',
+  aitAssistantChoice: null,
+  selectAitAssistant: async (choice) => {
+    await serializeSettingsOperation(async () => {
+      await setSetting('llm.aitAssistantChoice', choice)
+      set({ aitAssistantChoice: choice })
+    })
+  },
   providerSettings: DEFAULT_LLM_PROVIDER_SETTINGS,
   llmSecrets: {},
   allowWebSearch: true,
@@ -233,6 +244,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     try {
       const [
         storedProvider,
+        storedAitAssistantChoice,
         storedProviders,
         storedLlmSchemaVersion,
         legacyGeminiModel,
@@ -256,6 +268,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         storedDismissedSyncSetup,
       ] = await Promise.all([
         getSetting('llm.provider'),
+        getSetting('llm.aitAssistantChoice'),
         getJsonSetting<unknown>('llm.providers'),
         getSetting('llm.schemaVersion'),
         getSetting('llm.geminiModel'),
@@ -386,6 +399,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
 
       set({
         provider,
+        aitAssistantChoice: storedAitAssistantChoice === 'managed' || storedAitAssistantChoice === 'custom' ? storedAitAssistantChoice : null,
         providerSettings,
         llmSecrets,
         allowWebSearch,
@@ -421,6 +435,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
 
   selectProvider: async (provider) => {
     return serializeSettingsOperation(async () => {
+      if (fixedWorkspacesEnabled()) {
+        await setSettings([['llm.provider', provider], ['llm.aitAssistantChoice', 'custom']])
+        set({ provider, aitAssistantChoice: 'custom' })
+        return
+      }
       await setSetting('llm.provider', provider)
       set({ provider })
     })

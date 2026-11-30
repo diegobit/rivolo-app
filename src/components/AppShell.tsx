@@ -23,6 +23,7 @@ import { useDatabaseLifecycle } from '../hooks/useDatabaseLifecycle'
 import { useKeyboardOffsetCssVar } from '../hooks/useKeyboardOffsetCssVar'
 import { useAutoSync } from './app-shell/useAutoSync'
 import { isProviderReady } from '../lib/llm/readiness'
+import { aitAssistantSelected, useAitAssistantSignIn, useAitAssistantStore } from '../lib/llm/aitAssistant'
 import { getSetupNotices } from '../lib/setupAttention'
 import { buildAttentionItems } from '../lib/attention'
 import { applyThemePreference, getNextThemePreference, themePreferenceLabels } from '../lib/theme'
@@ -44,6 +45,7 @@ const LOGO_FAST_CURRENT_RESET_MS = 900
 
 export default function AppShell() {
   const location = useLocation()
+  useAitAssistantSignIn()
   const loadSettings = useSettingsStore((state) => state.loadSettings)
   const timelineLoaded = useDaysStore((state) => state.loaded)
   const timelineLoading = useDaysStore((state) => state.loading)
@@ -51,6 +53,8 @@ export default function AppShell() {
   const provider = useSettingsStore((state) => state.provider)
   const providerSettings = useSettingsStore((state) => state.providerSettings)
   const llmSecrets = useSettingsStore((state) => state.llmSecrets)
+  const aitAssistant = useAitAssistantStore()
+  const aitAssistantChoice = useSettingsStore((state) => state.aitAssistantChoice)
   const dismissedSetupNotices = useSettingsStore((state) => state.dismissedSetupNotices)
   const dismissSetupNotice = useSettingsStore((state) => state.dismissSetupNotice)
   const themePreference = useSettingsStore((state) => state.themePreference)
@@ -137,9 +141,11 @@ export default function AppShell() {
     (!personalShown && (activeProvider === 'onedrive' || syncStatus.daily) && workspaceStatus !== 'loading' && workspaceStatus !== 'error'))
   const showDesktopThemeButton = !isNarrowViewportMode && location.pathname !== '/settings'
   const syncDirection = syncOperation === 'push' ? 'up' : 'down'
+  const directAssistantReady = isProviderReady(provider, providerSettings, llmSecrets)
+  const managedAssistant = aitAssistantSelected(aitAssistant, aitAssistantChoice, directAssistantReady)
   const setupNotices = attentionLoaded
     ? getSetupNotices({
-        aiNeedsSetup: !isProviderReady(provider, providerSettings, llmSecrets),
+        aiNeedsSetup: managedAssistant ? !aitAssistant.expiresAt : !directAssistantReady,
         syncNeedsSetup: activeProvider === null && (workspaceStatus !== 'ready' || workspaceView === 'team'),
         dismissed: dismissedSetupNotices,
         syncNotice: workspaceStatus === 'ready' ? 'team' : 'default',

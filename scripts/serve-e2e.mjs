@@ -12,11 +12,17 @@ const origin = `https://127.0.0.1:${port}`
 const certificateDir = mkdtempSync(join(tmpdir(), 'rivolo-browser-tls-'))
 execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=127.0.0.1', '-keyout', join(certificateDir, 'key.pem'), '-out', join(certificateDir, 'cert.pem')], { stdio: 'ignore' })
 const fixtures = new Map()
+const assistantFixtures = new WeakSet()
 const ssr = await createServer({ server: { middlewareMode: true }, appType: 'custom' })
 const { SqliteD1, closeTestDatabases } = await ssr.ssrLoadModule('/src/test/helpers/d1.ts')
 const key = randomBytes(32).toString('base64')
 const envFor = db => ({
   MCP_DB: db,
+  ...(assistantFixtures.has(db) ? {
+    AIT_ASSISTANT_ORIGINS: origin,
+    AIT_ASSISTANT_EMAIL_DOMAIN: 'aitechnologies.it',
+    AIT_OPENAI_API_KEY: 'fixture-ait-openai-secret',
+  } : {}),
   DROPBOX_CLIENT_ID: 'browser-fixture-client',
   DROPBOX_TOKEN_ENCRYPTION_KEY: key,
   ONEDRIVE_CLIENT_ID: 'browser-onedrive-client',
@@ -50,11 +56,27 @@ const providerFetch = async (input, init) => {
   }
   if (url.origin === 'https://graph.microsoft.com') {
     if (request.headers.get('Authorization') !== 'Bearer fixture-onedrive-access') throw new Error('Unexpected Microsoft bearer')
-    if (url.pathname === '/v1.0/me') return Response.json({ id: 'browser-onedrive-account', displayName: 'Ari Fixture' })
+    if (url.pathname === '/v1.0/me') return Response.json({ id: 'browser-onedrive-account', displayName: 'Ari Fixture', mail: 'ari@aitechnologies.it' })
+    if (url.pathname === '/v1.0/organization') return Response.json({ value: [{ verifiedDomains: [{ name: 'aitechnologies.it' }] }] })
     if (url.pathname === '/v1.0/drives/fixture-drive/items/fixture-folder') {
       return Response.json({ id: 'fixture-folder', name: 'Agent test notebook', folder: {}, parentReference: { driveId: 'fixture-drive', id: 'root' } })
     }
     throw new Error(`Unexpected Graph route: ${url.pathname}`)
+  }
+  if (url.href === 'https://api.openai.com/v1/responses') {
+    if (request.headers.get('Authorization') !== 'Bearer fixture-ait-openai-secret') throw new Error('Missing fixture Pages secret')
+    const body = await request.json()
+    if (body.model !== 'gpt-6.1-terra' || body.store !== false || !body.stream) throw new Error('Unexpected assistant request')
+    const item = { type: 'message', id: 'msg_ait', role: 'assistant' }
+    const text = 'AIT fixture answer.'
+    const events = [
+      { type: 'response.created', response: { id: 'resp_ait', model: body.model, created_at: 1_790_000_000 } },
+      { type: 'response.output_item.added', output_index: 0, item },
+      { type: 'response.output_text.delta', item_id: item.id, delta: text },
+      { type: 'response.output_item.done', output_index: 0, item: { ...item, content: [{ type: 'output_text', text, annotations: [] }] } },
+      { type: 'response.completed', response: { usage: { input_tokens: 15, output_tokens: 5 } } },
+    ]
+    return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } })
   }
   if (url.hostname !== 'api.dropboxapi.com' && url.hostname !== 'content.dropboxapi.com') {
     throw new Error(`Unexpected external HTTP: ${url.origin}${url.pathname}`)
@@ -85,6 +107,8 @@ const routes = new Map([
   ['/api/dropbox/mcp-enable', '/functions/api/dropbox/mcp-enable.ts'],
   ...['config', 'exchange', 'token', 'disconnect', 'mcp-enable', 'daily-events'].map(action =>
     [`/api/onedrive/${action}`, `/functions/api/onedrive/${action}.ts`]),
+  ['/api/ait-assistant/status', '/functions/api/ait-assistant/status.ts'],
+  ['/api/ait-assistant/responses', '/functions/api/ait-assistant/responses.ts'],
   ['/api/mcp/status', '/functions/api/mcp/status.ts'],
   ['/api/mcp/disable', '/functions/api/mcp/disable.ts'],
   ['/api/mcp/tokens', '/functions/api/mcp/tokens/index.ts'],
@@ -110,7 +134,9 @@ const handle = async (req, res, next) => {
     const request = new Request(url, { method: req.method, headers: Object.entries(req.headers).filter(([name]) => !name.startsWith(':')).flatMap(([name, value]) => Array.isArray(value) ? value.map(item => [name, item]) : value === undefined ? [] : [[name, value]]), ...(chunks.length ? { body: Buffer.concat(chunks), duplex: 'half' } : {}) })
     if (url.pathname === '/__fixtures/new' && req.method === 'POST') {
       const id = randomUUID()
-      fixtures.set(id, new SqliteD1())
+      const db = new SqliteD1()
+      if (url.searchParams.get('ait') === '1') assistantFixtures.add(db)
+      fixtures.set(id, db)
       return send(Response.json({ ok: true }, { headers: { 'Set-Cookie': `e2e_fixture=${id}; Path=/; HttpOnly; SameSite=Lax` } }), res)
     }
     const id = request.headers.get('Cookie')?.match(/(?:^|;\s*)e2e_fixture=([^;]+)/)?.[1]
@@ -138,7 +164,10 @@ const handle = async (req, res, next) => {
     const module = await ssr.ssrLoadModule(modulePath)
     const handler = module[`onRequest${req.method[0]}${req.method.slice(1).toLowerCase()}`]
     if (!handler) return send(new Response('Method not allowed', { status: 405 }), res)
-    return send(await handler({ request, env, params: tokenId ? { id: tokenId } : {} }), res)
+    const pending = []
+    const response = await handler({ request, env, params: tokenId ? { id: tokenId } : {}, waitUntil: promise => pending.push(promise) })
+    await send(response, res)
+    await Promise.allSettled(pending)
   } catch (error) {
     console.error(error)
     return send(Response.json({ error: 'Browser fixture handler failed' }, { status: 500 }), res)

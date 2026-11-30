@@ -1,5 +1,6 @@
 import { expect, test, type Page } from 'playwright/test'
 import { writeNotebookAttribution } from '../../src/lib/oneDriveBlame'
+import { waitForPersistedContent } from './helpers/persisted'
 
 test.use({ serviceWorkers: 'block' })
 
@@ -97,6 +98,8 @@ const connectWorkspaces = async (page: Page) => {
   await page.getByRole('button', { name: 'Connect Team OneDrive' }).click()
   await expect(page).toHaveURL(/\/settings$/)
   await expect(page.locator('#settings-sync').getByRole('button', { name: /^Team/ })).toContainText('OneDrive')
+  // Keep the new connection's first sync alive while leaving Settings.
+  await page.getByRole('link', { name: 'Back', exact: true }).click()
 }
 
 test('switching between two connected OneDrive workspaces', async ({ page }, testInfo) => {
@@ -111,7 +114,6 @@ test('switching between two connected OneDrive workspaces', async ({ page }, tes
   await routeOneDrive(page, graphCalls, remote)
   await connectWorkspaces(page)
 
-  await page.goto('/')
   await expect(page.locator('.cm-content').filter({ hasText: 'Team note on 2026-11-24' })).toBeVisible({ timeout: 20000 })
   await page.waitForTimeout(3000)
   const results: string[] = []
@@ -226,7 +228,6 @@ test('All shows Team authors on demand after switching from Personal', async ({ 
     }
     await expect(chooser).toHaveAccessibleName(`Change workspace · ${name}`)
   }
-  await page.goto('/')
   await expect(page.getByText('Team note on 2026-11-24', { exact: true })).toBeVisible()
   await switchTo('Personal', 'p')
   await expect(page.getByText('Personal note on 2026-11-24', { exact: true })).toBeVisible()
@@ -262,4 +263,52 @@ test('All shows Team authors on demand after switching from Personal', async ({ 
   if (isMobile) await closeMobileMenu()
   await expect(teamAuthor).toHaveCount(0)
   await switchTo('Team', 't')
+})
+
+test('AIT Assistant uses the approved OneDrive session and asks before sending Personal context', async ({ page, isMobile }) => {
+  await page.goto('/settings')
+  await expect(page.getByRole('heading', { name: /^(Workspaces|Cloud sync)$/ })).toBeVisible()
+  test.skip(await page.getByRole('heading', { name: 'Workspaces', exact: true }).count() === 0, 'Single-notebook build')
+  const assistantSettings = page.locator('#settings-ai')
+  expect((await page.request.post('/__fixtures/new?ait=1')).ok()).toBe(true)
+  await routeOneDrive(page, [], { sockets: new Map(), edits: new Map(), hold: null })
+  await page.goto('/')
+  await page.getByRole('button', { name: /Start Today$/ })[isMobile ? 'tap' : 'click']()
+  const personalNote = page.locator('.cm-content[contenteditable="true"]').first()
+  await personalNote.fill('Synthetic Personal note for the assistant')
+  await personalNote.blur()
+  await waitForPersistedContent(page, saved => saved.days.some(day => day.content_md.includes('Synthetic Personal note')))
+  await page.goto('/settings')
+  await page.locator('#settings-sync').getByRole('button', { name: /^OneDrive / }).click()
+  await page.getByRole('button', { name: 'Connect OneDrive', exact: true }).click()
+  await expect(page).toHaveURL(/\/settings$/)
+  const assistant = assistantSettings.getByRole('button', { name: 'AIT Assistant Ready' })
+  await expect(assistant).toBeVisible()
+  await assistant[isMobile ? 'tap' : 'click']()
+  await expect(assistantSettings.getByText('gpt-6.1-terra', { exact: true })).toBeVisible()
+  await expect(assistantSettings.getByRole('button', { name: 'Use AIT Assistant', exact: true })).toHaveCount(0)
+  if (isMobile) {
+    await page.setViewportSize({ width: 320, height: 650 })
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320)
+  }
+
+  await page.goto('/')
+  await expect(page.locator('.cm-content').first()).toBeVisible()
+  if (!isMobile) await page.getByRole('button', { name: 'Chat', exact: true }).click()
+  const composer = page.getByPlaceholder('Ask Rivolo')
+  await composer.fill('Summarize my notebook')
+  const send = () => page.getByRole('button', { name: 'Send', exact: true })[isMobile ? 'tap' : 'click']()
+  const requests: string[] = []
+  page.on('request', request => { if (request.url().endsWith('/api/ait-assistant/responses')) requests.push(request.headers().authorization ?? '') })
+  page.once('dialog', async (dialog) => {
+    expect(dialog.message()).toContain('Personal notes')
+    await dialog.dismiss()
+  })
+  await send()
+  await expect(composer).toHaveValue('Summarize my notebook')
+  expect(requests).toEqual([])
+  page.once('dialog', dialog => dialog.accept())
+  await send()
+  await expect(page.getByText('AIT fixture answer.', { exact: true })).toBeVisible()
+  expect(requests).toEqual([''])
 })

@@ -39,6 +39,10 @@ export type LlmSecrets = Partial<Record<LlmProviderId, { apiKey?: string }>>
 
 export type ActiveLlmConfig =
   | {
+      provider: 'ait-assistant'
+      model: string
+    }
+  | {
       provider: 'gemini'
       model: string
       apiKey?: string
@@ -273,6 +277,7 @@ export const resolveActiveLlmConfig = (
 }
 
 export const validateActiveLlmConfig = (config: ActiveLlmConfig): string | null => {
+  if (config.provider === 'ait-assistant') return config.model ? null : 'AIT Assistant is unavailable.'
   const registry = LLM_PROVIDER_REGISTRY[config.provider]
   if (!config.model.trim()) {
     return `${registry.label} requires a model ID.`

@@ -42,13 +42,16 @@ export default function Privacy() {
           <p>
             <span className="font-semibold text-slate-700">C) Optional AI feature</span>
             <br />
-            If you invoke an AI feature, your browser sends your prompt and relevant notes context directly to the
+            With a custom AI provider, your browser sends your prompt and relevant notes context directly to the
             provider you selected: Google Gemini, Anthropic, OpenAI, or an OpenAI-compatible endpoint you configured.
             If enabled and supported, the selected provider may also process a native web-search request. Rivolo does
             not automatically send the request to a fallback provider. The request includes the locally stored
             credential needed to authenticate with that provider; Anthropic requests also use Anthropic's required
             direct-browser access opt-in header.
           </p>
+          <p>When you use AIT Assistant, AIT’s Cloudflare service sends your prompt and relevant notes context to OpenAI.
+            The service verifies your Microsoft account and records daily request counts to enforce usage limits.
+            Rivolo asks before sending Personal context the first time on this browser.</p>
           <p>
             <span className="font-semibold text-slate-700">D) Optional cloud sync</span>
             <br />
