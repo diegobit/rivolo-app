@@ -5,7 +5,7 @@ export type AitAssistantEnv = {
   AIT_OPENAI_API_KEY?: string
   AIT_OPENAI_MODEL?: string
   AIT_ASSISTANT_ORIGINS?: string
-  AIT_ASSISTANT_ACCOUNT_IDS?: string
+  AIT_ASSISTANT_EMAIL_DOMAIN?: string
   ONEDRIVE_TOKEN_ENCRYPTION_KEY?: string
   MCP_DB?: D1Database
 }
@@ -17,27 +17,38 @@ export const aitAssistantConfig = (request: Request, env: AitAssistantEnv) => {
   const { origin, protocol } = new URL(request.url)
   const key = env.AIT_OPENAI_API_KEY?.trim()
   const encryptionKey = env.ONEDRIVE_TOKEN_ENCRYPTION_KEY
-  const accounts = new Set(split(env.AIT_ASSISTANT_ACCOUNT_IDS))
-  if ((!key || !encryptionKey || !env.MCP_DB || !accounts.size) ||
+  const domain = env.AIT_ASSISTANT_EMAIL_DOMAIN?.trim().toLowerCase()
+  if ((!key || !encryptionKey || !env.MCP_DB || !domain) ||
       !split(env.AIT_ASSISTANT_ORIGINS).includes(origin) ||
       (protocol !== 'https:' && new URL(origin).hostname !== 'localhost')) return null
   const cookie: CookieConfig = {
     name: 'rivolo_ait_assistant', path: '/api/ait-assistant',
-    secret: `${encryptionKey}\nait-assistant-session-v1`, maxAgeSeconds: ASSISTANT_SESSION_SECONDS,
+    secret: `${encryptionKey}\nait-assistant-session-v2`, maxAgeSeconds: ASSISTANT_SESSION_SECONDS,
   }
-  return { key, model: env.AIT_OPENAI_MODEL?.trim() || 'gpt-6.1-terra', accounts, cookie, db: env.MCP_DB, origin }
+  return { key, model: env.AIT_OPENAI_MODEL?.trim() || 'gpt-6.1-terra', domain, cookie, db: env.MCP_DB, origin }
 }
 
 type Config = NonNullable<ReturnType<typeof aitAssistantConfig>>
-type Session = { id: string; expiresAt: number; origin: string }
+type Session = { id: string; expiresAt: number; origin: string; domain: string }
 
 export const authorizeAitAssistant = async (request: Request, env: AitAssistantEnv, accessToken: string) => {
   const config = aitAssistantConfig(request, env)
   if (!config) return null
-  const { accountId } = await fetchOneDriveAccount(accessToken, AbortSignal.timeout(4_000))
-  if (!config.accounts.has(accountId)) return null
+  const signal = AbortSignal.timeout(4_000)
+  const { accountId, email } = await fetchOneDriveAccount(accessToken, signal)
+  if (email?.split('@')[1]?.toLowerCase() !== config.domain) return null
+
+  // Graph supplies the email and identifies the domains verified in the
+  // tenant for this same access token. A matching mail field alone is mutable.
+  const organization = await fetch('https://graph.microsoft.com/v1.0/organization?$select=verifiedDomains', {
+    headers: { Authorization: `Bearer ${accessToken}` }, signal,
+  })
+  if (!organization.ok) return null
+  const { value } = await organization.json() as { value?: { verifiedDomains?: { name?: string }[] }[] }
+  const verified = value?.some((entry) => entry.verifiedDomains?.some((domain) => domain.name?.toLowerCase() === config.domain))
+  if (!verified) return null
   const expiresAt = Date.now() + ASSISTANT_SESSION_SECONDS * 1000
-  return createTokenCookieHeader(request, config.cookie, JSON.stringify({ id: accountId, expiresAt, origin: config.origin }))
+  return createTokenCookieHeader(request, config.cookie, JSON.stringify({ id: accountId, expiresAt, origin: config.origin, domain: config.domain }))
 }
 
 export const assistantError = (status: number, message: string) =>
@@ -49,8 +60,8 @@ export const readAssistantSession = async (request: Request, config: Config): Pr
   try {
     const session = JSON.parse(sealed) as Partial<Session>
     if (typeof session.id !== 'string' || typeof session.expiresAt !== 'number' ||
-        session.expiresAt <= Date.now() || session.origin !== config.origin || !config.accounts.has(session.id)) return null
-    return { id: session.id, expiresAt: session.expiresAt, origin: config.origin }
+        session.expiresAt <= Date.now() || session.origin !== config.origin || session.domain !== config.domain) return null
+    return { id: session.id, expiresAt: session.expiresAt, origin: config.origin, domain: config.domain }
   } catch {
     return null
   }

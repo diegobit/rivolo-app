@@ -8,7 +8,7 @@ export const onRequestPost: PagesFunction<AitAssistantEnv> = async (context) => 
   if (!config) return assistantError(404, 'AIT Assistant is unavailable on this deployment.')
   if (validateMutationRequest(request, [])) return assistantError(403, 'Origin is not allowed.')
   const session = await readAssistantSession(request, config)
-  if (!session) return assistantError(401, 'Connect OneDrive with your approved AIT account.')
+  if (!session) return assistantError(401, 'Connect OneDrive with your AIT work email.')
   const input = await readAssistantRequest(request).catch(() => null)
   if (!input) return assistantError(400, 'The request is invalid or too large. Try starting a new chat.')
   const release = await reserveAssistantRequest(config.db, session.id).catch(() => undefined)

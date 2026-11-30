@@ -11,9 +11,10 @@ import { SqliteD1, closeTestDatabases } from './helpers/d1'
 const origin = 'https://rivolo.aitlab.test'
 const key = 'fixture-cloudflare-key'
 const account = 'approved-microsoft-account'
+const domain = 'aitechnologies.it'
 const environment = (db = new SqliteD1()) => ({
   MCP_DB: db, AIT_OPENAI_API_KEY: key, AIT_OPENAI_MODEL: 'gpt-6.1-terra',
-  AIT_ASSISTANT_ORIGINS: origin, AIT_ASSISTANT_ACCOUNT_IDS: account, ONEDRIVE_TOKEN_ENCRYPTION_KEY: 'test-encryption-key',
+  AIT_ASSISTANT_ORIGINS: origin, AIT_ASSISTANT_EMAIL_DOMAIN: domain, ONEDRIVE_TOKEN_ENCRYPTION_KEY: 'test-encryption-key',
   ONEDRIVE_CLIENT_ID: 'fixture-client', ONEDRIVE_CLIENT_SECRET: 'fixture-client-secret',
 })
 const request = (path: string, { cookie = '', token = '', body, from = origin, host = origin }:
@@ -34,8 +35,8 @@ const microsoftToken = (init: RequestInit | undefined) => {
   const grant = new URLSearchParams(String(init?.body)).get('refresh_token')
   return Response.json({ access_token: grant, refresh_token: grant, expires_in: 3600 })
 }
-const makeSession = async (env: ReturnType<typeof environment>) => {
-  const response = await refreshFixture(env, 'verified-graph-token')
+const makeSession = async (env: ReturnType<typeof environment>, grant = 'verified-graph-token') => {
+  const response = await refreshFixture(env, grant)
   expect(response.status).toBe(200)
   const header = response.headers.getSetCookie().find(value => value.startsWith('rivolo_ait_assistant='))!
   expect(header).toContain('Path=/api/ait-assistant; HttpOnly; SameSite=Strict; Secure')
@@ -45,29 +46,40 @@ const makeSession = async (env: ReturnType<typeof environment>) => {
 
 afterEach(() => { vi.unstubAllGlobals(); closeTestDatabases() })
 
-it('gives a session only to the approved account verified by Microsoft', async () => {
+it('gives sessions to company email addresses in a tenant that verified the domain', async () => {
   const env = environment()
   const fetch = vi.fn(async (url: string, init?: RequestInit) => {
     if (url.startsWith('https://login.microsoftonline.com/')) return microsoftToken(init)
-    expect(url).toContain('https://graph.microsoft.com/v1.0/me?')
+    const graph = new URL(url)
+    const token = new Headers(init?.headers).get('Authorization')?.slice('Bearer '.length)
+    expect(graph.origin).toBe('https://graph.microsoft.com')
+    if (graph.pathname === '/v1.0/organization') {
+      expect(graph.searchParams.get('$select')).toBe('verifiedDomains')
+      if (token === 'denied-organization-token') return Response.json({}, { status: 403 })
+      return Response.json({ value: [{ verifiedDomains: [{ name: token === 'unverified-domain-token' ? 'other.example' : domain }] }] })
+    }
+    expect(graph.pathname).toBe('/v1.0/me')
     return Response.json({
-      id: new Headers(init?.headers).get('Authorization') === 'Bearer verified-graph-token' ? account : 'another-account',
-      mail: 'same-name@aitlab.test',
+      id: token === 'verified-graph-token' ? account : 'another-account',
+      mail: token === 'outside-email-token' ? `same-name@${domain}.example` : 'Same-Name@AITechnologies.it',
     })
   })
   vi.stubGlobal('fetch', fetch)
   expect((await refresh(attach(request('onedrive/token', { token: 'verified-graph-token' }), env)) as Response).status).toBe(401)
-  const rejected = await refreshFixture(env, 'other-graph-token')
-  expect(rejected.status).toBe(200)
-  expect(rejected.headers.getSetCookie().some(value => value.startsWith('rivolo_ait_assistant='))).toBe(false)
+  for (const grant of ['outside-email-token', 'unverified-domain-token', 'denied-organization-token']) {
+    const rejected = await refreshFixture(env, grant)
+    expect(rejected.status).toBe(200)
+    expect(rejected.headers.getSetCookie().some(value => value.startsWith('rivolo_ait_assistant='))).toBe(false)
+  }
   const cookie = await makeSession(env)
+  await makeSession(env, 'another-company-user-token')
   const ready = await status(attach(new Request(`${origin}/api/ait-assistant/status`, { headers: { Cookie: cookie } }), env)) as Response
   expect(await ready.json()).toMatchObject({ model: 'gpt-6.1-terra', expiresAt: expect.any(Number) })
   const revoked = await respond(attach(request('ait-assistant/responses', { cookie, body: talk }), {
-    ...env, AIT_ASSISTANT_ACCOUNT_IDS: 'different-approved-account',
+    ...env, AIT_ASSISTANT_EMAIL_DOMAIN: 'different-company.example',
   })) as Response
   expect(revoked.status).toBe(401)
-  expect(fetch).toHaveBeenCalledTimes(4)
+  expect(fetch.mock.calls.filter(([url]) => url.includes('/v1.0/organization'))).toHaveLength(4)
 })
 
 it('pins the upstream request and rejects unapproved origins, inputs and simultaneous requests', async () => {
@@ -76,7 +88,8 @@ it('pins the upstream request and rejects unapproved origins, inputs and simulta
   let upstreamCalls = 0
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url.startsWith('https://login.microsoftonline.com/')) return microsoftToken(init)
-    if (url.startsWith('https://graph.microsoft.com/')) return Response.json({ id: account })
+    if (url.startsWith('https://graph.microsoft.com/v1.0/me?')) return Response.json({ id: account, mail: `user@${domain}` })
+    if (url.startsWith('https://graph.microsoft.com/v1.0/organization?')) return Response.json({ value: [{ verifiedDomains: [{ name: domain }] }] })
     expect(url).toBe('https://api.openai.com/v1/responses')
     expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${key}`)
     upstreamCalls++

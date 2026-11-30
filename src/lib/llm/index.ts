@@ -145,7 +145,7 @@ export const normalizeProviderError = (
   }
 
   if (status === 401 || status === 403) {
-    if (config.provider === 'ait-assistant') return 'Connect OneDrive with your approved AIT account to use AIT Assistant.'
+    if (config.provider === 'ait-assistant') return 'Connect OneDrive with your AIT work email to use AIT Assistant.'
     if (allowWebSearch && /web.?search|search tool|organization|permission|not enabled/.test(diagnosticText)) {
       return `Web search is not enabled for this ${providerLabel} account or organization.`
     }

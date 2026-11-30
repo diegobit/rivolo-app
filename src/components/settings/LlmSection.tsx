@@ -118,7 +118,7 @@ export default function LlmSection({
         >
           {aitAssistant.ready ? <p className="break-words text-sm text-[var(--theme-text-soft)]">{aitAssistant.model}</p>
             : <a className="inline-flex min-h-11 items-center text-sm font-medium text-[var(--theme-accent-text)] underline" href="#settings-sync">
-              Connect OneDrive with your approved AIT account
+              Connect OneDrive with your AIT work email
             </a>}
           {status && <p role="status" className="text-sm text-[var(--theme-text-soft)]">{status.message}</p>}
           {!aitAssistant.active && aitAssistant.ready && <button

@@ -20,7 +20,7 @@ const envFor = db => ({
   MCP_DB: db,
   ...(assistantFixtures.has(db) ? {
     AIT_ASSISTANT_ORIGINS: origin,
-    AIT_ASSISTANT_ACCOUNT_IDS: 'browser-onedrive-account',
+    AIT_ASSISTANT_EMAIL_DOMAIN: 'aitechnologies.it',
     AIT_OPENAI_API_KEY: 'fixture-ait-openai-secret',
   } : {}),
   DROPBOX_CLIENT_ID: 'browser-fixture-client',
@@ -56,7 +56,8 @@ const providerFetch = async (input, init) => {
   }
   if (url.origin === 'https://graph.microsoft.com') {
     if (request.headers.get('Authorization') !== 'Bearer fixture-onedrive-access') throw new Error('Unexpected Microsoft bearer')
-    if (url.pathname === '/v1.0/me') return Response.json({ id: 'browser-onedrive-account', displayName: 'Ari Fixture' })
+    if (url.pathname === '/v1.0/me') return Response.json({ id: 'browser-onedrive-account', displayName: 'Ari Fixture', mail: 'ari@aitechnologies.it' })
+    if (url.pathname === '/v1.0/organization') return Response.json({ value: [{ verifiedDomains: [{ name: 'aitechnologies.it' }] }] })
     if (url.pathname === '/v1.0/drives/fixture-drive/items/fixture-folder') {
       return Response.json({ id: 'fixture-folder', name: 'Agent test notebook', folder: {}, parentReference: { driveId: 'fixture-drive', id: 'root' } })
     }

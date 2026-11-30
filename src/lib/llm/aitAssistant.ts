@@ -72,7 +72,7 @@ export const fetchAitAssistant: typeof fetch = async (input, init) => {
   const status = useAitAssistantStore.getState()
   const session = isCurrent(status) ? status : await refreshAssistant()
   if (!isCurrent(session)) {
-    return Response.json({ error: { message: 'Connect OneDrive with your approved AIT account.' } }, { status: 401 })
+    return Response.json({ error: { message: 'Connect OneDrive with your AIT work email.' } }, { status: 401 })
   }
   const headers = new Headers(init?.headers)
   headers.delete('Authorization')
