@@ -3,7 +3,7 @@ import { jsonResponse } from '../../_lib/tokenCookie'
 
 export const onRequestGet: PagesFunction<AitAssistantEnv> = async ({ request, env }) => {
   const config = aitAssistantConfig(request, env)
-  if (!config) return jsonResponse({ model: null, expiresAt: null })
+  if (!config) return jsonResponse({ model: null, models: [], expiresAt: null })
   const session = await readAssistantSession(request, config)
-  return jsonResponse({ model: config.model, expiresAt: session?.expiresAt ?? null })
+  return jsonResponse({ model: config.model, models: config.models, expiresAt: session?.expiresAt ?? null })
 }

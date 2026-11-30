@@ -62,7 +62,8 @@ In Cloudflare Workers & Pages, open the `rivolo-app` Pages project and go to **S
 | --- | --- |
 | `AIT_OPENAI_API_KEY` | An encrypted secret containing the OpenAI project key. Use separate keys for Preview and Production. |
 | `AIT_ASSISTANT_EMAIL_DOMAIN` | The company email domain. The checked-in Pages configuration sets `aitechnologies.it` for Preview and Production. |
-| `AIT_OPENAI_MODEL` | The managed model. The checked-in Pages configuration sets `gpt-6.1-terra`. |
+| `AIT_OPENAI_MODEL` | The default managed model. The checked-in Pages configuration sets `gpt-6.1-terra`. |
+| `AIT_OPENAI_MODELS` | Comma-separated models available in AIT Assistant settings. The default is always included. Preview and Production offer Terra and Sol. |
 
 Apply migration `0007_ait_assistant_usage.sql` to the environment’s `MCP_DB` before enabling the secret. For the Preview database, run the following command.
 

@@ -4,10 +4,11 @@ import { fixedWorkspacesEnabled } from '../deploymentPolicy'
 import { workspaceIdForRole } from '../workspaceRegistry'
 import { getWorkspaceProviders, useWorkspaceStore } from '../workspaceRuntime'
 import { useSyncStore } from '../../store/useSyncStore'
+import { describeAitAssistantModel, type AitAssistantModel } from './aitAssistantModels'
 
 export type AitAssistantChoice = 'managed' | 'custom' | null
-type AssistantStatus = { model: string | null; expiresAt: number | null }
-export const useAitAssistantStore = create<AssistantStatus>(() => ({ model: null, expiresAt: null }))
+type AssistantStatus = { model: string | null; models: AitAssistantModel[]; expiresAt: number | null }
+export const useAitAssistantStore = create<AssistantStatus>(() => ({ model: null, models: [], expiresAt: null }))
 
 const isCurrent = (state: AssistantStatus) => Boolean(state.model && state.expiresAt && state.expiresAt > Date.now() + 30_000)
 const csrfHeaders = { 'X-Requested-With': 'XmlHttpRequest' }
@@ -15,7 +16,10 @@ let loading: Promise<AssistantStatus> | null = null
 
 const readStatus = async () => {
   const response = await fetch('/api/ait-assistant/status', { cache: 'no-store' })
-  return response.ok ? await response.json() as AssistantStatus : useAitAssistantStore.getState()
+  if (!response.ok) return useAitAssistantStore.getState()
+  const { model, models, expiresAt } = await response.json() as AssistantStatus
+  const legacyModels = model ? [{ ...describeAitAssistantModel(model), efforts: [] }] : []
+  return { model, models: models ?? legacyModels, expiresAt }
 }
 
 const refreshAssistant = () => {
@@ -79,6 +83,7 @@ export const fetchAitAssistant: typeof fetch = async (input, init) => {
   headers.set('X-Requested-With', csrfHeaders['X-Requested-With'])
   const response = await fetch(input, { ...init, headers, credentials: 'same-origin' })
   if (response.status === 401) useAitAssistantStore.setState({ expiresAt: null })
+  if (response.status === 422) void refreshAssistant()
   return response
 }
 

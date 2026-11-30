@@ -14,6 +14,7 @@ const account = 'approved-microsoft-account'
 const domain = 'aitechnologies.it'
 const environment = (db = new SqliteD1()) => ({
   MCP_DB: db, AIT_OPENAI_API_KEY: key, AIT_OPENAI_MODEL: 'gpt-6.1-terra',
+  AIT_OPENAI_MODELS: 'gpt-6.2-sol',
   AIT_ASSISTANT_ORIGINS: origin, AIT_ASSISTANT_EMAIL_DOMAIN: domain, ONEDRIVE_TOKEN_ENCRYPTION_KEY: 'test-encryption-key',
   ONEDRIVE_CLIENT_ID: 'fixture-client', ONEDRIVE_CLIENT_SECRET: 'fixture-client-secret',
 })
@@ -74,7 +75,11 @@ it('gives sessions to company email addresses in a tenant that verified the doma
   const cookie = await makeSession(env)
   await makeSession(env, 'another-company-user-token')
   const ready = await status(attach(new Request(`${origin}/api/ait-assistant/status`, { headers: { Cookie: cookie } }), env)) as Response
-  expect(await ready.json()).toMatchObject({ model: 'gpt-6.1-terra', expiresAt: expect.any(Number) })
+  expect(await ready.json()).toMatchObject({
+    model: 'gpt-6.1-terra',
+    models: [{ id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra' }, { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol' }],
+    expiresAt: expect.any(Number),
+  })
   const revoked = await respond(attach(request('ait-assistant/responses', { cookie, body: talk }), {
     ...env, AIT_ASSISTANT_EMAIL_DOMAIN: 'different-company.example',
   })) as Response
@@ -82,7 +87,7 @@ it('gives sessions to company email addresses in a tenant that verified the doma
   expect(fetch.mock.calls.filter(([url]) => url.includes('/v1.0/organization'))).toHaveLength(4)
 })
 
-it('pins the upstream request and rejects unapproved origins, inputs and simultaneous requests', async () => {
+it('allows only deployed models and supported thinking, with server-owned credentials and limits', async () => {
   const env = environment()
   let upstreamBody: unknown
   let upstreamCalls = 0
@@ -93,9 +98,12 @@ it('pins the upstream request and rejects unapproved origins, inputs and simulta
     expect(url).toBe('https://api.openai.com/v1/responses')
     expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${key}`)
     upstreamCalls++
-    upstreamBody = JSON.parse(String(init?.body))
+    const body = JSON.parse(String(init?.body))
+    upstreamBody = body
     // Let the test hold the response open to exercise the per-account lease.
-    return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode('data: fixture\n\n')) } }))
+    return body.stream
+      ? new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode('data: fixture\n\n')) } }))
+      : Response.json({ output: [] })
   }))
   const cookie = await makeSession(env)
   const run = async (args: Parameters<typeof request>[1], promises?: Promise<unknown>[]) =>
@@ -104,19 +112,30 @@ it('pins the upstream request and rejects unapproved origins, inputs and simulta
   expect((await run({ cookie, from: 'https://other.example' })).status).toBe(403)
   expect((await run({ cookie, host: 'https://unlisted.example' })).status).toBe(404)
   expect((await run({ cookie, body: { input: [{ role: 'user', content: 'x'.repeat(200_000) }] } })).status).toBe(400)
+  expect((await run({ cookie, body: { ...talk, model: 'different' } })).status).toBe(422)
+  expect((await run({ cookie, body: { ...talk, model: 'gpt-6.2-sol', reasoning: { effort: 'none' } } })).status).toBe(422)
   expect(upstreamCalls).toBe(0)
+  expect(env.MCP_DB.get('SELECT requests FROM ait_assistant_usage')).toBeUndefined()
   const tasks: Promise<unknown>[] = []
-  const answer = await run({ cookie, body: { ...talk, model: 'different', max_output_tokens: 50000, stream: true,
+  const answer = await run({ cookie, body: { ...talk, model: 'gpt-6.2-sol', reasoning: { effort: 'low', mode: 'pro' },
+    max_output_tokens: 50000, stream: true,
     tools: [{ type: 'web_search' }, { type: 'computer_use' }] } }, tasks)
   expect(answer.status).toBe(200)
   expect(answer.headers.get('Cache-Control')).toBe('no-store')
-  expect(upstreamBody).toMatchObject({ model: 'gpt-6.1-terra', max_output_tokens: 2048, store: false, stream: true,
+  expect(upstreamBody).toMatchObject({ model: 'gpt-6.2-sol', max_output_tokens: 2048, store: false, stream: true,
     tools: [{ type: 'web_search' }], input: [{ role: 'developer', content: 'Be brief.' }, { role: 'user', content: 'Hello' }] })
+  expect(upstreamBody).toHaveProperty('reasoning', { effort: 'low' })
   expect((await run({ cookie })).status).toBe(429)
   expect(upstreamCalls).toBe(1)
   await answer.body?.cancel()
   await Promise.all(tasks)
   expect(env.MCP_DB.get('SELECT requests, lease FROM ait_assistant_usage')).toEqual({ requests: 1, lease: null })
+  const defaults = await run({ cookie }, tasks)
+  expect(defaults.status).toBe(200)
+  expect(upstreamBody).toMatchObject({ model: 'gpt-6.1-terra' })
+  expect(upstreamBody).not.toHaveProperty('reasoning')
+  await defaults.text()
+  await Promise.all(tasks)
 })
 
 it('reserves the last allowed request atomically and enforces the deployment limit', async () => {

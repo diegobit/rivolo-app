@@ -56,6 +56,7 @@ import { MatchedLineResultList, type MatchedLineResultItem } from './timeline/Ma
 import { useSettingsStore } from '../store/useSettingsStore'
 import { resolveActiveLlmConfig, type ActiveLlmConfig } from '../lib/llm/types'
 import { aitAssistantSelected, useAitAssistantStore } from '../lib/llm/aitAssistant'
+import { resolveAitAssistantOptions } from '../lib/llm/aitAssistantModels'
 import { isProviderReady } from '../lib/llm/readiness'
 import { useSyncStore } from '../store/useSyncStore'
 import { useDaysStore } from '../store/useDaysStore'
@@ -557,6 +558,7 @@ export default function Timeline() {
   const llmSecrets = useSettingsStore((state) => state.llmSecrets)
   const aitAssistant = useAitAssistantStore()
   const aitAssistantChoice = useSettingsStore((state) => state.aitAssistantChoice)
+  const aitAssistantOptions = useSettingsStore((state) => state.aitAssistantOptions)
   const allowWebSearch = useSettingsStore((state) => state.allowWebSearch)
   const aiLanguage = useSettingsStore((state) => state.aiLanguage)
   const autocorrection = useSettingsStore((state) => state.autocorrection)
@@ -565,11 +567,11 @@ export default function Timeline() {
   const monospaceFont = useSettingsStore((state) => state.monospaceFont)
   const managedModel = aitAssistantSelected(aitAssistant, aitAssistantChoice,
     isProviderReady(llmProvider, llmProviderSettings, llmSecrets)) ? aitAssistant.model : null
-  const activeLlmConfig = useMemo<ActiveLlmConfig>(
-    () => managedModel ? { provider: 'ait-assistant', model: managedModel }
-      : resolveActiveLlmConfig(llmProvider, llmProviderSettings, llmSecrets),
-    [managedModel, llmProvider, llmProviderSettings, llmSecrets],
-  )
+  const activeLlmConfig = useMemo<ActiveLlmConfig>(() => {
+    if (!managedModel) return resolveActiveLlmConfig(llmProvider, llmProviderSettings, llmSecrets)
+    const { model, thinking } = resolveAitAssistantOptions(managedModel, aitAssistant.models, aitAssistantOptions)
+    return { provider: 'ait-assistant', model: model.id, reasoningEffort: thinking === 'default' ? undefined : thinking }
+  }, [managedModel, aitAssistant.models, aitAssistantOptions, llmProvider, llmProviderSettings, llmSecrets])
   const loadSyncState = useSyncStore((state) => state.loadState)
   const syncStatus = useSyncStore((state) => state.status)
   const mode = useUIStore((state) => state.mode)

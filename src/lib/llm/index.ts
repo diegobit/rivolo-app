@@ -39,6 +39,7 @@ const createProviderRequest = (
     return {
       model: openai.responses(config.model),
       tools: allowWebSearch ? { web_search: openai.tools.webSearch() } : undefined,
+      providerOptions: config.reasoningEffort ? { openai: { reasoningEffort: config.reasoningEffort } } : undefined,
     }
   }
   if (config.provider === 'gemini') {
@@ -154,6 +155,10 @@ export const normalizeProviderError = (
 
   if (status === 404 || /model.+not found|unknown model|model_not_found/.test(diagnosticText)) {
     return `${providerLabel} model “${safeModelLabel(config.model)}” was not found or is unavailable.`
+  }
+
+  if (config.provider === 'ait-assistant' && status === 422) {
+    return 'AIT Assistant options changed. Check Model and Thinking in Settings, then try again.'
   }
 
   if (status === 429) {
