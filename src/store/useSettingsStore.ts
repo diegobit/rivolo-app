@@ -113,7 +113,7 @@ const knownNativeDefaultModels: Record<NativeLlmProviderId, string[]> = {
   // When changing a native default model, keep the previous default here for one release.
   gemini: [DEFAULT_LLM_PROVIDER_SETTINGS.gemini.model],
   anthropic: [DEFAULT_LLM_PROVIDER_SETTINGS.anthropic.model],
-  openai: [DEFAULT_LLM_PROVIDER_SETTINGS.openai.model],
+  openai: [DEFAULT_LLM_PROVIDER_SETTINGS.openai.model, 'gpt-5.4-mini'],
 }
 
 const readStoredString = (value: unknown) => (typeof value === 'string' ? value.trim() : '')

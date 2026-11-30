@@ -352,6 +352,23 @@ describe('useSettingsStore theme preference', () => {
     })
   })
 
+  it.each([
+    [undefined, 'gpt-6.1-terra', 'default'],
+    ['default', 'gpt-6.1-terra', 'default'],
+    ['custom', 'gpt-5.4-mini', 'custom'],
+  ])('loads a previous OpenAI default with model source %s', async (modelSource, model, expectedSource) => {
+    mockLoadSettingsValues({}, {
+      'llm.providers': {
+        openai: { model: 'gpt-5.4-mini', modelSource, reasoning: { effort: 'low' } },
+      },
+    })
+
+    await useSettingsStore.getState().loadSettings()
+
+    expect(useSettingsStore.getState().providerSettings.openai).toEqual({ model, reasoning: { effort: 'low' } })
+    expect(migratedProviders()).toMatchObject({ openai: { model, modelSource: expectedSource } })
+  })
+
   it('marks explicit native model edits as custom', async () => {
     settingsRepository.getJsonSetting.mockResolvedValue({
       gemini: {
