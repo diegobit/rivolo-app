@@ -132,9 +132,8 @@ export default function AppShell() {
   const launcherSpread = !isNarrowViewportMode
   const showDesktopShortcutsButton = isHome && !isNarrowViewportMode
   const personalShown = usePersonalWorkspaceShown()
-  // All is read-only and shows no line authors.
-  const showDesktopAuthorsButton = showDesktopShortcutsButton && (activeProvider === 'onedrive' || syncStatus.daily) &&
-    !personalShown && !isAllView && workspaceStatus !== 'loading' && workspaceStatus !== 'error'
+  const showDesktopAuthorsButton = showDesktopShortcutsButton && (isAllView ||
+    (!personalShown && (activeProvider === 'onedrive' || syncStatus.daily) && workspaceStatus !== 'loading' && workspaceStatus !== 'error'))
   const showDesktopThemeButton = !isNarrowViewportMode && location.pathname !== '/settings'
   const syncDirection = syncOperation === 'push' ? 'up' : 'down'
   const setupNotices = attentionLoaded

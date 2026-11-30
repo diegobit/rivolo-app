@@ -19,7 +19,7 @@ import { useSettingsStore } from '../../store/useSettingsStore'
 import { useSyncStore } from '../../store/useSyncStore'
 import { useUIStore } from '../../store/useUIStore'
 import SegmentedCapsule from '../SegmentedCapsule'
-import { usePersonalWorkspaceShown } from '../../lib/workspaceRuntime'
+import { usePersonalWorkspaceShown, useWorkspaceStore } from '../../lib/workspaceRuntime'
 
 type MobileMenuProps = {
   databaseStale: boolean
@@ -98,10 +98,14 @@ export default function MobileMenu({
   const updateThemePreference = useSettingsStore((state) => state.updateThemePreference)
   const mobileAuthors = useSettingsStore((state) => state.mobileAuthors)
   const personalShown = usePersonalWorkspaceShown()
+  const allShown = useWorkspaceStore((state) => state.status === 'ready' && state.view === 'all')
   const updateMobileAuthors = useSettingsStore((state) => state.updateMobileAuthors)
   const activeSyncProvider = useSyncStore((state) => state.activeProvider)
   const syncStatus = useSyncStore((state) => state.status)
-  const showAuthorsTile = !readOnlyView && !personalShown && (activeSyncProvider === 'onedrive' || syncStatus.daily)
+  const showAuthorsTile = allShown || (!readOnlyView && !personalShown && (activeSyncProvider === 'onedrive' || syncStatus.daily))
+  const tileColumns = readOnlyView
+    ? (showAuthorsTile ? 'grid-cols-3' : 'grid-cols-2')
+    : (showAuthorsTile ? 'grid-cols-4' : 'grid-cols-3')
   const syncOperation = useSyncStore((state) => state.syncOperation)
   const syncPushBlocked = useSyncStore((state) => state.syncAttention?.blocked ?? false)
   const [online, setOnline] = useState(() => navigator.onLine)
@@ -537,7 +541,7 @@ export default function MobileMenu({
               }}
             />}
 
-            <div className={`grid items-start gap-2 py-1 ${readOnlyView ? 'grid-cols-2' : showAuthorsTile ? 'grid-cols-4' : 'grid-cols-3'}`}>
+            <div className={`grid items-start gap-2 py-1 ${tileColumns}`}>
               {!readOnlyView && <button
                 type="button"
                 className={menuTileClass}
