@@ -1,9 +1,11 @@
 import { createTokenCookieHeader, jsonResponse, readStoredToken, type CookieConfig } from './tokenCookie'
 import { fetchOneDriveAccount } from './providerAccess'
+import { DEFAULT_AIT_ASSISTANT_MODEL, describeAitAssistantModel } from '../../src/lib/llm/aitAssistantModels'
 
 export type AitAssistantEnv = {
   AIT_OPENAI_API_KEY?: string
   AIT_OPENAI_MODEL?: string
+  AIT_OPENAI_MODELS?: string
   AIT_ASSISTANT_ORIGINS?: string
   AIT_ASSISTANT_EMAIL_DOMAIN?: string
   ONEDRIVE_TOKEN_ENCRYPTION_KEY?: string
@@ -25,7 +27,9 @@ export const aitAssistantConfig = (request: Request, env: AitAssistantEnv) => {
     name: 'rivolo_ait_assistant', path: '/api/ait-assistant',
     secret: `${encryptionKey}\nait-assistant-session-v2`, maxAgeSeconds: ASSISTANT_SESSION_SECONDS,
   }
-  return { key, model: env.AIT_OPENAI_MODEL?.trim() || 'gpt-6.1-terra', domain, cookie, db: env.MCP_DB, origin }
+  const model = env.AIT_OPENAI_MODEL?.trim() || DEFAULT_AIT_ASSISTANT_MODEL
+  const models = [...new Set([model, ...split(env.AIT_OPENAI_MODELS)])].map(describeAitAssistantModel)
+  return { key, model, models, domain, cookie, db: env.MCP_DB, origin }
 }
 
 type Config = NonNullable<ReturnType<typeof aitAssistantConfig>>
@@ -105,6 +109,8 @@ export const readAssistantRequest = async (request: Request) => {
   }
   return {
     input,
+    model: payload.model as unknown,
+    reasoningEffort: payload.reasoning?.effort as unknown,
     stream: payload.stream === true,
     search: Array.isArray(payload.tools) && payload.tools.some((tool: { type?: string } | null) => tool?.type === 'web_search'),
   }

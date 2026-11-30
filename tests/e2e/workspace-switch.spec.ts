@@ -265,7 +265,8 @@ test('All shows Team authors on demand after switching from Personal', async ({ 
   await switchTo('Team', 't')
 })
 
-test('AIT Assistant uses the approved OneDrive session and asks before sending Personal context', async ({ page, isMobile }) => {
+test('AIT Assistant saves model and thinking choices and asks before sending Personal context', async ({ page, isMobile }) => {
+  await page.emulateMedia({ colorScheme: 'dark' })
   await page.goto('/settings')
   await expect(page.getByRole('heading', { name: /^(Workspaces|Cloud sync)$/ })).toBeVisible()
   test.skip(await page.getByRole('heading', { name: 'Workspaces', exact: true }).count() === 0, 'Single-notebook build')
@@ -279,18 +280,55 @@ test('AIT Assistant uses the approved OneDrive session and asks before sending P
   await personalNote.blur()
   await waitForPersistedContent(page, saved => saved.days.some(day => day.content_md.includes('Synthetic Personal note')))
   await page.goto('/settings')
+  const assistant = assistantSettings.getByRole('button', { name: /^AIT Assistant/ })
+  const model = assistantSettings.getByRole('combobox', { name: 'Model', exact: true })
+  const thinking = assistantSettings.getByRole('combobox', { name: 'Thinking', exact: true })
+  const activate = isMobile ? 'tap' : 'click'
+  if (isMobile) await page.setViewportSize({ width: 320, height: 650 })
+  await expect(assistant).toContainText('Sign-in needed')
+  await assistant[activate]()
+  await expect(assistantSettings.getByRole('link', { name: 'Connect OneDrive with your AIT work email' })).toBeVisible()
+  await expect(model).toHaveCount(0)
   await page.locator('#settings-sync').getByRole('button', { name: /^OneDrive / }).click()
   await page.getByRole('button', { name: 'Connect OneDrive', exact: true }).click()
   await expect(page).toHaveURL(/\/settings$/)
-  const assistant = assistantSettings.getByRole('button', { name: 'AIT Assistant Ready' })
-  await expect(assistant).toBeVisible()
-  await assistant[isMobile ? 'tap' : 'click']()
-  await expect(assistantSettings.getByText('gpt-6.1-terra', { exact: true })).toBeVisible()
+  await expect(assistant).toContainText('GPT-6.1 Terra · Model default')
+  if (isMobile) {
+    await assistant.tap()
+  } else {
+    await assistant.focus()
+    await page.keyboard.press('Enter')
+    await page.keyboard.press('Tab')
+    await expect(model).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(thinking).toBeFocused()
+  }
+  await expect(model).toHaveValue('gpt-6.1-terra')
+  await expect(thinking).toHaveValue('default')
   await expect(assistantSettings.getByRole('button', { name: 'Use AIT Assistant', exact: true })).toHaveCount(0)
   if (isMobile) {
-    await page.setViewportSize({ width: 320, height: 650 })
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320)
+    const modelBounds = (await model.boundingBox())!
+    const thinkingBounds = (await thinking.boundingBox())!
+    expect(modelBounds.height).toBeGreaterThanOrEqual(44)
+    expect(thinkingBounds.height).toBeGreaterThanOrEqual(44)
+    expect(thinkingBounds.y).toBeGreaterThanOrEqual(modelBounds.y + modelBounds.height)
+    await thinking.tap()
   }
+
+  await thinking.selectOption('none')
+  await expect(assistant).toContainText('GPT-6.1 Terra · Off')
+  await model.selectOption('gpt-6.2-sol')
+  await expect(assistant).toContainText('GPT-6.2 Sol · Model default')
+  await expect(thinking.locator('option[value="none"]')).toHaveCount(0)
+  await thinking.selectOption('low')
+  await expect(assistant).toContainText('GPT-6.2 Sol · Low')
+
+  await page.reload()
+  await expect(assistant).toContainText('GPT-6.2 Sol · Low')
+  await assistant[activate]()
+  await expect(model).toHaveValue('gpt-6.2-sol')
+  await expect(thinking).toHaveValue('low')
 
   await page.goto('/')
   await expect(page.locator('.cm-content').first()).toBeVisible()
@@ -309,6 +347,6 @@ test('AIT Assistant uses the approved OneDrive session and asks before sending P
   expect(requests).toEqual([])
   page.once('dialog', dialog => dialog.accept())
   await send()
-  await expect(page.getByText('AIT fixture answer.', { exact: true })).toBeVisible()
+  await expect(page.getByText('AIT fixture answer from gpt-6.2-sol with low thinking.', { exact: true })).toBeVisible()
   expect(requests).toEqual([''])
 })

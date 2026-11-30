@@ -81,7 +81,9 @@ export default function Settings() {
   const llmSecrets = useSettingsStore((state) => state.llmSecrets)
   const aitAssistant = useAitAssistantStore()
   const aitAssistantChoice = useSettingsStore((state) => state.aitAssistantChoice)
+  const aitAssistantOptions = useSettingsStore((state) => state.aitAssistantOptions)
   const selectAitAssistant = useSettingsStore((state) => state.selectAitAssistant)
+  const saveAitAssistantOptions = useSettingsStore((state) => state.saveAitAssistantOptions)
   const directAssistantReady = isProviderReady(provider, providerSettings, llmSecrets)
   const managedAssistant = aitAssistantSelected(aitAssistant, aitAssistantChoice, directAssistantReady)
   const settingsError = useSettingsStore((state) => state.settingsError)
@@ -802,7 +804,10 @@ export default function Settings() {
         <LlmSection
           provider={provider}
           aitAssistant={aitAssistant.model ? {
-            model: aitAssistant.model,
+            defaultModel: aitAssistant.model,
+            models: aitAssistant.models,
+            options: aitAssistantOptions,
+            onSaveOptions: saveAitAssistantOptions,
             ready: Boolean(aitAssistant.expiresAt),
             active: managedAssistant,
             onSelect: () => selectAitAssistant('managed'),

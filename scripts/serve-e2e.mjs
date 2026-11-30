@@ -22,6 +22,7 @@ const envFor = db => ({
     AIT_ASSISTANT_ORIGINS: origin,
     AIT_ASSISTANT_EMAIL_DOMAIN: 'aitechnologies.it',
     AIT_OPENAI_API_KEY: 'fixture-ait-openai-secret',
+    AIT_OPENAI_MODELS: 'gpt-6.2-sol',
   } : {}),
   DROPBOX_CLIENT_ID: 'browser-fixture-client',
   DROPBOX_TOKEN_ENCRYPTION_KEY: key,
@@ -66,9 +67,9 @@ const providerFetch = async (input, init) => {
   if (url.href === 'https://api.openai.com/v1/responses') {
     if (request.headers.get('Authorization') !== 'Bearer fixture-ait-openai-secret') throw new Error('Missing fixture Pages secret')
     const body = await request.json()
-    if (body.model !== 'gpt-6.1-terra' || body.store !== false || !body.stream) throw new Error('Unexpected assistant request')
+    if (body.store !== false || !body.stream) throw new Error('Unexpected assistant request')
     const item = { type: 'message', id: 'msg_ait', role: 'assistant' }
-    const text = 'AIT fixture answer.'
+    const text = `AIT fixture answer from ${body.model} with ${body.reasoning?.effort ?? 'default'} thinking.`
     const events = [
       { type: 'response.created', response: { id: 'resp_ait', model: body.model, created_at: 1_790_000_000 } },
       { type: 'response.output_item.added', output_index: 0, item },

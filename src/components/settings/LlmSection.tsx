@@ -16,6 +16,13 @@ import {
 } from '../../lib/llm/types'
 import { isProviderReady } from '../../lib/llm/readiness'
 import {
+  AIT_THINKING_LABELS,
+  resolveAitAssistantOptions,
+  supportsAitReasoningEffort,
+  type AitAssistantModel,
+  type AitAssistantOptions,
+} from '../../lib/llm/aitAssistantModels'
+import {
   buttonDanger,
   buttonPrimary,
   buttonSecondary,
@@ -27,7 +34,7 @@ import SettingsToggle from './SettingsToggle'
 
 type LlmSectionProps = {
   provider: LlmProviderId
-  aitAssistant?: { model: string; ready: boolean; active: boolean; onSelect: () => Promise<void> }
+  aitAssistant?: AitAssistantSettings
   providerSettings: LlmProviderSettings
   llmSecrets: LlmSecrets
   aiLanguage: string
@@ -44,6 +51,16 @@ type LlmSectionProps = {
   onFollowLanguage: () => void
   onAiLanguageChange: (value: string) => void
   onAllowWebSearchChange: (enabled: boolean) => void | Promise<void>
+}
+
+type AitAssistantSettings = {
+  defaultModel: string
+  models: AitAssistantModel[]
+  options: AitAssistantOptions
+  ready: boolean
+  active: boolean
+  onSelect: () => Promise<void>
+  onSaveOptions: (update: (current: AitAssistantOptions) => AitAssistantOptions) => Promise<void>
 }
 
 const inputClass =
@@ -104,31 +121,16 @@ export default function LlmSection({
       </div>
 
       <div className="mt-4 space-y-2">
-        {aitAssistant && <AccordionRow
-          label="AIT Assistant"
-          badgeText={aitAssistant.ready ? 'Ready' : 'Sign-in needed'}
-          badgeClass={aitAssistant.ready ? 'bg-green-200 text-green-800' : 'bg-rose-100 text-rose-700'}
-          isActive={aitAssistant.active}
+        {aitAssistant && <AitAssistantRow
+          assistant={aitAssistant}
           isOpen={expanded === 'ait-assistant'}
           onToggle={() => {
             setExpanded((current) => current === 'ait-assistant' ? null : 'ait-assistant')
             setStatus(null)
           }}
-          panelId="llm-panel-ait-assistant"
-        >
-          {aitAssistant.ready ? <p className="break-words text-sm text-[var(--theme-text-soft)]">{aitAssistant.model}</p>
-            : <a className="inline-flex min-h-11 items-center text-sm font-medium text-[var(--theme-accent-text)] underline" href="#settings-sync">
-              Connect OneDrive with your AIT work email
-            </a>}
-          {status && <p role="status" className="text-sm text-[var(--theme-text-soft)]">{status.message}</p>}
-          {!aitAssistant.active && aitAssistant.ready && <button
-            type="button"
-            className={buttonPrimary}
-            onClick={() => void aitAssistant.onSelect().catch(() => {
-              setStatus({ kind: 'error', message: 'Could not select AIT Assistant.' })
-            })}
-          >Use AIT Assistant</button>}
-        </AccordionRow>}
+          status={status}
+          setStatus={setStatus}
+        />}
         {LLM_PROVIDER_IDS.map((id) => (
           <ProviderRow
             key={id}
@@ -178,6 +180,91 @@ export default function LlmSection({
         </p>
       )}
     </section>
+  )
+}
+
+function AitAssistantRow({ assistant, isOpen, onToggle, status, setStatus }: {
+  assistant: AitAssistantSettings
+  isOpen: boolean
+  onToggle: () => void
+  status: Status
+  setStatus: (status: Status) => void
+}) {
+  const { defaultModel, models, options, ready, active, onSaveOptions, onSelect } = assistant
+  const { model, thinking, modelUnavailable } = resolveAitAssistantOptions(defaultModel, models, options)
+  const summary = model.efforts.length ? `${model.label} · ${AIT_THINKING_LABELS[thinking]}` : model.label
+  const save = (update: (current: AitAssistantOptions) => AitAssistantOptions) => {
+    setStatus(null)
+    void onSaveOptions(update).catch(() => {
+      setStatus({ kind: 'error', message: 'Could not save your AIT Assistant settings.' })
+    })
+  }
+  const selectClass = `${inputClass} appearance-none pr-9 focus-visible:ring-2 focus-visible:ring-[rgb(var(--theme-accent-rgb)/0.42)]`
+  const selectLabelClass =
+    'relative flex min-w-0 flex-col gap-1 after:pointer-events-none after:absolute after:bottom-5 after:right-4 after:h-2 after:w-2 after:rotate-45 after:border-b after:border-r after:border-current after:text-[var(--theme-text-muted)] after:content-[""]'
+
+  return (
+    <AccordionRow
+      label="AIT Assistant"
+      summary={ready ? summary : undefined}
+      badgeText={ready ? undefined : 'Sign-in needed'}
+      badgeClass="bg-rose-100 text-rose-700"
+      isActive={active}
+      isOpen={isOpen}
+      onToggle={onToggle}
+      panelId="llm-panel-ait-assistant"
+    >
+      {ready ? <>
+        <div className="grid gap-3 pt-1 sm:grid-cols-2">
+          <label className={selectLabelClass}>
+            <span className={fieldLabelClass}>Model</span>
+            <select className={selectClass} value={model.id} onChange={(event) => {
+              const next = models.find(({ id }) => id === event.target.value)
+              if (!next) return
+              save((current) => ({
+                model: next.id,
+                thinking: supportsAitReasoningEffort(next, current.thinking) ? current.thinking : 'default',
+              }))
+            }}>
+              {models.map(({ id, label }) => <option key={id} value={id}>
+                {id === defaultModel ? `${label} (recommended)` : label}
+              </option>)}
+            </select>
+          </label>
+          {model.efforts.length > 0 && <label className={selectLabelClass}>
+            <span className={fieldLabelClass}>Thinking</span>
+            <select className={selectClass} value={thinking} onChange={(event) => {
+              const next = event.target.value
+              save((current) => {
+                const resolved = resolveAitAssistantOptions(defaultModel, models, current)
+                return {
+                  model: resolved.modelUnavailable ? null : current.model,
+                  thinking: supportsAitReasoningEffort(resolved.model, next) ? next : 'default',
+                }
+              })
+            }}>
+              <option value="default">{AIT_THINKING_LABELS.default}</option>
+              {model.efforts.map((effort) => <option key={effort} value={effort}>{AIT_THINKING_LABELS[effort]}</option>)}
+            </select>
+          </label>}
+        </div>
+        <p className="text-xs text-[var(--theme-text-muted)]">Uses AIT’s shared key and usage limits. Choices are saved on this browser.</p>
+        {modelUnavailable && <p className="text-xs text-[var(--theme-text-muted)]">
+          Your previous model is unavailable. Using {model.label}.
+        </p>}
+        {!active && <button
+          type="button"
+          className={`${buttonPrimary} h-11 w-full sm:w-auto`}
+          onClick={() => {
+            setStatus(null)
+            void onSelect().catch(() => setStatus({ kind: 'error', message: 'Could not select AIT Assistant.' }))
+          }}
+        >Use AIT Assistant</button>}
+      </> : <a className="inline-flex min-h-11 items-center text-sm font-medium text-[var(--theme-accent-text)] underline" href="#settings-sync">
+        Connect OneDrive with your AIT work email
+      </a>}
+      {status && <p role="status" className="text-sm text-[var(--theme-text-soft)]">{status.message}</p>}
+    </AccordionRow>
   )
 }
 

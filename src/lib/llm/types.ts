@@ -1,3 +1,5 @@
+import type { AitReasoningEffort } from './aitAssistantModels'
+
 export const LLM_PROVIDER_IDS = ['gemini', 'anthropic', 'openai', 'openai-compatible'] as const
 
 export type LlmProviderId = (typeof LLM_PROVIDER_IDS)[number]
@@ -41,6 +43,7 @@ export type ActiveLlmConfig =
   | {
       provider: 'ait-assistant'
       model: string
+      reasoningEffort?: AitReasoningEffort
     }
   | {
       provider: 'gemini'

@@ -28,8 +28,9 @@ import {
   type DismissedSetupNotices,
   type SetupNoticeId,
 } from '../lib/setupAttention'
-import { getJsonSetting, getSetting, setSetting, setSettings, updateJsonSetting } from '../lib/settingsRepository'
+import { getJsonSetting, getSetting, setJsonSetting, setSetting, setSettings, updateJsonSetting } from '../lib/settingsRepository'
 import type { AitAssistantChoice } from '../lib/llm/aitAssistant'
+import { readAitAssistantOptions, type AitAssistantOptions } from '../lib/llm/aitAssistantModels'
 import { fixedWorkspacesEnabled } from '../lib/deploymentPolicy'
 import {
   getLocalThemePreference,
@@ -48,7 +49,9 @@ type SettingsView = 'basic' | 'advanced'
 type SettingsState = {
   provider: LlmProviderId
   aitAssistantChoice: AitAssistantChoice
+  aitAssistantOptions: AitAssistantOptions
   selectAitAssistant: (choice: Exclude<AitAssistantChoice, null>) => Promise<void>
+  saveAitAssistantOptions: (update: (current: AitAssistantOptions) => AitAssistantOptions) => Promise<void>
   providerSettings: LlmProviderSettings
   llmSecrets: LlmSecrets
   allowWebSearch: boolean
@@ -205,12 +208,18 @@ const addModelSourcesToPersistedProviders = (
 export const useSettingsStore = create<SettingsState>((set, get) => ({
   provider: 'gemini',
   aitAssistantChoice: null,
+  aitAssistantOptions: readAitAssistantOptions(null),
   selectAitAssistant: async (choice) => {
     await serializeSettingsOperation(async () => {
       await setSetting('llm.aitAssistantChoice', choice)
       set({ aitAssistantChoice: choice })
     })
   },
+  saveAitAssistantOptions: (update) => serializeSettingsOperation(async () => {
+    const options = update(get().aitAssistantOptions)
+    await setJsonSetting('llm.aitAssistantOptions', options)
+    set({ aitAssistantOptions: options })
+  }),
   providerSettings: DEFAULT_LLM_PROVIDER_SETTINGS,
   llmSecrets: {},
   allowWebSearch: true,
@@ -245,6 +254,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       const [
         storedProvider,
         storedAitAssistantChoice,
+        storedAitAssistantOptions,
         storedProviders,
         storedLlmSchemaVersion,
         legacyGeminiModel,
@@ -269,6 +279,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       ] = await Promise.all([
         getSetting('llm.provider'),
         getSetting('llm.aitAssistantChoice'),
+        getJsonSetting<unknown>('llm.aitAssistantOptions'),
         getJsonSetting<unknown>('llm.providers'),
         getSetting('llm.schemaVersion'),
         getSetting('llm.geminiModel'),
@@ -400,6 +411,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       set({
         provider,
         aitAssistantChoice: storedAitAssistantChoice === 'managed' || storedAitAssistantChoice === 'custom' ? storedAitAssistantChoice : null,
+        aitAssistantOptions: readAitAssistantOptions(storedAitAssistantOptions),
         providerSettings,
         llmSecrets,
         allowWebSearch,
