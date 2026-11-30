@@ -132,11 +132,22 @@ test.describe('narrow desktop editor', () => {
       `${index + 1}. **Item heading**: ${text}\n   - ${text}`
     ).join('\n'))
     await page.evaluate(() => document.fonts.ready)
-    // CodeMirror renders a window of the note around the viewport.
-    await page.evaluate(() => window.scrollTo({ top: 850, behavior: 'instant' }))
+    // CodeMirror only mounts the lines around the viewport. Use their numbers
+    // to find item 10 across different line heights and starting scroll positions.
+    await expect.poll(() => note(page).evaluate(element => {
+      const lines = [...element.querySelectorAll('.cm-line')]
+      const active = lines.find(line => /^10\. /.test(line.textContent ?? ''))
+      if (active) {
+        active.scrollIntoView({ block: 'center', behavior: 'instant' })
+        return true
+      }
+      const firstNumberedLine = lines.find(line => /^\d+\. /.test(line.textContent ?? ''))
+      const firstNumber = Number.parseInt(firstNumberedLine?.textContent ?? '', 10)
+      window.scrollBy({ top: (firstNumber > 10 ? -1 : 1) * window.innerHeight / 2, behavior: 'instant' })
+      return false
+    }), { intervals: [50, 100, 200] }).toBe(true)
     const activeLine = note(page).locator('.cm-line').filter({ hasText: /^10\. / }).first()
     const previousLine = note(page).locator('.cm-line').filter({ hasText: /^9\. / }).first()
-    await activeLine.evaluate(element => element.scrollIntoView({ block: 'center', behavior: 'instant' }))
     await activeLine.click({ position: { x: 120, y: 9 } })
     await expect.poll(() => previousLine.evaluate(element =>
       Number.parseFloat(getComputedStyle(element).marginLeft)
