@@ -83,6 +83,40 @@ test('J1: edit, flush through navigation, reopen, and search literal Unicode tex
   }
 })
 
+test('Find in page highlights and navigates text in the open document', async ({ page, isMobile }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' }))
+  if (isMobile) await page.setViewportSize({ width: 320, height: 650 })
+  await start(page)
+  const text = 'Book the boardroom.\n\nOpen the boardroom.'
+  await note(page).fill(text)
+  await page.keyboard.press('Meta+Shift+f')
+  const find = page.getByRole('searchbox', { name: 'Find in page' })
+  await expect(find).toBeFocused()
+  const highlightedLine = () => page.evaluate(() => {
+    const highlight = CSS.highlights.get('rivolo-page-find')
+    const range = highlight?.values().next().value
+    return range?.startContainer.textContent ?? null
+  })
+
+  await find.fill('absent text')
+  await expect(page.getByRole('search', { name: 'Find in page' }).getByRole('status')).toHaveText('No matches')
+  await find.fill('boardroom')
+  await expect.poll(highlightedLine).toBe('Book the boardroom.')
+  await find.press('Enter')
+  await expect.poll(highlightedLine).toBe('Open the boardroom.')
+  if (isMobile) await page.getByRole('button', { name: 'Previous match' }).tap()
+  else await find.press('Shift+Enter')
+  await expect.poll(highlightedLine).toBe('Book the boardroom.')
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
+
+  if (isMobile) await page.getByRole('button', { name: 'Close find in page' }).tap()
+  else await find.press('Escape')
+  await expect(find).toHaveCount(0)
+  await expect.poll(highlightedLine).toBeNull()
+  await expect(note(page)).toBeFocused()
+  await expect(note(page).locator('.cm-line')).toHaveText(text.split('\n'))
+})
+
 test.describe('narrow desktop editor', () => {
   test.use({
     viewport: { width: 510, height: 940 },

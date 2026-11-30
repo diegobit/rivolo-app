@@ -4,6 +4,7 @@ import BottomTrayRow from './app-shell/BottomTrayRow'
 import MobileMenu from './app-shell/MobileMenu'
 import AttentionPopover from './app-shell/AttentionPopover'
 import ShortcutsPopover from './app-shell/ShortcutsPopover'
+import PageFind from './app-shell/PageFind'
 import AppLogo from './AppLogo'
 import { SYNC_PROVIDER_LABELS } from '../lib/syncState'
 
@@ -475,19 +476,6 @@ export default function AppShell() {
         setMode(nextMode)
         return
       }
-
-      if (hasPrimaryModifier && event.shiftKey && !event.altKey && key === 's') {
-        if (!isDesktopHome || isAllView) return
-        event.preventDefault()
-        if (mode === 'chat') {
-          const moveFocus = isFocusOwnedByCard('chat')
-          setMode('timeline')
-          if (moveFocus) focusLauncher('chat')
-          return
-        }
-        setMode('chat')
-        return
-      }
     }
 
     window.addEventListener('keydown', handleKeydown, true)
@@ -764,6 +752,8 @@ export default function AppShell() {
       >
         <Outlet />
       </main>
+
+      <PageFind key={`${location.pathname}:${workspaceView}`} />
 
       {showTrayRow && (
         <BottomTrayRow

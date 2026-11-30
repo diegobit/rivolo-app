@@ -212,24 +212,25 @@ test('All shows Team authors on demand after switching from Personal', async ({ 
   await connectWorkspaces(page)
 
   const chooser = page.getByRole('button', { name: /^Change workspace/ })
-  const switchTo = async (name: string, digit: string) => {
+  const switchTo = async (name: string, shortcut: string) => {
     if (isMobile) {
       await chooser.tap()
       await page.getByRole('menuitemradio', { name: new RegExp(`^${name}`) }).tap()
     } else {
-      await page.keyboard.press('Meta+Shift+Period')
+      await page.keyboard.press('Meta+Shift+s')
       // The shortcut must still work if the panel has not received focus.
       await page.getByRole('menu', { name: 'Switch workspace' }).waitFor()
+      await expect(page.getByRole('menuitemradio', { name: new RegExp(`^${name}`) })).toHaveAttribute('aria-keyshortcuts', shortcut.toUpperCase())
       await page.getByRole('link', { name: 'Home', exact: true }).focus()
-      await page.keyboard.press(digit)
+      await page.keyboard.press(shortcut)
     }
     await expect(chooser).toHaveAccessibleName(`Change workspace · ${name}`)
   }
   await page.goto('/')
   await expect(page.getByText('Team note on 2026-11-24', { exact: true })).toBeVisible()
-  await switchTo('Personal', '1')
+  await switchTo('Personal', 'p')
   await expect(page.getByText('Personal note on 2026-11-24', { exact: true })).toBeVisible()
-  await switchTo('All', '3')
+  await switchTo('All', 'a')
 
   const all = page.getByRole('region', { name: 'All workspaces, read-only timeline' })
   await expect(all.getByText('Personal note on 2026-11-24')).toBeVisible()
@@ -260,5 +261,5 @@ test('All shows Team authors on demand after switching from Personal', async ({ 
   await expect(authors).toHaveAttribute('aria-pressed', 'false')
   if (isMobile) await closeMobileMenu()
   await expect(teamAuthor).toHaveCount(0)
-  await switchTo('Team', '2')
+  await switchTo('Team', 't')
 })
