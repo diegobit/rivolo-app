@@ -720,7 +720,7 @@ describe('AppShell attention and stale tab states', () => {
     }
   })
 
-  it('toggles the desktop chat card with the sidebar shortcut while it is open', () => {
+  it('leaves the desktop chat card open when pressing the workspace shortcut without a chooser', () => {
     stores.tabSync = { isPrimary: true, databaseStale: false }
     stores.ui.mode = 'chat'
     vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel')
@@ -737,7 +737,7 @@ describe('AppShell attention and stale tab states', () => {
 
     fireEvent.keyDown(window, { key: 's', metaKey: true, shiftKey: true })
 
-    expect(stores.ui.setMode).toHaveBeenCalledWith('timeline')
+    expect(stores.ui.setMode).not.toHaveBeenCalled()
   })
 
   it('delays attention after welcome and hides it immediately when welcome returns', async () => {
@@ -1011,7 +1011,7 @@ describe('AppShell launcher mode buttons', () => {
     note.remove()
   })
 
-  it('moves focus to the Chat launcher when the chat shortcut closes a focused composer', () => {
+  it('returns focus to the chat composer after dismissing Find in page with Escape', () => {
     stores.ui.mode = 'chat'
     vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel')
     render(renderHome())
@@ -1022,14 +1022,23 @@ describe('AppShell launcher mode buttons', () => {
     document.body.appendChild(card)
     composer.focus()
 
-    fireEvent.keyDown(window, { key: 's', metaKey: true, shiftKey: true })
+    vi.stubGlobal('find', vi.fn())
+    try {
+      fireEvent.keyDown(composer, { key: 'f', metaKey: true, shiftKey: true })
+      const field = screen.getByRole('searchbox', { name: 'Find in page' })
+      expect(field).toHaveFocus()
 
-    expect(stores.ui.setMode).toHaveBeenCalledWith('timeline')
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Hide chat' }))
-    card.remove()
+      fireEvent.keyDown(field, { key: 'Escape' })
+
+      expect(stores.ui.setMode).not.toHaveBeenCalled()
+      expect(composer).toHaveFocus()
+    } finally {
+      vi.unstubAllGlobals()
+      card.remove()
+    }
   })
 
-  it('leaves focus in a day note when the chat shortcut closes the card', () => {
+  it('returns focus to a day note after closing Find in page with its button', () => {
     stores.ui.mode = 'chat'
     vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel')
     render(renderHome())
@@ -1039,11 +1048,16 @@ describe('AppShell launcher mode buttons', () => {
     document.body.appendChild(note)
     note.focus()
 
-    fireEvent.keyDown(window, { key: 's', metaKey: true, shiftKey: true })
+    vi.stubGlobal('find', vi.fn())
+    try {
+      fireEvent.keyDown(note, { key: 'f', metaKey: true, shiftKey: true })
+      fireEvent.click(screen.getByRole('button', { name: 'Close find in page' }))
 
-    expect(stores.ui.setMode).toHaveBeenCalledWith('timeline')
-    expect(document.activeElement).toBe(note)
-    note.remove()
+      expect(note).toHaveFocus()
+    } finally {
+      vi.unstubAllGlobals()
+      note.remove()
+    }
   })
 
   it.each([

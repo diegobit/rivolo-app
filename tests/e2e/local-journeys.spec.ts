@@ -83,6 +83,40 @@ test('J1: edit, flush through navigation, reopen, and search literal Unicode tex
   }
 })
 
+test('Find in page highlights and navigates text in the open document', async ({ page, isMobile }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' }))
+  if (isMobile) await page.setViewportSize({ width: 320, height: 650 })
+  await start(page)
+  const text = 'Book the boardroom.\n\nOpen the boardroom.'
+  await note(page).fill(text)
+  await page.keyboard.press('Meta+Shift+f')
+  const find = page.getByRole('searchbox', { name: 'Find in page' })
+  await expect(find).toBeFocused()
+  const highlightedLine = () => page.evaluate(() => {
+    const highlight = CSS.highlights.get('rivolo-page-find')
+    const range = highlight?.values().next().value
+    return range?.startContainer.textContent ?? null
+  })
+
+  await find.fill('absent text')
+  await expect(page.getByRole('search', { name: 'Find in page' }).getByRole('status')).toHaveText('No matches')
+  await find.fill('boardroom')
+  await expect.poll(highlightedLine).toBe('Book the boardroom.')
+  await find.press('Enter')
+  await expect.poll(highlightedLine).toBe('Open the boardroom.')
+  if (isMobile) await page.getByRole('button', { name: 'Previous match' }).tap()
+  else await find.press('Shift+Enter')
+  await expect.poll(highlightedLine).toBe('Book the boardroom.')
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize()!.width)
+
+  if (isMobile) await page.getByRole('button', { name: 'Close find in page' }).tap()
+  else await find.press('Escape')
+  await expect(find).toHaveCount(0)
+  await expect.poll(highlightedLine).toBeNull()
+  await expect(note(page)).toBeFocused()
+  await expect(note(page).locator('.cm-line')).toHaveText(text.split('\n'))
+})
+
 test.describe('narrow desktop editor', () => {
   test.use({
     viewport: { width: 510, height: 940 },
@@ -98,11 +132,22 @@ test.describe('narrow desktop editor', () => {
       `${index + 1}. **Item heading**: ${text}\n   - ${text}`
     ).join('\n'))
     await page.evaluate(() => document.fonts.ready)
-    // CodeMirror renders a window of the note around the viewport.
-    await page.evaluate(() => window.scrollTo({ top: 850, behavior: 'instant' }))
+    // CodeMirror only mounts the lines around the viewport. Use their numbers
+    // to find item 10 across different line heights and starting scroll positions.
+    await expect.poll(() => note(page).evaluate(element => {
+      const lines = [...element.querySelectorAll('.cm-line')]
+      const active = lines.find(line => /^10\. /.test(line.textContent ?? ''))
+      if (active) {
+        active.scrollIntoView({ block: 'center', behavior: 'instant' })
+        return true
+      }
+      const firstNumberedLine = lines.find(line => /^\d+\. /.test(line.textContent ?? ''))
+      const firstNumber = Number.parseInt(firstNumberedLine?.textContent ?? '', 10)
+      window.scrollBy({ top: (firstNumber > 10 ? -1 : 1) * window.innerHeight / 2, behavior: 'instant' })
+      return false
+    }), { intervals: [50, 100, 200] }).toBe(true)
     const activeLine = note(page).locator('.cm-line').filter({ hasText: /^10\. / }).first()
     const previousLine = note(page).locator('.cm-line').filter({ hasText: /^9\. / }).first()
-    await activeLine.evaluate(element => element.scrollIntoView({ block: 'center', behavior: 'instant' }))
     await activeLine.click({ position: { x: 120, y: 9 } })
     await expect.poll(() => previousLine.evaluate(element =>
       Number.parseFloat(getComputedStyle(element).marginLeft)

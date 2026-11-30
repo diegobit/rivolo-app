@@ -108,12 +108,12 @@ export default function WorkspaceChooser({ narrow, shortcutEnabled, onSheetOpenC
         return
       }
       if (needsRole || switching || event.repeat || event.metaKey || event.ctrlKey || event.altKey) return
-      // On some keyboard layouts the unshifted number row produces symbols.
-      const digit = /^[1-3]$/.test(event.key) ? event.key : /^Digit([1-3])$/.exec(event.code)?.[1]
-      if (!digit) return
+      const key = event.key.toUpperCase()
+      const next = VIEWS.find((candidate) => WORKSPACE_LABELS[candidate].shortcut === key)
+      if (!next) return
       event.preventDefault()
       event.stopPropagation()
-      void choose(VIEWS[Number(digit) - 1])
+      void choose(next)
     }
     window.addEventListener('keydown', handleKeyDown, true)
     return () => window.removeEventListener('keydown', handleKeyDown, true)
@@ -153,8 +153,8 @@ export default function WorkspaceChooser({ narrow, shortcutEnabled, onSheetOpenC
       event.preventDefault()
       setOpen(true)
     }
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
+    window.addEventListener('keydown', handleKeyDown, true)
+    return () => window.removeEventListener('keydown', handleKeyDown, true)
   }, [needsRole, shortcutEnabled, status])
 
   if (status !== 'ready' && !needsRole) return null
@@ -201,8 +201,9 @@ export default function WorkspaceChooser({ narrow, shortcutEnabled, onSheetOpenC
 
   const options = (
     <div role="menu" aria-label="Switch workspace" className="flex flex-col gap-0.5">
-      {VIEWS.map((candidate, index) => {
+      {VIEWS.map((candidate) => {
         const selected = candidate === view
+        const { name, detail, shortcut } = WORKSPACE_LABELS[candidate]
         return (
           <button
             key={candidate}
@@ -213,7 +214,7 @@ export default function WorkspaceChooser({ narrow, shortcutEnabled, onSheetOpenC
             type="button"
             role="menuitemradio"
             aria-checked={selected}
-            aria-keyshortcuts={String(index + 1)}
+            aria-keyshortcuts={shortcut}
             tabIndex={narrow || selected ? 0 : -1}
             disabled={switching}
             onClick={() => void choose(candidate)}
@@ -223,10 +224,10 @@ export default function WorkspaceChooser({ narrow, shortcutEnabled, onSheetOpenC
           >
             <WorkspaceBadge view={candidate} personalColor={personalColor} size="option" />
             <span className="grid min-w-0 leading-snug">
-              <span className="font-medium text-[var(--theme-text)] [overflow-wrap:anywhere]">{WORKSPACE_LABELS[candidate].name}</span>
-              <span className="text-xs text-[var(--theme-text-muted)]">{WORKSPACE_LABELS[candidate].detail}</span>
+              <span className="font-medium text-[var(--theme-text)] [overflow-wrap:anywhere]">{name}</span>
+              <span className="text-xs text-[var(--theme-text-muted)]">{detail}</span>
             </span>
-            {!narrow && <kbd className="text-[11px] text-[var(--theme-text-muted)]" aria-hidden="true">{index + 1}</kbd>}
+            {!narrow && <kbd className="text-[11px] text-[var(--theme-text-muted)]" aria-hidden="true">{shortcut}</kbd>}
             {narrow && <span aria-hidden="true" />}
             <span aria-hidden="true" className={`text-sm font-semibold text-[var(--theme-accent-muted-text)] ${selected ? 'visible' : 'invisible'}`}>✓</span>
           </button>
@@ -234,7 +235,7 @@ export default function WorkspaceChooser({ narrow, shortcutEnabled, onSheetOpenC
       })}
       {!narrow && (
         <p className="px-2.5 pb-1 pt-1.5 text-[11px] text-[var(--theme-text-muted)]">
-          {shortcut} opens this menu · 1–3 to choose
+          {shortcut} opens this menu · P, T or A to choose
         </p>
       )}
     </div>
@@ -287,7 +288,7 @@ export default function WorkspaceChooser({ narrow, shortcutEnabled, onSheetOpenC
         aria-controls={open ? panelId : undefined}
         aria-label={triggerLabel}
         title={`${triggerLabel} (${shortcut})`}
-        aria-keyshortcuts={isApplePlatform() ? 'Meta+Shift+Period' : 'Control+Shift+Period'}
+        aria-keyshortcuts={isApplePlatform() ? 'Meta+Shift+S' : 'Control+Shift+S'}
         onClick={() => (open ? close(true) : setOpen(true))}
         onKeyDown={(event) => {
           if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return

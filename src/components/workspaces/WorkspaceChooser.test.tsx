@@ -24,19 +24,21 @@ afterEach(() => {
   selectView.mockClear()
 })
 
-const pressShortcut = () => fireEvent.keyDown(window, { key: '>', code: 'Period', ctrlKey: true, shiftKey: true })
+const shortcut = { key: 'S', ctrlKey: true, shiftKey: true }
 
-it('opens from the shortcut on the current workspace and chooses by number', async () => {
+it('opens from the shortcut on the current workspace and chooses by letter', async () => {
   render(<WorkspaceChooser narrow={false} shortcutEnabled />)
   const trigger = screen.getByRole('button', { name: 'Change workspace · Personal' })
 
-  act(() => { pressShortcut() })
+  act(() => { fireEvent.keyDown(window, shortcut) })
   const personal = await screen.findByRole('menuitemradio', { name: /Personal/ })
   await waitFor(() => expect(personal).toHaveFocus())
   expect(personal).toHaveAttribute('aria-checked', 'true')
   expect(trigger).toHaveAttribute('aria-expanded', 'true')
 
   fireEvent.keyDown(personal, { key: '2' })
+  expect(selectView).not.toHaveBeenCalled()
+  fireEvent.keyDown(personal, { key: 'T' })
   await waitFor(() => expect(selectView).toHaveBeenCalledWith('team'))
   expect(screen.queryByRole('menu')).toBeNull()
   await waitFor(() => expect(trigger).toHaveFocus())
@@ -47,8 +49,9 @@ it('moves with arrows, closes on Escape without switching, and ignores repeats a
   render(<WorkspaceChooser narrow={false} shortcutEnabled />)
   const trigger = screen.getByRole('button', { name: 'Change workspace · Personal' })
 
-  fireEvent.keyDown(window, { key: '>', code: 'Period', ctrlKey: true, shiftKey: true, repeat: true })
-  fireEvent.keyDown(window, { key: '>', code: 'Period', ctrlKey: true, shiftKey: true, isComposing: true })
+  fireEvent.keyDown(window, { ...shortcut, repeat: true })
+  fireEvent.keyDown(window, { ...shortcut, isComposing: true })
+  fireEvent.keyDown(window, { ...shortcut, key: '>', code: 'Period' })
   expect(screen.queryByRole('menu')).toBeNull()
 
   fireEvent.keyDown(trigger, { key: 'ArrowDown' })

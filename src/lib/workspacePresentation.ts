@@ -1,21 +1,19 @@
 import { isApplePlatform, isPrimaryModifierPressed } from './device'
 import type { PersonalColor, WorkspaceRole, WorkspaceView } from './workspaceRuntime'
 
-export const WORKSPACE_LABELS: Record<WorkspaceView, { name: string; detail: string }> = {
-  personal: { name: 'Personal', detail: 'Your notes' },
-  team: { name: 'Team', detail: 'Shared with your team' },
-  all: { name: 'All', detail: 'Both workspaces · read-only' },
+export const WORKSPACE_LABELS: Record<WorkspaceView, { name: string; detail: string; shortcut: string }> = {
+  personal: { name: 'Personal', detail: 'Your notes', shortcut: 'P' },
+  team: { name: 'Team', detail: 'Shared with your team', shortcut: 'T' },
+  all: { name: 'All', detail: 'Both workspaces · read-only', shortcut: 'A' },
 }
 
 export const workspaceTone = (view: WorkspaceView, personalColor: PersonalColor) =>
   view === 'team' ? 'blue' : view === 'personal' ? personalColor : 'neutral'
 
-export const workspaceShortcutLabel = () => (isApplePlatform() ? '⌘⇧.' : 'Ctrl+Shift+.')
+export const workspaceShortcutLabel = () => (isApplePlatform() ? '⌘⇧S' : 'Ctrl+Shift+S')
 
-// Physical Period where available, so layouts that shift "." still work.
 export const isWorkspaceShortcut = (event: KeyboardEvent) =>
-  isPrimaryModifierPressed(event) && event.shiftKey && !event.altKey &&
-  (event.code === 'Period' || event.key === '.' || event.key === '>')
+  isPrimaryModifierPressed(event) && event.shiftKey && !event.altKey && event.key.toLowerCase() === 's'
 
 // A source tag in All asks the workspace it opens to reveal one day.
 const OPEN_WORKSPACE_DAY_KEY = 'rivolo.workspace.open-day'
