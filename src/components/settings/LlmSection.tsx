@@ -17,9 +17,11 @@ import {
 import { isProviderReady } from '../../lib/llm/readiness'
 import {
   AIT_THINKING_LABELS,
+  MAX_AIT_MODEL_ID_LENGTH,
+  describeAitAssistantModel,
+  isValidAitModelId,
   resolveAitAssistantOptions,
   supportsAitReasoningEffort,
-  type AitAssistantModel,
   type AitAssistantOptions,
 } from '../../lib/llm/aitAssistantModels'
 import {
@@ -55,7 +57,6 @@ type LlmSectionProps = {
 
 type AitAssistantSettings = {
   defaultModel: string
-  models: AitAssistantModel[]
   options: AitAssistantOptions
   ready: boolean
   active: boolean
@@ -190,8 +191,9 @@ function AitAssistantRow({ assistant, isOpen, onToggle, status, setStatus }: {
   status: Status
   setStatus: (status: Status) => void
 }) {
-  const { defaultModel, models, options, ready, active, onSaveOptions, onSelect } = assistant
-  const { model, thinking, modelUnavailable } = resolveAitAssistantOptions(defaultModel, models, options)
+  const { defaultModel, options, ready, active, onSaveOptions, onSelect } = assistant
+  const [modelDraft, setModelDraft] = useState<string | null>(null)
+  const { model, thinking } = resolveAitAssistantOptions(defaultModel, options)
   const summary = model.efforts.length ? `${model.label} · ${AIT_THINKING_LABELS[thinking]}` : model.label
   const save = (update: (current: AitAssistantOptions) => AitAssistantOptions) => {
     setStatus(null)
@@ -199,7 +201,22 @@ function AitAssistantRow({ assistant, isOpen, onToggle, status, setStatus }: {
       setStatus({ kind: 'error', message: 'Could not save your AIT Assistant settings.' })
     })
   }
-  const selectClass = `${inputClass} appearance-none pr-9 focus-visible:ring-2 focus-visible:ring-[rgb(var(--theme-accent-rgb)/0.42)]`
+  const commitModel = () => {
+    if (modelDraft === null) return
+    const next = modelDraft.trim() || null
+    setModelDraft(null)
+    if (next !== null && !isValidAitModelId(next)) {
+      setStatus({ kind: 'error', message: 'Enter an OpenAI model ID such as gpt-6.1-terra.' })
+      return
+    }
+    if (next === options.model) return
+    const nextModel = describeAitAssistantModel(next ?? defaultModel)
+    save((current) => ({
+      model: next,
+      thinking: supportsAitReasoningEffort(nextModel, current.thinking) ? current.thinking : 'default',
+    }))
+  }
+  const fieldClass = `${inputClass} focus-visible:ring-2 focus-visible:ring-[rgb(var(--theme-accent-rgb)/0.42)]`
   const selectLabelClass =
     'relative flex min-w-0 flex-col gap-1 after:pointer-events-none after:absolute after:bottom-5 after:right-4 after:h-2 after:w-2 after:rotate-45 after:border-b after:border-r after:border-current after:text-[var(--theme-text-muted)] after:content-[""]'
 
@@ -211,34 +228,42 @@ function AitAssistantRow({ assistant, isOpen, onToggle, status, setStatus }: {
       badgeClass="bg-rose-100 text-rose-700"
       isActive={active}
       isOpen={isOpen}
-      onToggle={onToggle}
+      onToggle={() => {
+        if (isOpen) commitModel()
+        onToggle()
+      }}
       panelId="llm-panel-ait-assistant"
     >
       {ready ? <>
         <div className="grid gap-3 pt-1 sm:grid-cols-2">
-          <label className={selectLabelClass}>
-            <span className={fieldLabelClass}>Model</span>
-            <select className={selectClass} value={model.id} onChange={(event) => {
-              const next = models.find(({ id }) => id === event.target.value)
-              if (!next) return
-              save((current) => ({
-                model: next.id,
-                thinking: supportsAitReasoningEffort(next, current.thinking) ? current.thinking : 'default',
-              }))
-            }}>
-              {models.map(({ id, label }) => <option key={id} value={id}>
-                {id === defaultModel ? `${label} (recommended)` : label}
-              </option>)}
-            </select>
+          <label className="flex min-w-0 flex-col gap-1">
+            <span className={fieldLabelClass}>Model ID</span>
+            <input
+              className={fieldClass}
+              type="text"
+              placeholder={defaultModel}
+              value={modelDraft ?? options.model ?? ''}
+              maxLength={MAX_AIT_MODEL_ID_LENGTH}
+              autoCapitalize="none"
+              autoComplete="off"
+              spellCheck={false}
+              enterKeyHint="done"
+              aria-describedby="ait-assistant-model-hint"
+              onChange={(event) => setModelDraft(event.target.value)}
+              onBlur={commitModel}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing) event.currentTarget.blur()
+              }}
+            />
           </label>
           {model.efforts.length > 0 && <label className={selectLabelClass}>
             <span className={fieldLabelClass}>Thinking</span>
-            <select className={selectClass} value={thinking} onChange={(event) => {
+            <select className={`${fieldClass} appearance-none pr-9`} value={thinking} onChange={(event) => {
               const next = event.target.value
               save((current) => {
-                const resolved = resolveAitAssistantOptions(defaultModel, models, current)
+                const resolved = resolveAitAssistantOptions(defaultModel, current)
                 return {
-                  model: resolved.modelUnavailable ? null : current.model,
+                  ...current,
                   thinking: supportsAitReasoningEffort(resolved.model, next) ? next : 'default',
                 }
               })
@@ -248,10 +273,9 @@ function AitAssistantRow({ assistant, isOpen, onToggle, status, setStatus }: {
             </select>
           </label>}
         </div>
-        <p className="text-xs text-[var(--theme-text-muted)]">Uses AIT’s shared key and usage limits. Choices are saved on this browser.</p>
-        {modelUnavailable && <p className="text-xs text-[var(--theme-text-muted)]">
-          Your previous model is unavailable. Using {model.label}.
-        </p>}
+        <p id="ait-assistant-model-hint" className="text-xs text-[var(--theme-text-muted)]">
+          Leave Model ID blank to use {describeAitAssistantModel(defaultModel).label}. Choices are saved on this browser.
+        </p>
         {!active && <button
           type="button"
           className={`${buttonPrimary} h-11 w-full sm:w-auto`}

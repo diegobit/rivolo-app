@@ -1,7 +1,7 @@
 import { aitAssistantConfig, ASSISTANT_REQUEST_MS, assistantError, readAssistantRequest,
   readAssistantSession, reserveAssistantRequest, type AitAssistantEnv } from '../../_lib/aitAssistant'
 import { validateMutationRequest } from '../../_lib/tokenCookie'
-import { supportsAitReasoningEffort } from '../../../src/lib/llm/aitAssistantModels'
+import { describeAitAssistantModel, isValidAitModelId, supportsAitReasoningEffort } from '../../../src/lib/llm/aitAssistantModels'
 
 export const onRequestPost: PagesFunction<AitAssistantEnv> = async (context) => {
   const { request, env } = context
@@ -13,13 +13,15 @@ export const onRequestPost: PagesFunction<AitAssistantEnv> = async (context) => 
   const input = await readAssistantRequest(request).catch(() => null)
   if (!input) return assistantError(400, 'The request is invalid or too large. Try starting a new chat.')
   const modelId = input.model === undefined ? config.model : input.model
-  const model = config.models.find(({ id }) => id === modelId)
-  if (!model) return assistantError(422, 'That AIT Assistant model is no longer available.')
+  if (!isValidAitModelId(modelId)) return assistantError(422, 'Enter a valid OpenAI model ID in Settings.')
+  const model = describeAitAssistantModel(modelId)
   const effort = input.reasoningEffort
   if (effort !== undefined && !supportsAitReasoningEffort(model, effort)) {
     return assistantError(422, 'That thinking level is unavailable for the selected AIT Assistant model.')
   }
-  const release = await reserveAssistantRequest(config.db, session.id).catch(() => undefined)
+  const release = await reserveAssistantRequest(config.db, session.id).catch((error: unknown) => {
+    console.error('AIT Assistant could not reserve quota', error)
+  })
   if (release === undefined) return assistantError(503, 'AIT Assistant is temporarily unavailable.')
   if (!release) return assistantError(429, 'AIT Assistant is busy or has reached its daily limit.')
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(ASSISTANT_REQUEST_MS)])
@@ -34,8 +36,15 @@ export const onRequestPost: PagesFunction<AitAssistantEnv> = async (context) => 
       }),
     })
     if (!upstream.ok || !upstream.body) {
-      await upstream.body?.cancel()
+      const error = [400, 403, 404].includes(upstream.status)
+        ? await upstream.json().catch(() => null) as { error?: { code?: string; param?: string } } | null
+        : null
+      if (!upstream.bodyUsed) await upstream.body?.cancel()
       await release().catch(() => undefined)
+      if (upstream.status === 404 || error?.error?.code === 'model_not_found' ||
+          error?.error?.code === 'unsupported_model' || error?.error?.param === 'model') {
+        return assistantError(404, 'The selected model is unavailable to AIT’s OpenAI project.')
+      }
       return assistantError(upstream.status === 429 ? 429 : 502, 'The configured OpenAI service could not complete the request.')
     }
     const { readable, writable } = new TransformStream()

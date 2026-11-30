@@ -14,7 +14,6 @@ const account = 'approved-microsoft-account'
 const domain = 'aitechnologies.it'
 const environment = (db = new SqliteD1()) => ({
   MCP_DB: db, AIT_OPENAI_API_KEY: key, AIT_OPENAI_MODEL: 'gpt-6.1-terra',
-  AIT_OPENAI_MODELS: 'gpt-6.2-sol',
   AIT_ASSISTANT_ORIGINS: origin, AIT_ASSISTANT_EMAIL_DOMAIN: domain, ONEDRIVE_TOKEN_ENCRYPTION_KEY: 'test-encryption-key',
   ONEDRIVE_CLIENT_ID: 'fixture-client', ONEDRIVE_CLIENT_SECRET: 'fixture-client-secret',
 })
@@ -87,7 +86,7 @@ it('gives sessions to company email addresses in a tenant that verified the doma
   expect(fetch.mock.calls.filter(([url]) => url.includes('/v1.0/organization'))).toHaveLength(4)
 })
 
-it('allows only deployed models and supported thinking, with server-owned credentials and limits', async () => {
+it('forwards custom model IDs and supported thinking with server-owned credentials and limits', async () => {
   const env = environment()
   let upstreamBody: unknown
   let upstreamCalls = 0
@@ -100,6 +99,9 @@ it('allows only deployed models and supported thinking, with server-owned creden
     upstreamCalls++
     const body = JSON.parse(String(init?.body))
     upstreamBody = body
+    if (body.model === 'gpt-unavailable') {
+      return Response.json({ error: { code: 'model_not_found', message: key } }, { status: 404 })
+    }
     // Let the test hold the response open to exercise the per-account lease.
     return body.stream
       ? new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode('data: fixture\n\n')) } }))
@@ -112,7 +114,7 @@ it('allows only deployed models and supported thinking, with server-owned creden
   expect((await run({ cookie, from: 'https://other.example' })).status).toBe(403)
   expect((await run({ cookie, host: 'https://unlisted.example' })).status).toBe(404)
   expect((await run({ cookie, body: { input: [{ role: 'user', content: 'x'.repeat(200_000) }] } })).status).toBe(400)
-  expect((await run({ cookie, body: { ...talk, model: 'different' } })).status).toBe(422)
+  expect((await run({ cookie, body: { ...talk, model: 'https://other.example/model' } })).status).toBe(422)
   expect((await run({ cookie, body: { ...talk, model: 'gpt-6.2-sol', reasoning: { effort: 'none' } } })).status).toBe(422)
   expect(upstreamCalls).toBe(0)
   expect(env.MCP_DB.get('SELECT requests FROM ait_assistant_usage')).toBeUndefined()
@@ -130,6 +132,15 @@ it('allows only deployed models and supported thinking, with server-owned creden
   await answer.body?.cancel()
   await Promise.all(tasks)
   expect(env.MCP_DB.get('SELECT requests, lease FROM ait_assistant_usage')).toEqual({ requests: 1, lease: null })
+  const unavailable = await run({ cookie, body: { ...talk, model: 'gpt-unavailable' } })
+  expect(unavailable.status).toBe(404)
+  expect(await unavailable.text()).not.toContain(key)
+  const custom = await run({ cookie, body: { ...talk, model: 'ft:gpt-4.1-mini:fixture::version' } }, tasks)
+  expect(custom.status).toBe(200)
+  expect(upstreamBody).toMatchObject({ model: 'ft:gpt-4.1-mini:fixture::version' })
+  expect(upstreamBody).not.toHaveProperty('reasoning')
+  await custom.text()
+  await Promise.all(tasks)
   const defaults = await run({ cookie }, tasks)
   expect(defaults.status).toBe(200)
   expect(upstreamBody).toMatchObject({ model: 'gpt-6.1-terra' })

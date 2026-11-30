@@ -22,7 +22,6 @@ const envFor = db => ({
     AIT_ASSISTANT_ORIGINS: origin,
     AIT_ASSISTANT_EMAIL_DOMAIN: 'aitechnologies.it',
     AIT_OPENAI_API_KEY: 'fixture-ait-openai-secret',
-    AIT_OPENAI_MODELS: 'gpt-6.2-sol',
   } : {}),
   DROPBOX_CLIENT_ID: 'browser-fixture-client',
   DROPBOX_TOKEN_ENCRYPTION_KEY: key,
