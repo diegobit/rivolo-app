@@ -1,4 +1,5 @@
 import { expect, test, type Page } from 'playwright/test'
+import { writeNotebookAttribution } from '../../src/lib/oneDriveBlame'
 
 test.use({ serviceWorkers: 'block' })
 
@@ -54,7 +55,13 @@ const routeOneDrive = async (page: Page, graphCalls: string[], remote: Remote) =
     const [, folder, day] = new URL(route.request().url()).pathname.split('/')
     if (remote.edits.has(`${folder}-${day}`) && remote.hold) await remote.hold
     const text = remote.edits.get(`${folder}-${day}`) ?? `${folder === 'team-folder' ? 'Team' : 'Personal'} note on ${day}`
-    return route.fulfill({ headers: { 'Access-Control-Allow-Origin': '*' }, body: `<!-- day:${day} -->\n${day}\n---\n\n${text}\n` })
+    const markdown = `<!-- day:${day} -->\n${day}\n---\n\n${text}\n`
+    const body = day === '2026-11-24' && !remote.edits.has(`${folder}-${day}`)
+      ? await writeNotebookAttribution(markdown, new Map([[day, [{
+        author: folder === 'team-folder' ? 'Casey Teammate' : 'Alex Personal', date: '2026-11-25',
+      }]]]))
+      : markdown
+    return route.fulfill({ headers: { 'Access-Control-Allow-Origin': '*' }, body })
   })
   await page.context().route('https://graph.microsoft.com/**', async (route) => {
     const path = decodeURIComponent(new URL(route.request().url()).pathname)
@@ -77,17 +84,7 @@ const routeOneDrive = async (page: Page, graphCalls: string[], remote: Remote) =
   })
 }
 
-test('switching between two connected OneDrive workspaces', async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name !== 'chromium-desktop', 'Measured on the desktop chooser')
-  const graphCalls: string[] = []
-  const pulls: string[] = []
-  const remote: Remote = { sockets: new Map(), edits: new Map(), hold: null }
-  page.on('console', (message) => {
-    if (message.text().includes('auto-pull:trigger')) pulls.push(message.text())
-    if (message.text().startsWith('PERF')) console.log(message.text())
-  })
-  await routeOneDrive(page, graphCalls, remote)
-
+const connectWorkspaces = async (page: Page) => {
   // Personal connects from its Workspaces row; Team from its own row.
   await page.goto('/settings')
   await expect(page.getByRole('heading', { name: /^(Workspaces|Cloud sync)$/ })).toBeVisible()
@@ -100,6 +97,19 @@ test('switching between two connected OneDrive workspaces', async ({ page }, tes
   await page.getByRole('button', { name: 'Connect Team OneDrive' }).click()
   await expect(page).toHaveURL(/\/settings$/)
   await expect(page.locator('#settings-sync').getByRole('button', { name: /^Team/ })).toContainText('OneDrive')
+}
+
+test('switching between two connected OneDrive workspaces', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'chromium-desktop', 'Measured on the desktop chooser')
+  const graphCalls: string[] = []
+  const pulls: string[] = []
+  const remote: Remote = { sockets: new Map(), edits: new Map(), hold: null }
+  page.on('console', (message) => {
+    if (message.text().includes('auto-pull:trigger')) pulls.push(message.text())
+    if (message.text().startsWith('PERF')) console.log(message.text())
+  })
+  await routeOneDrive(page, graphCalls, remote)
+  await connectWorkspaces(page)
 
   await page.goto('/')
   await expect(page.locator('.cm-content').filter({ hasText: 'Team note on 2026-11-24' })).toBeVisible({ timeout: 20000 })
@@ -194,10 +204,61 @@ test('switching between two connected OneDrive workspaces', async ({ page }, tes
   await expect(page.locator('.cm-content').filter({ hasText: 'Team note edited by a teammate' })).toBeVisible()
   await page.waitForTimeout(1000)
   expect(pulls).toEqual([])
+})
 
-  // All is read-only and shows no line authors, so it offers no Authors switch.
-  await page.getByRole('button', { name: /^Change workspace/ }).click()
-  await page.getByRole('menuitemradio', { name: /^All/ }).click()
-  await expect(page.getByRole('button', { name: 'Change workspace · All' })).toBeVisible()
-  await expect(page.getByRole('button', { name: 'Authors', exact: true })).toHaveCount(0)
+test('All shows Team authors on demand after switching from Personal', async ({ page, isMobile }) => {
+  if (!isMobile) await page.addInitScript(() => Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' }))
+  await routeOneDrive(page, [], { sockets: new Map(), edits: new Map(), hold: null })
+  await connectWorkspaces(page)
+
+  const chooser = page.getByRole('button', { name: /^Change workspace/ })
+  const switchTo = async (name: string, digit: string) => {
+    if (isMobile) {
+      await chooser.tap()
+      await page.getByRole('menuitemradio', { name: new RegExp(`^${name}`) }).tap()
+    } else {
+      await page.keyboard.press('Meta+Shift+Period')
+      // The shortcut must still work if the panel has not received focus.
+      await page.getByRole('menu', { name: 'Switch workspace' }).waitFor()
+      await page.getByRole('link', { name: 'Home', exact: true }).focus()
+      await page.keyboard.press(digit)
+    }
+    await expect(chooser).toHaveAccessibleName(`Change workspace · ${name}`)
+  }
+  await page.goto('/')
+  await expect(page.getByText('Team note on 2026-11-24', { exact: true })).toBeVisible()
+  await switchTo('Personal', '1')
+  await expect(page.getByText('Personal note on 2026-11-24', { exact: true })).toBeVisible()
+  await switchTo('All', '3')
+
+  const all = page.getByRole('region', { name: 'All workspaces, read-only timeline' })
+  await expect(all.getByText('Personal note on 2026-11-24')).toBeVisible()
+  await expect(all.getByText('Team note on 2026-11-24')).toBeVisible()
+  const teamAuthor = all.getByRole('button', { name: /^Casey Teammate/ }).first()
+  const authors = page.getByRole('button', { name: /^Authors/ })
+  const openMobileMenu = () => page.getByRole('button', { name: 'Menu', exact: true }).tap()
+  const closeMobileMenu = () => page.locator('.mobile-menu-scrim').tap({ position: { x: 20, y: 100 } })
+  if (isMobile) {
+    await expect(teamAuthor).toHaveCount(0)
+    await openMobileMenu()
+    await authors.tap()
+    await closeMobileMenu()
+  }
+  await expect(teamAuthor).toBeVisible()
+  await expect(all.getByRole('button', { name: /^Alex Personal/ })).toHaveCount(0)
+  await teamAuthor[isMobile ? 'tap' : 'click']()
+  await expect(all.getByRole('dialog', { name: 'Line author details' })).toContainText('Nov 25, 2026')
+  await page.getByRole('button', { name: 'Close author details' })[isMobile ? 'tap' : 'click']()
+  if (isMobile) {
+    await page.setViewportSize({ width: 320, height: 650 })
+    await expect(teamAuthor).toBeVisible()
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320)
+  }
+  if (isMobile) await openMobileMenu()
+  await expect(authors).toHaveAttribute('aria-pressed', 'true')
+  await authors[isMobile ? 'tap' : 'click']()
+  await expect(authors).toHaveAttribute('aria-pressed', 'false')
+  if (isMobile) await closeMobileMenu()
+  await expect(teamAuthor).toHaveCount(0)
+  await switchTo('Team', '2')
 })

@@ -96,17 +96,28 @@ export default function WorkspaceChooser({ narrow, shortcutEnabled, onSheetOpenC
     }
   }, [onSheetOpenChange, sheetOpen])
 
-  // Escape closes the chooser wherever focus is while it is open.
+  // Handle shortcuts even if the editor still has focus after opening.
   useEffect(() => {
     if (!open) return
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (event.defaultPrevented || event.isComposing) return
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        close(true)
+        return
+      }
+      if (needsRole || switching || event.repeat || event.metaKey || event.ctrlKey || event.altKey) return
+      // On some keyboard layouts the unshifted number row produces symbols.
+      const digit = /^[1-3]$/.test(event.key) ? event.key : /^Digit([1-3])$/.exec(event.code)?.[1]
+      if (!digit) return
       event.preventDefault()
-      close(true)
+      event.stopPropagation()
+      void choose(VIEWS[Number(digit) - 1])
     }
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [close, open])
+    window.addEventListener('keydown', handleKeyDown, true)
+    return () => window.removeEventListener('keydown', handleKeyDown, true)
+  }, [choose, close, needsRole, open, switching])
 
   // Focus the current workspace when the chooser opens.
   useEffect(() => {
@@ -149,12 +160,6 @@ export default function WorkspaceChooser({ narrow, shortcutEnabled, onSheetOpenC
   if (status !== 'ready' && !needsRole) return null
 
   const handlePanelKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      event.stopPropagation()
-      close(true)
-      return
-    }
     if (event.key === 'Tab') {
       if (!narrow && !needsRole) {
         // The menu is one stop: Tab moves on and closes it.
@@ -176,11 +181,6 @@ export default function WorkspaceChooser({ narrow, shortcutEnabled, onSheetOpenC
       return
     }
     if (needsRole || event.nativeEvent.isComposing) return
-    if (!event.metaKey && !event.ctrlKey && !event.altKey && ['1', '2', '3'].includes(event.key)) {
-      event.preventDefault()
-      void choose(VIEWS[Number(event.key) - 1])
-      return
-    }
     const current = VIEWS.findIndex((candidate) => optionRefs.current.get(candidate) === document.activeElement)
     const destinations: Record<string, number> = {
       ArrowDown: (current + 1) % VIEWS.length,
@@ -213,6 +213,7 @@ export default function WorkspaceChooser({ narrow, shortcutEnabled, onSheetOpenC
             type="button"
             role="menuitemradio"
             aria-checked={selected}
+            aria-keyshortcuts={String(index + 1)}
             tabIndex={narrow || selected ? 0 : -1}
             disabled={switching}
             onClick={() => void choose(candidate)}

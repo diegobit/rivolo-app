@@ -29,7 +29,7 @@ export const groupLineAttribution = (attribution: LineAttribution[], dayId: stri
 // Two names landing on the same hue take neighbouring ones while any are free.
 const AUTHOR_HUES = [220, 42, 145, 8, 265, 85, 185]
 const authorHues = new Map<string | null, number>()
-const authorHue = (author: string | null) => {
+export const authorHue = (author: string | null) => {
   const existing = authorHues.get(author)
   if (existing !== undefined) return existing
   let index = 0
