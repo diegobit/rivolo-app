@@ -158,6 +158,7 @@ test('Personal Dropbox + Team OneDrive: one setup, OAuth consent, single PAT, an
   // Switch back to Basic settings: Agent access stays visible and ready for both notebooks.
   await page.getByRole('button', { name: 'Basic', exact: true }).click()
   const agentSection = page.locator('#settings-agent-access')
+  const headerBadge = agentSection.locator('> div').first().locator('span').last()
   await expect(agentSection).toBeVisible()
   await expect(agentSection.getByLabel('Include Personal in Agent access')).toBeChecked()
   await expect(agentSection.getByLabel('Include Team in Agent access')).toBeChecked()
@@ -170,7 +171,7 @@ test('Personal Dropbox + Team OneDrive: one setup, OAuth consent, single PAT, an
 
   // Enable both notebooks in one step (keyboard on desktop, tap on mobile).
   await activateButton(page, testInfo, 'Enable Agent access', agentSection)
-  await expect(agentSection.getByText('Personal & Team', { exact: true })).toBeVisible()
+  await expect(headerBadge).toHaveText('Personal & Team')
   await expect(agentSection.getByText('No access tokens yet.', { exact: true })).toBeVisible()
 
   // Verify D1 state: 2 active profiles, 1 active connection with 2 members, and staged secrets wiped.
@@ -301,7 +302,9 @@ test('Personal Dropbox + Team OneDrive: one setup, OAuth consent, single PAT, an
   await page.goto('/settings')
   page.once('dialog', (dialog) => dialog.accept())
   await activateButton(page, testInfo, 'Remove Team', agentSection)
-  await expect(agentSection.getByText('Personal only', { exact: true })).toBeVisible()
+  await expect(headerBadge).toHaveText('Personal only')
+  const combinedTokenRow = agentSection.getByRole('listitem').filter({ hasText: 'Combined desktop agent' })
+  await expect(combinedTokenRow.getByText('Personal only', { exact: true })).toBeVisible()
 
   const patAfterRemoval = await callMcp(page, pat, 'tools/call', { name: 'list_workspaces', arguments: {} })
   expect(patAfterRemoval.status).toBe(200)
@@ -326,7 +329,6 @@ test('Personal Dropbox + Team OneDrive: one setup, OAuth consent, single PAT, an
   })
 
   // Re-enabling Team creates a new connection and never revives Team on the old PAT.
-  const headerBadge = agentSection.locator('> div').first().locator('span').last()
   await activateButton(page, testInfo, 'Update Agent access', agentSection)
   await expect(headerBadge).toHaveText('Personal & Team')
   const oldPatStillPersonalOnly = await callMcp(page, pat, 'tools/call', { name: 'list_workspaces', arguments: {} })
