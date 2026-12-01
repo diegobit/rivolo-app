@@ -172,6 +172,7 @@ describe('WorkspaceAgentAccessSection', () => {
       <WorkspaceAgentAccessSection
         {...baseProps}
         setupFailure={{
+          requestedRoles: ['personal', 'team'],
           role: 'team',
           provider: 'onedrive',
           message: 'OneDrive access expired. Connect again.',
@@ -216,7 +217,32 @@ describe('WorkspaceAgentAccessSection', () => {
     )
 
     expect(screen.getByText('Personal & Team')).toBeVisible()
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Remove Team' }))
     expect(baseProps.onRemoveRole).toHaveBeenCalledExactlyOnceWith('team')
+  })
+
+  it('keeps the enabled notebook in scope when adding another', async () => {
+    const view = {
+      state: 'enabled',
+      mode: 'connection',
+      connectionId: 'conn-1',
+      profile: personalProfile,
+      members: [{ role: 'personal', profile: personalProfile }],
+      message: null,
+    } as const
+    const retainedPersonal = { ...readyPersonal, ready: false }
+    const { rerender } = render(<WorkspaceAgentAccessSection
+      {...baseProps}
+      candidates={{ personal: retainedPersonal, team: readyTeam }}
+      view={{ ...view, members: [...view.members] }}
+    />)
+    expect(screen.getByRole('button', { name: 'Remove Personal' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Add Team' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Disable Agent access' })).not.toBeInTheDocument()
+
+    rerender(<WorkspaceAgentAccessSection {...baseProps} view={{ ...view, members: [...view.members] }} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Add Team' }))
+    expect(baseProps.onEnableSelected).toHaveBeenCalledExactlyOnceWith(['personal', 'team'])
   })
 })

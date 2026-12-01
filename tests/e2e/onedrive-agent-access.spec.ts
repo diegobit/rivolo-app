@@ -79,7 +79,7 @@ test('OneDrive Agent access follows the daily folder and revokes before changing
   for (const width of testInfo.project.name === 'webkit-mobile' ? [320, 375] : [1280]) {
     await page.setViewportSize({ ...initialViewport, width })
     await checkWidth()
-    await expect(page.getByRole('button', { name: 'Disable Agent access', exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: workspaceMode ? 'Remove Personal' : 'Disable Agent access', exact: true })).toBeVisible()
   }
   await panel.scrollIntoViewIfNeeded()
   const screenshotDir = process.env.RIVOLO_ONEDRIVE_SCREENSHOTS
