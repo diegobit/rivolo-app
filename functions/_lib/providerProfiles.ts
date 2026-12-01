@@ -289,6 +289,17 @@ const toMetadata = (row: ProviderProfileRow): ProviderProfileMetadata => {
   }
 }
 
+export type ProviderTargetRef =
+  | { provider: 'dropbox'; target: Pick<DropboxTarget, 'path'> }
+  | { provider: 'google-drive'; target: Pick<GoogleDriveTarget, 'fileId'> }
+  | { provider: 'onedrive'; target: Pick<OneDriveTarget, 'folder'> }
+
+export const providerProfileTargetKey = (profile: ProviderTargetRef) => {
+  if (profile.provider === 'dropbox') return profile.target.path.toLowerCase()
+  if (profile.provider === 'google-drive') return profile.target.fileId
+  return profile.target.folder
+}
+
 export class ProviderProfileRepository {
   constructor(
     private readonly db: D1Database,
@@ -334,7 +345,7 @@ export class ProviderProfileRepository {
           onedrive_folder_name,
           credential_refreshed_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
-        ON CONFLICT(provider, provider_account_id) DO UPDATE SET
+        ON CONFLICT(provider, provider_account_id, target_key) DO UPDATE SET
           provider_email = excluded.provider_email,
           provider_name = excluded.provider_name,
           dropbox_path = excluded.dropbox_path,
@@ -352,10 +363,9 @@ export class ProviderProfileRepository {
             ELSE excluded.daily_folder_id END
         WHERE mcp_provider_profiles.revoked_at IS NOT NULL
           OR (
-            mcp_provider_profiles.dropbox_path IS excluded.dropbox_path
-            AND mcp_provider_profiles.google_file_id IS excluded.google_file_id
-            AND (mcp_provider_profiles.daily_folder_id IS NULL OR excluded.daily_folder_id IS NULL
-              OR mcp_provider_profiles.daily_folder_id IS excluded.daily_folder_id)
+            mcp_provider_profiles.daily_folder_id IS NULL
+            OR excluded.daily_folder_id IS NULL
+            OR mcp_provider_profiles.daily_folder_id IS excluded.daily_folder_id
           )
         RETURNING ${PROFILE_METADATA_COLUMNS}`,
       )

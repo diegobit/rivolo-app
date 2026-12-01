@@ -5,7 +5,7 @@ import {
 import {
   clearMcpProfileSessionCookie,
   mcpAllowedOrigins,
-  readActiveMcpProfileSession,
+  readActiveMcpSession,
   type McpAgentAccessEnv,
 } from '../../../_lib/mcpAgentAccess'
 import { ProviderProfileValidationError } from '../../../_lib/providerProfiles'
@@ -29,8 +29,8 @@ export const onRequestDelete: PagesFunction<McpAgentAccessEnv> = async ({
   }
 
   try {
-    const profileId = await readActiveMcpProfileSession(request, env)
-    if (!profileId) return unauthorizedResponse(request, env)
+    const session = await readActiveMcpSession(request, env)
+    if (!session) return unauthorizedResponse(request, env)
 
     const tokenId = Array.isArray(params.id) ? params.id[0] : params.id
     if (!tokenId) {
@@ -39,10 +39,11 @@ export const onRequestDelete: PagesFunction<McpAgentAccessEnv> = async ({
         400,
       )
     }
-    const revoked = await new McpPersonalTokenRepository(env.MCP_DB).revoke(
-      profileId,
-      tokenId,
-    )
+    const repository = new McpPersonalTokenRepository(env.MCP_DB)
+    const revoked =
+      session.kind === 'connection'
+        ? await repository.revokeForConnection(session.connection.connectionId, tokenId)
+        : await repository.revoke(session.profileId, tokenId)
     if (!revoked) {
       return jsonResponse(
         { code: 'TOKEN_NOT_FOUND', message: 'Access token was not found.' },

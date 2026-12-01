@@ -5,6 +5,11 @@ import {
   resolveMcpOAuthConfig,
 } from '../../src/lib/mcpOAuthMetadata'
 import {
+  McpConnectionRepository,
+  type McpConnectionMemberWithCredential,
+  type McpWorkspaceRole,
+} from './mcpConnections'
+import {
   ProviderProfileRepository,
   ProviderProfileValidationError,
   type ProviderProfileMetadata,
@@ -68,7 +73,8 @@ export type OAuthTokenResponse = {
   scope: string
 }
 
-export type AuthenticatedMcpOAuthBearer = {
+export type AuthenticatedMcpOAuthProfileBearer = {
+  mode: 'profile'
   profile: ProviderProfileMetadata
   /**
    * Internal transport credential. Never serialize this principal or include it
@@ -81,6 +87,20 @@ export type AuthenticatedMcpOAuthBearer = {
   resource: string
 }
 
+export type AuthenticatedMcpOAuthConnectionBearer = {
+  mode: 'connection'
+  connectionId: string
+  members: McpConnectionMemberWithCredential[]
+  clientId: string
+  scopes: McpOAuthScope[]
+  expiresAt: number
+  resource: string
+}
+
+export type AuthenticatedMcpOAuthBearer =
+  | AuthenticatedMcpOAuthProfileBearer
+  | AuthenticatedMcpOAuthConnectionBearer
+
 type OAuthClientRow = {
   client_id: string
   redirect_uris: string
@@ -90,7 +110,8 @@ type OAuthClientRow = {
 
 type AuthorizationCodeRow = {
   code_hash: string
-  profile_id: string
+  profile_id: string | null
+  connection_id: string | null
   client_id: string
   redirect_uri: string
   code_challenge: string
@@ -103,19 +124,20 @@ type AuthorizationCodeRow = {
 type RefreshGrantRow = {
   grant_id: string
   family_id: string
-  profile_id: string
+  profile_id: string | null
+  connection_id: string | null
   client_id: string
   resource: string
   scopes: string
   refresh_expires_at: string
   refresh_used_at: string | null
   family_revoked_at: string | null
-  profile_revoked_at: string | null
-  encrypted_refresh_token: string
+  target_active: number
 }
 
 type AccessGrantRow = {
-  profile_id: string
+  profile_id: string | null
+  connection_id: string | null
   client_id: string
   resource: string
   scopes: string
@@ -629,6 +651,7 @@ export class McpOAuthRepository {
         `INSERT INTO mcp_oauth_authorization_codes (
           code_hash,
           profile_id,
+          connection_id,
           client_id,
           redirect_uri,
           code_challenge,
@@ -638,7 +661,7 @@ export class McpOAuthRepository {
           expires_at,
           used_at
         )
-        SELECT ?, profile_id, ?, ?, ?, ?, ?, ?, ?, NULL
+        SELECT ?, profile_id, NULL, ?, ?, ?, ?, ?, ?, ?, NULL
         FROM mcp_provider_profiles
         WHERE profile_id = ?
           AND revoked_at IS NULL
@@ -654,6 +677,85 @@ export class McpOAuthRepository {
         createdAt.toISOString(),
         new Date(createdAt.getTime() + CODE_TTL_MS).toISOString(),
         profileId,
+      )
+      .run()
+    if (result.meta.changes !== 1) {
+      throw new McpOAuthGrantDeniedError()
+    }
+    return code
+  }
+
+  async issueAuthorizationCodeForConnection(
+    connectionId: string,
+    expectedMembers: Array<{ role: McpWorkspaceRole; profileId: string }>,
+    authorization: OAuthAuthorizationRequest,
+  ) {
+    if (expectedMembers.length === 0 || expectedMembers.length > 2) {
+      throw new McpOAuthGrantDeniedError()
+    }
+    const code = this.createCode()
+    if (!AUTHORIZATION_CODE_PATTERN.test(code)) {
+      throw new Error('Authorization code generator returned an invalid value.')
+    }
+    const createdAt = this.now()
+    const memberChecks = expectedMembers
+      .map(
+        () => `EXISTS (
+          SELECT 1
+          FROM mcp_connection_members AS m
+          INNER JOIN mcp_provider_profiles AS p ON p.profile_id = m.profile_id
+          WHERE m.connection_id = conn.connection_id
+            AND m.workspace_role = ?
+            AND m.profile_id = ?
+            AND m.revoked_at IS NULL
+            AND p.revoked_at IS NULL
+            AND p.encrypted_refresh_token <> ''
+        )`,
+      )
+      .join(' AND ')
+    const memberBindings = expectedMembers.flatMap((member) => [member.role, member.profileId])
+    const result = await this.db
+      .prepare(
+        `INSERT INTO mcp_oauth_authorization_codes (
+          code_hash,
+          profile_id,
+          connection_id,
+          client_id,
+          redirect_uri,
+          code_challenge,
+          scopes,
+          resource,
+          created_at,
+          expires_at,
+          used_at
+        )
+        SELECT ?, NULL, conn.connection_id, ?, ?, ?, ?, ?, ?, ?, NULL
+        FROM mcp_connections AS conn
+        WHERE conn.connection_id = ?
+          AND conn.revoked_at IS NULL
+          AND (
+            SELECT COUNT(*)
+            FROM mcp_connection_members AS m
+            INNER JOIN mcp_provider_profiles AS p ON p.profile_id = m.profile_id
+            WHERE m.connection_id = conn.connection_id
+              AND m.revoked_at IS NULL
+              AND p.revoked_at IS NULL
+              AND p.encrypted_refresh_token <> ''
+          ) = ?
+          AND ${memberChecks}`,
+      )
+      .bind(
+        await hash(code),
+        authorization.client.clientId,
+        authorization.redirectUri,
+        authorization.codeChallenge,
+        authorization.scopes.join(' '),
+        authorization.resource,
+        createdAt.toISOString(),
+        new Date(createdAt.getTime() + CODE_TTL_MS).toISOString(),
+        connectionId,
+        expectedMembers.length,
+        ...memberBindings,
       )
       .run()
     if (result.meta.changes !== 1) {
@@ -679,8 +781,9 @@ export class McpOAuthRepository {
     const row = await this.db
       .prepare(
         `SELECT
-          code_hash,
+          code.code_hash,
           code.profile_id,
+          code.connection_id,
           code.client_id,
           code.redirect_uri,
           code.code_challenge,
@@ -689,11 +792,32 @@ export class McpOAuthRepository {
           code.expires_at,
           code.used_at
         FROM mcp_oauth_authorization_codes AS code
-        INNER JOIN mcp_provider_profiles AS profile
+        LEFT JOIN mcp_provider_profiles AS profile
           ON profile.profile_id = code.profile_id
+        LEFT JOIN mcp_connections AS conn
+          ON conn.connection_id = code.connection_id
         WHERE code.code_hash = ?
-          AND profile.revoked_at IS NULL
-          AND profile.encrypted_refresh_token <> ''`,
+          AND (
+            (
+              code.profile_id IS NOT NULL
+              AND profile.revoked_at IS NULL
+              AND profile.encrypted_refresh_token <> ''
+            )
+            OR
+            (
+              code.connection_id IS NOT NULL
+              AND conn.revoked_at IS NULL
+              AND EXISTS (
+                SELECT 1
+                FROM mcp_connection_members AS m
+                INNER JOIN mcp_provider_profiles AS p ON p.profile_id = m.profile_id
+                WHERE m.connection_id = code.connection_id
+                  AND m.revoked_at IS NULL
+                  AND p.revoked_at IS NULL
+                  AND p.encrypted_refresh_token <> ''
+              )
+            )
+          )`,
       )
       .bind(await hash(input.code))
       .first<AuthorizationCodeRow>()
@@ -738,6 +862,7 @@ export class McpOAuthRepository {
     }
     return this.createTokenFamily({
       profileId: row.profile_id,
+      connectionId: row.connection_id,
       clientId,
       resource: row.resource,
       scopes: parseStoredScopes(row.scopes),
@@ -760,19 +885,39 @@ export class McpOAuthRepository {
           grant.grant_id,
           grant.family_id,
           family.profile_id,
+          family.connection_id,
           family.client_id,
           family.resource,
           grant.scopes,
           grant.refresh_expires_at,
           grant.refresh_used_at,
           family.revoked_at AS family_revoked_at,
-          profile.revoked_at AS profile_revoked_at,
-          profile.encrypted_refresh_token
+          CASE
+            WHEN family.profile_id IS NOT NULL
+              AND profile.revoked_at IS NULL
+              AND profile.encrypted_refresh_token <> ''
+              THEN 1
+            WHEN family.connection_id IS NOT NULL
+              AND conn.revoked_at IS NULL
+              AND EXISTS (
+                SELECT 1
+                FROM mcp_connection_members AS m
+                INNER JOIN mcp_provider_profiles AS p ON p.profile_id = m.profile_id
+                WHERE m.connection_id = family.connection_id
+                  AND m.revoked_at IS NULL
+                  AND p.revoked_at IS NULL
+                  AND p.encrypted_refresh_token <> ''
+              )
+              THEN 1
+            ELSE 0
+          END AS target_active
         FROM mcp_oauth_token_grants AS grant
         INNER JOIN mcp_oauth_token_families AS family
           ON family.family_id = grant.family_id
-        INNER JOIN mcp_provider_profiles AS profile
+        LEFT JOIN mcp_provider_profiles AS profile
           ON profile.profile_id = family.profile_id
+        LEFT JOIN mcp_connections AS conn
+          ON conn.connection_id = family.connection_id
         WHERE grant.refresh_token_hash = ?`,
       )
       .bind(await hash(input.refreshToken))
@@ -786,8 +931,7 @@ export class McpOAuthRepository {
     }
     if (
       row.family_revoked_at ||
-      row.profile_revoked_at ||
-      !row.encrypted_refresh_token ||
+      row.target_active !== 1 ||
       row.client_id !== clientId ||
       row.resource !== input.resource ||
       Date.parse(row.refresh_expires_at) <= this.now().getTime()
@@ -847,6 +991,7 @@ export class McpOAuthRepository {
       .prepare(
         `SELECT
           family.profile_id,
+          family.connection_id,
           family.client_id,
           family.resource,
           grant.scopes,
@@ -854,21 +999,43 @@ export class McpOAuthRepository {
         FROM mcp_oauth_token_grants AS grant
         INNER JOIN mcp_oauth_token_families AS family
           ON family.family_id = grant.family_id
-        INNER JOIN mcp_provider_profiles AS profile
+        LEFT JOIN mcp_provider_profiles AS profile
           ON profile.profile_id = family.profile_id
+        LEFT JOIN mcp_connections AS conn
+          ON conn.connection_id = family.connection_id
         WHERE grant.access_token_hash = ?
           AND grant.access_revoked_at IS NULL
           AND grant.access_expires_at > ?
           AND family.revoked_at IS NULL
-          AND profile.revoked_at IS NULL
-          AND profile.encrypted_refresh_token <> ''`,
+          AND (
+            (
+              family.profile_id IS NOT NULL
+              AND profile.revoked_at IS NULL
+              AND profile.encrypted_refresh_token <> ''
+            )
+            OR
+            (
+              family.connection_id IS NOT NULL
+              AND conn.revoked_at IS NULL
+              AND EXISTS (
+                SELECT 1
+                FROM mcp_connection_members AS m
+                INNER JOIN mcp_provider_profiles AS p ON p.profile_id = m.profile_id
+                WHERE m.connection_id = family.connection_id
+                  AND m.revoked_at IS NULL
+                  AND p.revoked_at IS NULL
+                  AND p.encrypted_refresh_token <> ''
+              )
+            )
+          )`,
       )
       .bind(await hash(token), this.now().toISOString())
       .first<AccessGrantRow>()
   }
 
   private async createTokenFamily(input: {
-    profileId: string
+    profileId: string | null
+    connectionId: string | null
     clientId: string
     resource: string
     scopes: McpOAuthScope[]
@@ -878,12 +1045,13 @@ export class McpOAuthRepository {
     await this.db
       .prepare(
         `INSERT INTO mcp_oauth_token_families (
-          family_id, profile_id, client_id, resource, created_at, revoked_at
-        ) VALUES (?, ?, ?, ?, ?, NULL)`,
+          family_id, profile_id, connection_id, client_id, resource, created_at, revoked_at
+        ) VALUES (?, ?, ?, ?, ?, ?, NULL)`,
       )
       .bind(
         familyId,
         input.profileId,
+        input.connectionId,
         input.clientId,
         input.resource,
         createdAt,
@@ -970,6 +1138,24 @@ export const authenticateMcpOAuthBearer = async (
     const { resourceUrl } = getMcpOAuthConfig(env)
     if (grant.resource !== resourceUrl) return null
 
+    if (grant.connection_id) {
+      const connection = await new McpConnectionRepository(
+        env.MCP_DB,
+        env.MCP_PROVIDER_TOKEN_ENCRYPTION_KEY,
+      ).getActiveWithCredentials(grant.connection_id)
+      if (!connection || connection.members.length === 0) return null
+      return {
+        mode: 'connection',
+        connectionId: connection.connectionId,
+        members: connection.members,
+        clientId: grant.client_id,
+        scopes: parseStoredScopes(grant.scopes),
+        expiresAt: Math.floor(Date.parse(grant.access_expires_at) / 1000),
+        resource: grant.resource,
+      }
+    }
+
+    if (!grant.profile_id) return null
     const profiles = new ProviderProfileRepository(
       env.MCP_DB,
       env.MCP_PROVIDER_TOKEN_ENCRYPTION_KEY,
@@ -980,6 +1166,7 @@ export const authenticateMcpOAuthBearer = async (
     ])
     if (!profile || profile.revokedAt || !credential) return null
     return {
+      mode: 'profile',
       profile,
       providerRefreshToken: credential,
       clientId: grant.client_id,

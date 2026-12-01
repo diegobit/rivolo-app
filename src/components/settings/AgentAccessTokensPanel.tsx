@@ -12,6 +12,12 @@ type AgentAccessTokensPanelProps = {
 const formatTimestamp = (value: string | null) =>
   value ? new Date(value).toLocaleString() : 'Never'
 
+const formatTokenWorkspaces = (workspaces?: ('personal' | 'team')[]) => {
+  if (!workspaces || workspaces.length === 0) return null
+  if (workspaces.length === 2) return 'Personal & Team'
+  return workspaces[0] === 'team' ? 'Team only' : 'Personal only'
+}
+
 export default function AgentAccessTokensPanel({
   profileId,
   online,
@@ -189,8 +195,15 @@ export default function AgentAccessTokensPanel({
                 className="flex items-center justify-between gap-3 py-3"
               >
                 <div className="min-w-0 text-xs text-slate-500">
-                  <div className="break-words text-sm font-semibold text-slate-700">
-                    {token.name}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="break-words text-sm font-semibold text-slate-700">
+                      {token.name}
+                    </span>
+                    {formatTokenWorkspaces(token.workspaces) && (
+                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                        {formatTokenWorkspaces(token.workspaces)}
+                      </span>
+                    )}
                   </div>
                   {advanced && <div className="mt-1 font-mono">{token.prefix}…</div>}
                   {advanced && <div className="mt-1">Created: {formatTimestamp(token.createdAt)}</div>}

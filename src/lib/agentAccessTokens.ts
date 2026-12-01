@@ -6,6 +6,7 @@ export type AgentAccessToken = {
   createdAt: string
   lastUsedAt: string | null
   revokedAt: string | null
+  workspaces?: ('personal' | 'team')[]
 }
 
 export type CreatedAgentAccessToken = AgentAccessToken & {

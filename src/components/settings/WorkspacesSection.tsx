@@ -106,6 +106,7 @@ type WorkspacesSectionProps = {
   // Changes when sync finishes, so the row summaries refresh.
   refreshKey: unknown
   teamSetup?: ReactNode
+  agentLink?: ReactNode
   // Changes when something asks for the sync controls, which reopens a closed row.
   openRequest?: number
 }
@@ -113,7 +114,7 @@ type WorkspacesSectionProps = {
 // Settings for the fixed AIT workspaces. The open row is the notebook shown in
 // the timeline; opening the other row switches to it, so every control below
 // it acts on the notebook named in its header.
-export default function WorkspacesSection({ children, refreshKey, teamSetup, openRequest = 0 }: WorkspacesSectionProps) {
+export default function WorkspacesSection({ children, refreshKey, teamSetup, agentLink, openRequest = 0 }: WorkspacesSectionProps) {
   const view = useWorkspaceStore((state) => state.view)
   const activeId = useWorkspaceStore((state) => state.activeId)
   const registry = useWorkspaceStore((state) => state.registry)
@@ -195,6 +196,7 @@ export default function WorkspacesSection({ children, refreshKey, teamSetup, ope
                   )}
                   {role === 'team' && teamSetup}
                   {children}
+                  {agentLink}
                   {role === 'personal' && (
                     <>
                       <PersonalPalette

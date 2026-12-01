@@ -1,10 +1,12 @@
 import {
   clearMcpProfileSessionCookie,
   mcpAllowedOrigins,
+  mcpConnectionRepository,
   mcpProfileRepository,
-  readMcpProfileSession,
+  readActiveMcpSession,
   type McpAgentAccessEnv,
 } from '../../_lib/mcpAgentAccess'
+import { isMcpWorkspaceRole } from '../../_lib/mcpConnections'
 import { ProviderProfileValidationError } from '../../_lib/providerProfiles'
 import { jsonResponse, validateMutationRequest } from '../../_lib/tokenCookie'
 
@@ -30,17 +32,58 @@ export const onRequestPost: PagesFunction<McpAgentAccessEnv> = async ({
     )
   }
 
-  const profileId = await readMcpProfileSession(request, env)
-  if (!profileId) return unauthorizedResponse(request, env)
+  const body = (await request.json().catch(() => null)) as { role?: unknown } | null
+  if (body?.role !== undefined && !isMcpWorkspaceRole(body.role)) {
+    return jsonResponse(
+      { code: 'INVALID_REQUEST', message: 'Invalid workspace role.' },
+      400,
+    )
+  }
+  const role = body?.role
 
   try {
-    const repository = mcpProfileRepository(env)
-    const profile = await repository.getMetadata(profileId)
-    if (!profile || profile.revokedAt) {
-      return unauthorizedResponse(request, env)
+    const session = await readActiveMcpSession(request, env)
+    if (!session) return unauthorizedResponse(request, env)
+
+    if (session.kind === 'connection') {
+      const connections = mcpConnectionRepository(env)
+      if (role) {
+        const { removed, remaining } = await connections.revokeMember(
+          session.connection.connectionId,
+          role,
+        )
+        if (!removed) {
+          return jsonResponse(
+            { code: 'MEMBER_NOT_FOUND', message: 'That notebook is not enabled for Agent access.' },
+            404,
+          )
+        }
+        if (!remaining) {
+          return jsonResponse(
+            { ok: true, enabled: false },
+            200,
+            { 'Set-Cookie': clearMcpProfileSessionCookie(request, env) },
+          )
+        }
+        return jsonResponse({
+          ok: true,
+          enabled: true,
+          mode: 'connection',
+          connectionId: remaining.connectionId,
+          members: remaining.members,
+          ...(remaining.members.length === 1 ? { profile: remaining.members[0].profile } : {}),
+        })
+      }
+
+      await connections.revokeConnection(session.connection.connectionId)
+      return jsonResponse(
+        { ok: true, enabled: false },
+        200,
+        { 'Set-Cookie': clearMcpProfileSessionCookie(request, env) },
+      )
     }
 
-    await repository.revoke(profileId)
+    await mcpProfileRepository(env).revoke(session.profileId)
     return jsonResponse(
       { ok: true, enabled: false },
       200,

@@ -1,0 +1,372 @@
+-- Support one Agent access connection across Personal and Team notebooks,
+-- allowing multiple notebooks per provider account (distinguished by canonical
+-- target identity) and browser-bound setup transactions.
+--
+-- As in migration 0006, SQLite cannot drop or alter table constraints in place
+-- without triggering ON DELETE CASCADE during DROP TABLE, so child tables are
+-- copied aside, parent and child tables are rebuilt, and all existing rows are
+-- restored with identical IDs, token hashes, OAuth grants, and write history.
+
+CREATE TABLE mcp_connections (
+  connection_id TEXT PRIMARY KEY NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  revoked_at TEXT
+);
+
+CREATE TABLE mcp_v8_write_operations AS SELECT * FROM mcp_write_operations;
+CREATE TABLE mcp_v8_personal_tokens AS SELECT * FROM mcp_personal_tokens;
+CREATE TABLE mcp_v8_oauth_codes AS SELECT * FROM mcp_oauth_authorization_codes;
+CREATE TABLE mcp_v8_oauth_families AS SELECT * FROM mcp_oauth_token_families;
+CREATE TABLE mcp_v8_oauth_grants AS SELECT * FROM mcp_oauth_token_grants;
+
+CREATE TABLE mcp_provider_profiles_v8 (
+  profile_id TEXT PRIMARY KEY NOT NULL,
+  provider TEXT NOT NULL CHECK (provider IN ('dropbox', 'google-drive', 'onedrive')),
+  provider_account_id TEXT NOT NULL,
+  provider_email TEXT,
+  provider_name TEXT,
+  dropbox_path TEXT,
+  google_file_id TEXT,
+  google_folder_id TEXT,
+  google_file_name TEXT,
+  time_zone TEXT NOT NULL,
+  encrypted_refresh_token TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  revoked_at TEXT,
+  daily_folder_id TEXT,
+  onedrive_folder_name TEXT,
+  credential_refreshed_at TEXT,
+  target_key TEXT GENERATED ALWAYS AS (
+    CASE provider
+      WHEN 'dropbox' THEN lower(dropbox_path)
+      WHEN 'google-drive' THEN google_file_id
+      WHEN 'onedrive' THEN daily_folder_id
+    END
+  ) STORED,
+  CHECK (
+    (
+      provider = 'dropbox'
+      AND dropbox_path IS NOT NULL
+      AND google_file_id IS NULL
+      AND google_folder_id IS NULL
+      AND google_file_name IS NULL
+      AND onedrive_folder_name IS NULL
+    )
+    OR
+    (
+      provider = 'google-drive'
+      AND dropbox_path IS NULL
+      AND google_file_id IS NOT NULL
+      AND google_file_name IS NOT NULL
+      AND onedrive_folder_name IS NULL
+    )
+    OR
+    (
+      provider = 'onedrive'
+      AND dropbox_path IS NULL
+      AND google_file_id IS NULL
+      AND google_folder_id IS NULL
+      AND google_file_name IS NULL
+      AND daily_folder_id IS NOT NULL
+      AND onedrive_folder_name IS NOT NULL
+    )
+  )
+);
+
+INSERT INTO mcp_provider_profiles_v8 (
+  profile_id, provider, provider_account_id, provider_email, provider_name,
+  dropbox_path, google_file_id, google_folder_id, google_file_name, time_zone,
+  encrypted_refresh_token, created_at, updated_at, revoked_at, daily_folder_id,
+  onedrive_folder_name, credential_refreshed_at
+)
+SELECT
+  profile_id, provider, provider_account_id, provider_email, provider_name,
+  dropbox_path, google_file_id, google_folder_id, google_file_name, time_zone,
+  encrypted_refresh_token, created_at, updated_at, revoked_at, daily_folder_id,
+  onedrive_folder_name, credential_refreshed_at
+FROM mcp_provider_profiles;
+
+DROP TABLE mcp_oauth_token_grants;
+DROP TABLE mcp_oauth_token_families;
+DROP TABLE mcp_oauth_authorization_codes;
+DROP TABLE mcp_personal_tokens;
+DROP TABLE mcp_provider_profiles;
+
+ALTER TABLE mcp_provider_profiles_v8 RENAME TO mcp_provider_profiles;
+
+CREATE UNIQUE INDEX mcp_provider_profiles_target_unique
+  ON mcp_provider_profiles (provider, provider_account_id, target_key);
+
+CREATE INDEX mcp_provider_profiles_credential_refresh
+  ON mcp_provider_profiles (provider, credential_refreshed_at)
+  WHERE revoked_at IS NULL;
+
+CREATE TABLE mcp_connection_members (
+  connection_id TEXT NOT NULL,
+  workspace_role TEXT NOT NULL CHECK (workspace_role IN ('personal', 'team')),
+  profile_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  revoked_at TEXT,
+  PRIMARY KEY (connection_id, workspace_role),
+  FOREIGN KEY (connection_id)
+    REFERENCES mcp_connections(connection_id)
+    ON DELETE CASCADE,
+  FOREIGN KEY (profile_id)
+    REFERENCES mcp_provider_profiles(profile_id)
+    ON DELETE CASCADE
+);
+
+CREATE INDEX mcp_connection_members_profile
+  ON mcp_connection_members (profile_id, revoked_at);
+
+CREATE TABLE mcp_personal_tokens (
+  token_id TEXT PRIMARY KEY NOT NULL,
+  profile_id TEXT,
+  connection_id TEXT,
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 80),
+  token_hash TEXT NOT NULL UNIQUE CHECK (length(token_hash) = 64),
+  token_prefix TEXT NOT NULL CHECK (length(token_prefix) BETWEEN 8 AND 16),
+  scopes TEXT NOT NULL DEFAULT 'notes:read notes:write'
+    CHECK (scopes = 'notes:read notes:write'),
+  created_at TEXT NOT NULL,
+  last_used_at TEXT,
+  revoked_at TEXT,
+  FOREIGN KEY (profile_id)
+    REFERENCES mcp_provider_profiles(profile_id)
+    ON DELETE CASCADE,
+  FOREIGN KEY (connection_id)
+    REFERENCES mcp_connections(connection_id)
+    ON DELETE CASCADE,
+  CHECK (
+    (profile_id IS NOT NULL AND connection_id IS NULL)
+    OR
+    (profile_id IS NULL AND connection_id IS NOT NULL)
+  )
+);
+
+CREATE INDEX mcp_personal_tokens_profile_created
+  ON mcp_personal_tokens (profile_id, created_at DESC);
+
+CREATE INDEX mcp_personal_tokens_connection_created
+  ON mcp_personal_tokens (connection_id, created_at DESC);
+
+CREATE TABLE mcp_oauth_authorization_codes (
+  code_hash TEXT PRIMARY KEY NOT NULL CHECK (length(code_hash) = 64),
+  profile_id TEXT,
+  connection_id TEXT,
+  client_id TEXT NOT NULL,
+  redirect_uri TEXT NOT NULL,
+  code_challenge TEXT NOT NULL,
+  scopes TEXT NOT NULL,
+  resource TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  used_at TEXT,
+  FOREIGN KEY (profile_id)
+    REFERENCES mcp_provider_profiles(profile_id)
+    ON DELETE CASCADE,
+  FOREIGN KEY (connection_id)
+    REFERENCES mcp_connections(connection_id)
+    ON DELETE CASCADE,
+  FOREIGN KEY (client_id)
+    REFERENCES mcp_oauth_clients(client_id)
+    ON DELETE CASCADE,
+  CHECK (
+    (profile_id IS NOT NULL AND connection_id IS NULL)
+    OR
+    (profile_id IS NULL AND connection_id IS NOT NULL)
+  )
+);
+
+CREATE INDEX mcp_oauth_codes_expiry
+  ON mcp_oauth_authorization_codes (expires_at);
+
+CREATE TABLE mcp_oauth_token_families (
+  family_id TEXT PRIMARY KEY NOT NULL,
+  profile_id TEXT,
+  connection_id TEXT,
+  client_id TEXT NOT NULL,
+  resource TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  revoked_at TEXT,
+  FOREIGN KEY (profile_id)
+    REFERENCES mcp_provider_profiles(profile_id)
+    ON DELETE CASCADE,
+  FOREIGN KEY (connection_id)
+    REFERENCES mcp_connections(connection_id)
+    ON DELETE CASCADE,
+  FOREIGN KEY (client_id)
+    REFERENCES mcp_oauth_clients(client_id)
+    ON DELETE CASCADE,
+  CHECK (
+    (profile_id IS NOT NULL AND connection_id IS NULL)
+    OR
+    (profile_id IS NULL AND connection_id IS NOT NULL)
+  )
+);
+
+CREATE INDEX mcp_oauth_families_profile
+  ON mcp_oauth_token_families (profile_id, created_at DESC);
+
+CREATE INDEX mcp_oauth_families_connection
+  ON mcp_oauth_token_families (connection_id, created_at DESC);
+
+CREATE TABLE mcp_oauth_token_grants (
+  grant_id TEXT PRIMARY KEY NOT NULL,
+  family_id TEXT NOT NULL,
+  access_token_hash TEXT NOT NULL UNIQUE CHECK (length(access_token_hash) = 64),
+  refresh_token_hash TEXT NOT NULL UNIQUE CHECK (length(refresh_token_hash) = 64),
+  scopes TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  access_expires_at TEXT NOT NULL,
+  refresh_expires_at TEXT NOT NULL,
+  access_revoked_at TEXT,
+  refresh_used_at TEXT,
+  FOREIGN KEY (family_id)
+    REFERENCES mcp_oauth_token_families(family_id)
+    ON DELETE CASCADE
+);
+
+CREATE INDEX mcp_oauth_grants_family
+  ON mcp_oauth_token_grants (family_id, created_at DESC);
+
+INSERT INTO mcp_write_operations
+SELECT * FROM mcp_v8_write_operations;
+
+INSERT INTO mcp_personal_tokens (
+  token_id, profile_id, connection_id, name, token_hash, token_prefix,
+  scopes, created_at, last_used_at, revoked_at
+)
+SELECT
+  token_id, profile_id, NULL, name, token_hash, token_prefix,
+  scopes, created_at, last_used_at, revoked_at
+FROM mcp_v8_personal_tokens;
+
+INSERT INTO mcp_oauth_authorization_codes (
+  code_hash, profile_id, connection_id, client_id, redirect_uri, code_challenge,
+  scopes, resource, created_at, expires_at, used_at
+)
+SELECT
+  code_hash, profile_id, NULL, client_id, redirect_uri, code_challenge,
+  scopes, resource, created_at, expires_at, used_at
+FROM mcp_v8_oauth_codes;
+
+INSERT INTO mcp_oauth_token_families (
+  family_id, profile_id, connection_id, client_id, resource, created_at, revoked_at
+)
+SELECT
+  family_id, profile_id, NULL, client_id, resource, created_at, revoked_at
+FROM mcp_v8_oauth_families;
+
+INSERT INTO mcp_oauth_token_grants
+SELECT * FROM mcp_v8_oauth_grants;
+
+DROP TABLE mcp_v8_write_operations;
+DROP TABLE mcp_v8_personal_tokens;
+DROP TABLE mcp_v8_oauth_codes;
+DROP TABLE mcp_v8_oauth_families;
+DROP TABLE mcp_v8_oauth_grants;
+
+CREATE TABLE mcp_setup_transactions (
+  transaction_id TEXT PRIMARY KEY NOT NULL,
+  browser_token_hash TEXT NOT NULL CHECK (length(browser_token_hash) = 64),
+  requested_roles TEXT NOT NULL CHECK (requested_roles IN ('personal', 'team', 'personal,team')),
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  consumed_at TEXT,
+  committed_connection_id TEXT REFERENCES mcp_connections(connection_id) ON DELETE SET NULL
+);
+
+CREATE INDEX mcp_setup_transactions_expiry
+  ON mcp_setup_transactions (expires_at);
+
+CREATE TABLE mcp_setup_targets (
+  transaction_id TEXT NOT NULL,
+  workspace_role TEXT NOT NULL CHECK (workspace_role IN ('personal', 'team')),
+  provider TEXT NOT NULL CHECK (provider IN ('dropbox', 'google-drive', 'onedrive')),
+  provider_account_id TEXT NOT NULL,
+  provider_email TEXT,
+  provider_name TEXT,
+  dropbox_path TEXT,
+  google_file_id TEXT,
+  google_folder_id TEXT,
+  google_file_name TEXT,
+  daily_folder_id TEXT,
+  onedrive_folder_name TEXT,
+  time_zone TEXT NOT NULL,
+  encrypted_refresh_token TEXT NOT NULL,
+  verified_at TEXT NOT NULL,
+  PRIMARY KEY (transaction_id, workspace_role),
+  FOREIGN KEY (transaction_id)
+    REFERENCES mcp_setup_transactions(transaction_id)
+    ON DELETE CASCADE
+);
+
+CREATE TRIGGER mcp_revoke_personal_tokens_after_profile_revoke
+AFTER UPDATE OF revoked_at ON mcp_provider_profiles
+WHEN OLD.revoked_at IS NULL AND NEW.revoked_at IS NOT NULL
+BEGIN
+  UPDATE mcp_personal_tokens
+  SET revoked_at = NEW.revoked_at
+  WHERE profile_id = NEW.profile_id AND revoked_at IS NULL;
+END;
+
+CREATE TRIGGER mcp_revoke_oauth_after_profile_revoke
+AFTER UPDATE OF revoked_at ON mcp_provider_profiles
+WHEN OLD.revoked_at IS NULL AND NEW.revoked_at IS NOT NULL
+BEGIN
+  UPDATE mcp_oauth_token_families
+  SET revoked_at = NEW.revoked_at
+  WHERE profile_id = NEW.profile_id AND revoked_at IS NULL;
+
+  UPDATE mcp_oauth_authorization_codes
+  SET used_at = NEW.revoked_at
+  WHERE profile_id = NEW.profile_id AND used_at IS NULL;
+END;
+
+CREATE TRIGGER mcp_revoke_connection_members_after_profile_revoke
+AFTER UPDATE OF revoked_at ON mcp_provider_profiles
+WHEN OLD.revoked_at IS NULL AND NEW.revoked_at IS NOT NULL
+BEGIN
+  UPDATE mcp_connection_members
+  SET revoked_at = NEW.revoked_at
+  WHERE profile_id = NEW.profile_id AND revoked_at IS NULL;
+END;
+
+CREATE TRIGGER mcp_revoke_empty_connection_after_member_revoke
+AFTER UPDATE OF revoked_at ON mcp_connection_members
+WHEN OLD.revoked_at IS NULL AND NEW.revoked_at IS NOT NULL
+BEGIN
+  UPDATE mcp_connections
+  SET revoked_at = NEW.revoked_at, updated_at = NEW.revoked_at
+  WHERE connection_id = NEW.connection_id
+    AND revoked_at IS NULL
+    AND NOT EXISTS (
+      SELECT 1 FROM mcp_connection_members AS active_member
+      WHERE active_member.connection_id = NEW.connection_id
+        AND active_member.revoked_at IS NULL
+    );
+END;
+
+CREATE TRIGGER mcp_revoke_connection_credentials_after_connection_revoke
+AFTER UPDATE OF revoked_at ON mcp_connections
+WHEN OLD.revoked_at IS NULL AND NEW.revoked_at IS NOT NULL
+BEGIN
+  UPDATE mcp_connection_members
+  SET revoked_at = NEW.revoked_at
+  WHERE connection_id = NEW.connection_id AND revoked_at IS NULL;
+
+  UPDATE mcp_personal_tokens
+  SET revoked_at = NEW.revoked_at
+  WHERE connection_id = NEW.connection_id AND revoked_at IS NULL;
+
+  UPDATE mcp_oauth_token_families
+  SET revoked_at = NEW.revoked_at
+  WHERE connection_id = NEW.connection_id AND revoked_at IS NULL;
+
+  UPDATE mcp_oauth_authorization_codes
+  SET used_at = NEW.revoked_at
+  WHERE connection_id = NEW.connection_id AND used_at IS NULL;
+END;

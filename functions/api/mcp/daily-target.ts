@@ -1,6 +1,13 @@
 import { refreshDropboxAccessToken, type DropboxOAuthEnv } from '../../_lib/dropboxOAuth'
 import { refreshGoogleAccessToken, type GoogleOAuthEnv } from '../../_lib/googleOAuth'
-import { mcpAllowedOrigins, mcpProfileRepository, readMcpProfileSession, type McpAgentAccessEnv } from '../../_lib/mcpAgentAccess'
+import {
+  mcpAllowedOrigins,
+  mcpConnectionRepository,
+  mcpProfileRepository,
+  readActiveMcpSession,
+  type McpAgentAccessEnv,
+} from '../../_lib/mcpAgentAccess'
+import { isMcpWorkspaceRole } from '../../_lib/mcpConnections'
 import { jsonResponse, validateMutationRequest } from '../../_lib/tokenCookie'
 import { ProviderAccessError, verifyDropboxDailyTarget, verifyGoogleDailyTarget } from '../../_lib/providerAccess'
 
@@ -9,20 +16,60 @@ type Env = DropboxOAuthEnv & GoogleOAuthEnv & McpAgentAccessEnv
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const invalid = validateMutationRequest(request, mcpAllowedOrigins(env))
   if (invalid) return jsonResponse({ message: invalid }, 403)
-  const body = await request.json().catch(() => null) as { provider?: unknown; folder?: unknown } | null
+  const body = (await request.json().catch(() => null)) as {
+    provider?: unknown
+    folder?: unknown
+    role?: unknown
+  } | null
   const folder = body?.folder
   if (typeof folder !== 'string' || folder.length > 512 || !/^(?:id:)?[A-Za-z0-9_-]+$/.test(folder)) {
     return jsonResponse({ message: 'A daily notebook folder is required.' }, 400)
   }
+  if (body?.role !== undefined && !isMcpWorkspaceRole(body.role)) {
+    return jsonResponse({ message: 'Invalid workspace role.' }, 400)
+  }
   try {
-    const profileId = await readMcpProfileSession(request, env)
-    const repository = mcpProfileRepository(env)
-    const profile = profileId ? await repository.getMetadata(profileId) : null
-    if (!profile || profile.revokedAt || profile.provider !== body?.provider) return jsonResponse({ message: 'Agent access is not enabled for this provider.' }, 403)
-    if (profile.dailyFolderId === folder) return jsonResponse({ enabled: true, profile })
+    const session = await readActiveMcpSession(request, env)
+    if (!session) return jsonResponse({ message: 'Agent access is not enabled for this provider.' }, 403)
+
+    let profile = session.kind === 'profile' ? session.profile : null
+    if (session.kind === 'connection') {
+      if (body?.role) {
+        const matched = session.connection.members.find((member) => member.role === body.role)
+        profile = matched?.profile ?? null
+      } else {
+        const matched = session.connection.members.filter((member) => member.profile.provider === body?.provider)
+        if (matched.length > 1) {
+          return jsonResponse({ message: 'Specify which notebook should move to daily sync.' }, 400)
+        }
+        profile = matched[0]?.profile ?? null
+      }
+    }
+
+    if (!profile || profile.revokedAt || profile.provider !== body?.provider) {
+      return jsonResponse({ message: 'Agent access is not enabled for this provider.' }, 403)
+    }
+    const respondWithUpdated = async (updatedProfile: typeof profile) => {
+      if (session.kind === 'connection') {
+        const updatedConnection = await mcpConnectionRepository(env).getActive(session.connection.connectionId)
+        if (updatedConnection) {
+          return jsonResponse({
+            enabled: true,
+            mode: 'connection',
+            connectionId: updatedConnection.connectionId,
+            members: updatedConnection.members,
+            profile: updatedProfile,
+          })
+        }
+      }
+      return jsonResponse({ enabled: true, mode: 'profile', profile: updatedProfile })
+    }
+
+    if (profile.dailyFolderId === folder) return respondWithUpdated(profile)
     if (profile.provider === 'onedrive') {
       return jsonResponse({ message: 'OneDrive Agent access already uses the daily notebook.' }, 409)
     }
+    const repository = mcpProfileRepository(env)
     const refreshToken = await repository.decryptCredential(profile.profileId)
     if (!refreshToken) return jsonResponse({ message: 'Agent access is not connected.' }, 401)
     if (profile.provider === 'dropbox') {
@@ -32,10 +79,10 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       const token = await refreshGoogleAccessToken(refreshToken, env)
       await verifyGoogleDailyTarget(token.access_token, folder, profile.target)
     }
-    if (!await repository.setDailyFolder(profile, folder)) {
+    if (!(await repository.setDailyFolder(profile, folder))) {
       return jsonResponse({ message: 'Agent access was changed in another session. Refresh its settings before retrying.' }, 409)
     }
-    return jsonResponse({ enabled: true, profile: { ...profile, dailyFolderId: folder } })
+    return respondWithUpdated({ ...profile, dailyFolderId: folder })
   } catch (error) {
     if (error instanceof ProviderAccessError) return jsonResponse({ message: error.message }, error.status)
     return jsonResponse({ message: 'Could not move Agent access to the daily notebook. Retry from sync settings.' }, 503)

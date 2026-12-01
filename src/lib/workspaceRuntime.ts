@@ -496,6 +496,24 @@ export const agentAccessWorkspaceId = (): string | null => {
   }
 }
 
+export const storedAgentAccessWorkspaceMarker = (): string | null => {
+  try {
+    return window.localStorage.getItem(AGENT_ACCESS_WORKSPACE_KEY)
+  } catch {
+    return null
+  }
+}
+
+// Retires the legacy single-workspace browser marker once the server session
+// reports workspace roles directly.
+export const retireAgentAccessWorkspaceMarker = () => {
+  try {
+    window.localStorage.removeItem(AGENT_ACCESS_WORKSPACE_KEY)
+  } catch {
+    // Retried on the next load.
+  }
+}
+
 // Records the owner before Agent access is enabled. Throws when it cannot be
 // stored, so the profile is never enabled without an owner. Returns a function
 // that restores the previous owner if enabling fails.

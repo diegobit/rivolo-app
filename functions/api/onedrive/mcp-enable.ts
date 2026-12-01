@@ -8,10 +8,13 @@ import {
 import {
   createMcpProfileSessionCookie,
   mcpProfileRepository,
+  mcpSetupTransactionRepository,
   parseOneDriveEnableBody,
+  readMcpSetupCookie,
   setCookieHeaders,
   type McpAgentAccessEnv,
 } from '../../_lib/mcpAgentAccess'
+import { McpSetupError } from '../../_lib/mcpConnections'
 import {
   fetchOneDriveAccount,
   ProviderAccessError,
@@ -53,6 +56,17 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     return jsonResponse({ code: 'INVALID_REQUEST', message }, 400)
   }
 
+  let setupCookie: { transactionId: string; browserToken: string } | null = null
+  if (input.setupTransactionId) {
+    setupCookie = await readMcpSetupCookie(request, env)
+    if (!setupCookie || setupCookie.transactionId !== input.setupTransactionId) {
+      return jsonResponse(
+        { code: 'SETUP_EXPIRED', message: 'Agent access setup expired. Start again.' },
+        401,
+      )
+    }
+  }
+
   const providerCookie = requestCookieConfig(request, oneDriveCookieConfig(env))
   if (providerCookie instanceof Response) return providerCookie
   const refreshToken = await readStoredToken(request, providerCookie)
@@ -85,15 +99,29 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       fetchOneDriveAccount(token.access_token),
       verifyOneDriveDailyTarget(token.access_token, input.target.folder),
     ])
-    const profile = await mcpProfileRepository(env).createOrUpdate({
-      provider: 'onedrive',
+    const profileInput = {
+      provider: 'onedrive' as const,
       providerAccountId: account.accountId,
       providerEmail: account.email,
       providerName: account.name,
       target,
       timeZone: input.timeZone,
       refreshToken: nextRefreshToken,
-    })
+    }
+    if (setupCookie && input.workspaceRole) {
+      const staged = await mcpSetupTransactionRepository(env).stageTarget({
+        transactionId: setupCookie.transactionId,
+        browserToken: setupCookie.browserToken,
+        role: input.workspaceRole,
+        input: profileInput,
+      })
+      return jsonResponse(
+        { staged: true, target: staged },
+        200,
+        { 'Set-Cookie': browserCookie },
+      )
+    }
+    const profile = await mcpProfileRepository(env).createOrUpdate(profileInput)
     return jsonResponse(
       { enabled: true, profile },
       200,
@@ -103,6 +131,13 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       ),
     )
   } catch (error) {
+    if (error instanceof McpSetupError) {
+      return jsonResponse(
+        { code: error.code, message: error.message },
+        error.status,
+        { 'Set-Cookie': browserCookie },
+      )
+    }
     if (error instanceof ProviderAccessError) {
       return jsonResponse(
         { code: error.code, message: error.message },

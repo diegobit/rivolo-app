@@ -1,6 +1,14 @@
 import {
+  isMcpWorkspaceRole,
+  McpConnectionRepository,
+  McpSetupTransactionRepository,
+  type McpConnectionMetadata,
+  type McpWorkspaceRole,
+} from './mcpConnections'
+import {
   ProviderProfileRepository,
   ProviderProfileValidationError,
+  type ProviderProfileMetadata,
 } from './providerProfiles'
 import {
   clearTokenCookieHeader,
@@ -16,7 +24,12 @@ export type McpAgentAccessEnv = {
   MCP_ALLOWED_ORIGINS?: string
 }
 
-type DropboxEnableBody = {
+type SetupStageFields = {
+  setupTransactionId?: string
+  workspaceRole?: McpWorkspaceRole
+}
+
+type DropboxEnableBody = SetupStageFields & {
   timeZone: string
   dailyFolderId?: string
   target: {
@@ -24,7 +37,7 @@ type DropboxEnableBody = {
   }
 }
 
-type GoogleDriveEnableBody = {
+type GoogleDriveEnableBody = SetupStageFields & {
   timeZone: string
   dailyFolderId?: string
   target: {
@@ -32,16 +45,30 @@ type GoogleDriveEnableBody = {
   }
 }
 
-type OneDriveEnableBody = {
+type OneDriveEnableBody = SetupStageFields & {
   timeZone: string
   target: {
     folder: string
   }
 }
 
-const MCP_PROFILE_SESSION_COOKIE = 'rivolo_mcp_profile'
+export type McpSessionCookie =
+  | { kind: 'profile'; profileId: string }
+  | { kind: 'connection'; connectionId: string }
+
+export type ActiveMcpSession =
+  | { kind: 'profile'; profileId: string; profile: ProviderProfileMetadata }
+  | { kind: 'connection'; connection: McpConnectionMetadata }
+
+export const MCP_PROFILE_SESSION_COOKIE = 'rivolo_mcp_profile'
 const MCP_PROFILE_SESSION_PATH = '/api/mcp'
 const COOKIE_MAX_AGE_SECONDS = 60 * 60 * 24 * 400
+
+export const MCP_SETUP_COOKIE = 'rivolo_mcp_setup'
+const MCP_SETUP_COOKIE_PATH = '/api'
+const SETUP_COOKIE_MAX_AGE_SECONDS = 60 * 10
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+const CONNECTION_PREFIX = 'conn:'
 
 const requiredText = (value: unknown, field: string, maxLength: number) => {
   if (typeof value !== 'string') {
@@ -71,8 +98,38 @@ const dailyFolderId = (value: unknown, pattern: RegExp) => {
   return ref
 }
 
+const parseSetupFields = (input: {
+  setupTransactionId?: unknown
+  workspaceRole?: unknown
+} | null): SetupStageFields => {
+  const hasTx = input?.setupTransactionId !== undefined
+  const hasRole = input?.workspaceRole !== undefined
+  if (!hasTx && !hasRole) return {}
+  if (!hasTx || !hasRole) {
+    throw new ProviderProfileValidationError(
+      'setupTransactionId and workspaceRole must be provided together.',
+    )
+  }
+  if (typeof input?.setupTransactionId !== 'string' || !UUID.test(input.setupTransactionId)) {
+    throw new ProviderProfileValidationError('setupTransactionId is invalid.')
+  }
+  if (!isMcpWorkspaceRole(input?.workspaceRole)) {
+    throw new ProviderProfileValidationError('workspaceRole is invalid.')
+  }
+  return {
+    setupTransactionId: input.setupTransactionId,
+    workspaceRole: input.workspaceRole,
+  }
+}
+
 export const parseDropboxEnableBody = (body: unknown): DropboxEnableBody => {
-  const input = body as { timeZone?: unknown; dailyFolderId?: unknown; target?: { path?: unknown } } | null
+  const input = body as {
+    timeZone?: unknown
+    dailyFolderId?: unknown
+    setupTransactionId?: unknown
+    workspaceRole?: unknown
+    target?: { path?: unknown }
+  } | null
   const path = requiredText(input?.target?.path, 'target.path', 1024)
   if (
     !path.startsWith('/') ||
@@ -86,6 +143,7 @@ export const parseDropboxEnableBody = (body: unknown): DropboxEnableBody => {
     )
   }
   return {
+    ...parseSetupFields(input),
     timeZone: validateTimeZone(input?.timeZone),
     target: { path },
     dailyFolderId: dailyFolderId(input?.dailyFolderId, /^id:[A-Za-z0-9_-]+$/),
@@ -93,8 +151,15 @@ export const parseDropboxEnableBody = (body: unknown): DropboxEnableBody => {
 }
 
 export const parseGoogleDriveEnableBody = (body: unknown): GoogleDriveEnableBody => {
-  const input = body as { timeZone?: unknown; dailyFolderId?: unknown; target?: { fileId?: unknown } } | null
+  const input = body as {
+    timeZone?: unknown
+    dailyFolderId?: unknown
+    setupTransactionId?: unknown
+    workspaceRole?: unknown
+    target?: { fileId?: unknown }
+  } | null
   return {
+    ...parseSetupFields(input),
     timeZone: validateTimeZone(input?.timeZone),
     dailyFolderId: dailyFolderId(input?.dailyFolderId, /^[A-Za-z0-9_-]+$/),
     target: {
@@ -106,12 +171,18 @@ export const parseGoogleDriveEnableBody = (body: unknown): GoogleDriveEnableBody
 // OneDrive notebooks are always daily: the target is the folder itself, as a
 // canonical Graph item address.
 export const parseOneDriveEnableBody = (body: unknown): OneDriveEnableBody => {
-  const input = body as { timeZone?: unknown; target?: { folder?: unknown } } | null
+  const input = body as {
+    timeZone?: unknown
+    setupTransactionId?: unknown
+    workspaceRole?: unknown
+    target?: { folder?: unknown }
+  } | null
   const folder = requiredText(input?.target?.folder, 'target.folder', 1023)
   if (!/^\/drives\/[A-Za-z0-9!_%.-]+\/items\/[A-Za-z0-9!_%.-]+$/.test(folder)) {
     throw new ProviderProfileValidationError('target.folder must be a OneDrive item address.')
   }
   return {
+    ...parseSetupFields(input),
     timeZone: validateTimeZone(input?.timeZone),
     target: { folder },
   }
@@ -129,6 +200,18 @@ export const mcpProfileRepository = (env: McpAgentAccessEnv) =>
     env.MCP_PROVIDER_TOKEN_ENCRYPTION_KEY,
   )
 
+export const mcpConnectionRepository = (env: McpAgentAccessEnv) =>
+  new McpConnectionRepository(
+    env.MCP_DB,
+    env.MCP_PROVIDER_TOKEN_ENCRYPTION_KEY,
+  )
+
+export const mcpSetupTransactionRepository = (env: McpAgentAccessEnv) =>
+  new McpSetupTransactionRepository(
+    env.MCP_DB,
+    env.MCP_PROVIDER_TOKEN_ENCRYPTION_KEY,
+  )
+
 export const mcpProfileSessionCookieConfig = (
   env: McpAgentAccessEnv,
 ): CookieConfig => ({
@@ -139,32 +222,113 @@ export const mcpProfileSessionCookieConfig = (
   sameSite: 'Lax',
 })
 
+export const mcpSetupCookieConfig = (
+  env: McpAgentAccessEnv,
+): CookieConfig => ({
+  name: MCP_SETUP_COOKIE,
+  path: MCP_SETUP_COOKIE_PATH,
+  secret: env.MCP_PROFILE_SESSION_ENCRYPTION_KEY,
+  maxAgeSeconds: SETUP_COOKIE_MAX_AGE_SECONDS,
+  sameSite: 'Lax',
+})
+
 export const createMcpProfileSessionCookie = (
   request: Request,
   env: McpAgentAccessEnv,
   profileId: string,
 ) => createTokenCookieHeader(request, mcpProfileSessionCookieConfig(env), profileId)
 
+export const createMcpConnectionSessionCookie = (
+  request: Request,
+  env: McpAgentAccessEnv,
+  connectionId: string,
+) =>
+  createTokenCookieHeader(
+    request,
+    mcpProfileSessionCookieConfig(env),
+    `${CONNECTION_PREFIX}${connectionId}`,
+  )
+
 export const clearMcpProfileSessionCookie = (
   request: Request,
   env: McpAgentAccessEnv,
 ) => clearTokenCookieHeader(request, mcpProfileSessionCookieConfig(env))
 
-export const readMcpProfileSession = (request: Request, env: McpAgentAccessEnv) =>
-  readStoredToken(request, mcpProfileSessionCookieConfig(env))
+export const createMcpSetupCookie = (
+  request: Request,
+  env: McpAgentAccessEnv,
+  transactionId: string,
+  browserToken: string,
+) =>
+  createTokenCookieHeader(
+    request,
+    mcpSetupCookieConfig(env),
+    `${transactionId}:${browserToken}`,
+  )
+
+export const clearMcpSetupCookie = (
+  request: Request,
+  env: McpAgentAccessEnv,
+) => clearTokenCookieHeader(request, mcpSetupCookieConfig(env))
+
+export const readMcpSetupCookie = async (
+  request: Request,
+  env: McpAgentAccessEnv,
+): Promise<{ transactionId: string; browserToken: string } | null> => {
+  const value = await readStoredToken(request, mcpSetupCookieConfig(env))
+  if (!value) return null
+  const sep = value.indexOf(':')
+  if (sep <= 0) return null
+  const transactionId = value.slice(0, sep)
+  const browserToken = value.slice(sep + 1)
+  if (!UUID.test(transactionId) || !browserToken) return null
+  return { transactionId, browserToken }
+}
+
+export const readMcpSession = async (
+  request: Request,
+  env: McpAgentAccessEnv,
+): Promise<McpSessionCookie | null> => {
+  const raw = await readStoredToken(request, mcpProfileSessionCookieConfig(env))
+  if (!raw) return null
+  if (raw.startsWith(CONNECTION_PREFIX)) {
+    const connectionId = raw.slice(CONNECTION_PREFIX.length)
+    return UUID.test(connectionId) ? { kind: 'connection', connectionId } : null
+  }
+  return UUID.test(raw) ? { kind: 'profile', profileId: raw } : null
+}
+
+export const readMcpProfileSession = async (request: Request, env: McpAgentAccessEnv) => {
+  const session = await readMcpSession(request, env)
+  return session?.kind === 'profile' ? session.profileId : null
+}
+
+export const readActiveMcpSession = async (
+  request: Request,
+  env: McpAgentAccessEnv,
+): Promise<ActiveMcpSession | null> => {
+  const session = await readMcpSession(request, env)
+  if (!session) return null
+  if (session.kind === 'connection') {
+    const connection = await mcpConnectionRepository(env).getActive(session.connectionId)
+    return connection ? { kind: 'connection', connection } : null
+  }
+  const repository = mcpProfileRepository(env)
+  const [profile, credential] = await Promise.all([
+    repository.getMetadata(session.profileId),
+    repository.decryptCredential(session.profileId),
+  ])
+  return profile && !profile.revokedAt && credential
+    ? { kind: 'profile', profileId: session.profileId, profile }
+    : null
+}
 
 export const readActiveMcpProfileSession = async (
   request: Request,
   env: McpAgentAccessEnv,
 ) => {
-  const profileId = await readMcpProfileSession(request, env)
-  if (!profileId) return null
-  const repository = mcpProfileRepository(env)
-  const [profile, credential] = await Promise.all([
-    repository.getMetadata(profileId),
-    repository.decryptCredential(profileId),
-  ])
-  return profile && !profile.revokedAt && credential ? profileId : null
+  const session = await readActiveMcpSession(request, env)
+  return session?.kind === 'profile' ? session.profileId : null
 }
 
 export const setCookieHeaders = (...cookies: string[]) => {
