@@ -30,6 +30,8 @@ const routeOneDrive = async (page: Page, graphCalls: string[], remote: Remote) =
     socket.onMessage((message) => { if (message === 'ping') socket.send('pong') })
   })
   await page.context().route('https://login.microsoftonline.com/common/oauth2/v2.0/authorize?**', (route) => {
+    // The full-page sign-in replaces the document and its relay sockets.
+    remote.sockets.clear()
     const url = new URL(route.request().url())
     const callback = new URL(url.searchParams.get('redirect_uri')!)
     callback.searchParams.set('state', url.searchParams.get('state')!)
@@ -85,7 +87,7 @@ const routeOneDrive = async (page: Page, graphCalls: string[], remote: Remote) =
   })
 }
 
-const connectWorkspaces = async (page: Page) => {
+const connectWorkspaces = async (page: Page, { waitForPersonalSync = false } = {}) => {
   // Personal connects from its Workspaces row; Team from its own row.
   await page.goto('/settings')
   await expect(page.getByRole('heading', { name: /^(Workspaces|Cloud sync)$/ })).toBeVisible()
@@ -93,6 +95,11 @@ const connectWorkspaces = async (page: Page) => {
   await page.locator('#settings-sync').getByRole('button', { name: /^OneDrive / }).click()
   await page.getByRole('button', { name: 'Connect OneDrive', exact: true }).click()
   await expect(page).toHaveURL(/\/settings$/)
+  if (waitForPersonalSync) {
+    // Team sign-in unloads the page. Finish Personal's first sync so its
+    // verified folder can reconnect to the relay after the redirect.
+    await expect(page.locator('#settings-sync').getByRole('button', { name: /^Personal/ })).toContainText('synced just now')
+  }
   await page.locator('#settings-sync').getByRole('button', { name: /^Team/ }).click()
   await page.getByLabel('OneDrive folder link or path').fill('/Team')
   await page.getByRole('button', { name: 'Connect Team OneDrive' }).click()
@@ -104,6 +111,7 @@ const connectWorkspaces = async (page: Page) => {
 
 test('switching between two connected OneDrive workspaces', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'chromium-desktop', 'Measured on the desktop chooser')
+  test.setTimeout(60_000)
   const graphCalls: string[] = []
   const pulls: string[] = []
   const remote: Remote = { sockets: new Map(), edits: new Map(), hold: null }
@@ -112,9 +120,10 @@ test('switching between two connected OneDrive workspaces', async ({ page }, tes
     if (message.text().startsWith('PERF')) console.log(message.text())
   })
   await routeOneDrive(page, graphCalls, remote)
-  await connectWorkspaces(page)
+  await connectWorkspaces(page, { waitForPersonalSync: true })
 
   await expect(page.locator('.cm-content').filter({ hasText: 'Team note on 2026-11-24' })).toBeVisible({ timeout: 20000 })
+  await expect.poll(() => [...remote.sockets.keys()].sort()).toEqual(['personal-folder', 'team-folder'])
   await page.waitForTimeout(3000)
   const results: string[] = []
   // Editors torn down while a switch settles: each reload of the timeline
@@ -294,18 +303,21 @@ test('AIT OpenAI keeps managed settings in Basic and asks before sending Persona
   await expect(page).toHaveURL(/\/settings$/)
   await expect(assistant).toContainText('GPT-6.1 Terra · Model default')
   await expect(assistantSettings.getByRole('heading', { name: 'LLM Provider', exact: true })).toBeVisible()
-  const summary = await assistant.getByText('GPT-6.1 Terra · Model default', { exact: true }).evaluate((element) => {
+  const layout = await assistant.getByText('GPT-6.1 Terra · Model default', { exact: true }).evaluate((element) => {
+    // A sync notice can move the row. Measure all three elements together.
+    const row = element.closest('button')
+    const label = Array.from(row?.querySelectorAll('span') ?? []).find((span) => span.textContent === 'AIT OpenAI')
+    if (!row || !label) throw new Error('AIT OpenAI row label is missing')
     const text = document.createRange()
     text.selectNodeContents(element)
-    const { top, right } = text.getBoundingClientRect()
-    return { top, right }
+    const summary = text.getBoundingClientRect()
+    const title = label.getBoundingClientRect()
+    return { summaryTop: summary.top, summaryRight: summary.right, labelTop: title.top, labelBottom: title.bottom, rowRight: row.getBoundingClientRect().right }
   })
-  const labelBounds = (await assistant.getByText('AIT OpenAI', { exact: true }).boundingBox())!
-  const rowBounds = (await assistant.boundingBox())!
-  if (isMobile) expect(summary.top).toBeGreaterThanOrEqual(labelBounds.y + labelBounds.height)
+  if (isMobile) expect(layout.summaryTop).toBeGreaterThanOrEqual(layout.labelBottom)
   else {
-    expect(Math.abs(summary.top - labelBounds.y)).toBeLessThan(8)
-    expect(rowBounds.x + rowBounds.width - summary.right).toBeLessThan(52)
+    expect(Math.abs(layout.summaryTop - layout.labelTop)).toBeLessThan(8)
+    expect(layout.rowRight - layout.summaryRight).toBeLessThan(52)
   }
   const directProviders = assistantSettings.getByRole('button', { name: /^(Gemini|Claude|OpenAI|OpenAI-compatible) / })
   await expect(directProviders).toHaveCount(0)

@@ -382,8 +382,25 @@ test('Same-account OneDrive folders: two distinct profiles, same-date reads, and
   await expect(page.locator('#settings-agent-access').getByLabel('Include Personal in Agent access')).toBeChecked()
 
   // Switch to Team and connect to OneDrive (/Team test notebook) under the same Microsoft account.
+  await page.evaluate(() => {
+    // Focus the folder field as soon as it opens, before the next paint.
+    const observer = new MutationObserver(() => {
+      const field = document.querySelector<HTMLInputElement>('#settings-sync form input[inputmode="url"]')
+      if (!field) return
+      observer.disconnect()
+      field.focus()
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+  })
   await page.locator('#settings-sync').getByRole('button', { name: /^Team/ }).click()
-  await page.getByLabel('OneDrive folder link or path').fill('/Team test notebook')
+  const teamFolder = page.getByLabel('OneDrive folder link or path')
+  await expect(teamFolder).toBeVisible()
+  await page.evaluate(() => new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+  }))
+  await expect(teamFolder).toBeFocused()
+  await teamFolder.fill('/Team test notebook')
+  await expect(teamFolder).toHaveValue('/Team test notebook')
   await page.getByRole('button', { name: 'Connect Team OneDrive', exact: true }).click()
   await expect(page).toHaveURL(/\/settings$/)
 
@@ -395,11 +412,30 @@ test('Same-account OneDrive folders: two distinct profiles, same-date reads, and
   await expect(headerBadge).toHaveText('Personal & Team')
   const workspaces = page.getByRole('region', { name: 'Workspaces' })
   await expect(workspaces.getByText('Agent access is enabled for Team.')).toHaveCount(0)
-  await workspaces.getByRole('button', { name: /^Personal/ }).click()
+  const tokenName = agentSection.getByRole('textbox', { name: 'Token name', exact: true })
+  await expect(agentSection.getByText('No access tokens yet.')).toBeVisible()
+  await tokenName.fill('Same-account OneDrive PAT')
+  const agentReloads: string[] = []
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname
+    if (request.method() === 'GET' && ['/api/mcp/status', '/api/mcp/tokens'].includes(path)) {
+      agentReloads.push(path)
+    }
+  })
+
+  const teamRow = workspaces.getByRole('button', { name: /^Team/ })
+  await activateButton(page, testInfo, /^Team/, workspaces)
+  await expect(teamRow).toHaveAttribute('aria-expanded', 'false')
+  await activateButton(page, testInfo, /^Team/, workspaces)
+  await expect(teamRow).toHaveAttribute('aria-expanded', 'true')
+  await activateButton(page, testInfo, /^Personal/, workspaces)
   await expect(workspaces.getByRole('button', { name: /^Personal/ })).toHaveAttribute('aria-expanded', 'true')
   await expect(workspaces.getByText('Agent access is enabled for Personal.')).toHaveCount(0)
-  await workspaces.getByRole('button', { name: /^Team/ }).click()
-  await expect(workspaces.getByRole('button', { name: /^Team/ })).toHaveAttribute('aria-expanded', 'true')
+  await expect(tokenName).toHaveValue('Same-account OneDrive PAT')
+  await activateButton(page, testInfo, /^Team/, workspaces)
+  await expect(teamRow).toHaveAttribute('aria-expanded', 'true')
+  await expect(tokenName).toHaveValue('Same-account OneDrive PAT')
+  expect(agentReloads).toEqual([])
 
   // Two distinct OneDrive profiles exist under one Microsoft account.
   const snapshot = await (await page.request.get('/__fixtures/snapshot')).json()
@@ -409,7 +445,6 @@ test('Same-account OneDrive folders: two distinct profiles, same-date reads, and
   expect(activeOneDrive).toHaveLength(2)
 
   // Single PAT reads same-date notes from both folders without collision.
-  await agentSection.getByLabel('Token name', { exact: true }).fill('Same-account OneDrive PAT')
   await activateButton(page, testInfo, 'Create token', agentSection)
   const pat = await agentSection.getByLabel('New access token', { exact: true }).inputValue()
   const listed = await callMcp(page, pat, 'tools/call', { name: 'list_days', arguments: { workspace: 'all' } })

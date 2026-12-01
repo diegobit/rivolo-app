@@ -22,6 +22,7 @@ import AgentAccessTokensPanel from './AgentAccessTokensPanel'
 
 type WorkspaceAgentAccessSectionProps = {
   view: AgentAccessViewState
+  actionStatus?: string | null
   busy: boolean
   online: boolean
   advanced: boolean
@@ -72,6 +73,7 @@ const candidateSummaryLine = (candidate: WorkspaceAgentCandidate) => {
 
 export default function WorkspaceAgentAccessSection({
   view,
+  actionStatus,
   busy,
   online,
   advanced,
@@ -473,9 +475,9 @@ export default function WorkspaceAgentAccessSection({
         </div>
       )}
 
-      {view.message && view.state !== 'error' && (
+      {(view.message || (view.state === 'enabled' && actionStatus)) && view.state !== 'error' && (
         <p className="mt-3 text-xs text-slate-500" role="status">
-          {view.message}
+          {view.message || actionStatus}
         </p>
       )}
 

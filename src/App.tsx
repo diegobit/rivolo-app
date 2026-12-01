@@ -10,14 +10,11 @@ const DropboxCallback = lazy(() => import('./routes/DropboxCallback.tsx'))
 const Privacy = lazy(() => import('./routes/Privacy.tsx'))
 const Settings = lazy(() => import('./routes/Settings.tsx'))
 
-// Unsaved targets, backups and statuses in Settings belong to one notebook, so
-// the page starts fresh for another one.
 function WorkspaceSettings() {
   const status = useWorkspaceStore((state) => state.status)
-  const activeId = useWorkspaceStore((state) => state.activeId)
   if (status === 'loading') return null
   if (status === 'error') return <WorkspaceUnavailable />
-  return <Settings key={activeId} />
+  return <Settings />
 }
 
 export default function App() {
