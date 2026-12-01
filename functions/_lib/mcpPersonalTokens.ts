@@ -1,4 +1,9 @@
 import {
+  McpConnectionRepository,
+  type McpConnectionMemberWithCredential,
+  type McpWorkspaceRole,
+} from './mcpConnections'
+import {
   ProviderProfileRepository,
   ProviderProfileValidationError,
   type ProviderProfileMetadata,
@@ -20,17 +25,30 @@ export type McpPersonalTokenMetadata = {
   createdAt: string
   lastUsedAt: string | null
   revokedAt: string | null
+  workspaces?: McpWorkspaceRole[]
 }
 
 export type CreatedMcpPersonalToken = McpPersonalTokenMetadata & {
   token: string
 }
 
-export type AuthenticatedMcpBearer = {
+export type AuthenticatedMcpProfileBearer = {
+  mode: 'profile'
   profile: ProviderProfileMetadata
   token: McpPersonalTokenMetadata
   providerRefreshToken: string
 }
+
+export type AuthenticatedMcpConnectionBearer = {
+  mode: 'connection'
+  connectionId: string
+  members: McpConnectionMemberWithCredential[]
+  token: McpPersonalTokenMetadata
+}
+
+export type AuthenticatedMcpBearer =
+  | AuthenticatedMcpProfileBearer
+  | AuthenticatedMcpConnectionBearer
 
 type McpPersonalTokenRow = {
   token_id: string
@@ -42,8 +60,15 @@ type McpPersonalTokenRow = {
   revoked_at: string | null
 }
 
+type ConnectionTokenRow = McpPersonalTokenRow & {
+  profile_id: string | null
+  connection_id: string | null
+  workspace_roles: string | null
+}
+
 type AuthenticatedTokenRow = McpPersonalTokenRow & {
-  profile_id: string
+  profile_id: string | null
+  connection_id: string | null
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
@@ -120,7 +145,18 @@ const parseScopes = (value: string): McpPersonalTokenMetadata['scopes'] =>
         ),
     )
 
-const toMetadata = (row: McpPersonalTokenRow): McpPersonalTokenMetadata => ({
+const parseWorkspaceRoles = (value: string | null): McpWorkspaceRole[] | undefined => {
+  if (!value) return undefined
+  const roles = [...new Set(value.split(','))]
+    .filter((role): role is McpWorkspaceRole => role === 'personal' || role === 'team')
+    .sort((a, b) => (a === 'personal' ? -1 : 1) - (b === 'personal' ? -1 : 1))
+  return roles.length ? roles : undefined
+}
+
+const toMetadata = (
+  row: McpPersonalTokenRow,
+  workspaces?: McpWorkspaceRole[],
+): McpPersonalTokenMetadata => ({
   tokenId: row.token_id,
   name: row.name,
   prefix: row.token_prefix,
@@ -128,6 +164,7 @@ const toMetadata = (row: McpPersonalTokenRow): McpPersonalTokenMetadata => ({
   createdAt: row.created_at,
   lastUsedAt: row.last_used_at,
   revokedAt: row.revoked_at,
+  ...(workspaces ? { workspaces } : {}),
 })
 
 export class McpPersonalTokenRepository {
@@ -151,6 +188,7 @@ export class McpPersonalTokenRepository {
         `INSERT INTO mcp_personal_tokens (
           token_id,
           profile_id,
+          connection_id,
           name,
           token_hash,
           token_prefix,
@@ -159,7 +197,7 @@ export class McpPersonalTokenRepository {
           last_used_at,
           revoked_at
         )
-        SELECT ?, profile_id, ?, ?, ?, ?, ?, NULL, NULL
+        SELECT ?, profile_id, NULL, ?, ?, ?, ?, ?, NULL, NULL
         FROM mcp_provider_profiles
         WHERE profile_id = ?
           AND revoked_at IS NULL
@@ -183,6 +221,85 @@ export class McpPersonalTokenRepository {
     return { ...toMetadata(row), token }
   }
 
+  async createForConnection(
+    connectionId: string,
+    rawName: unknown,
+  ): Promise<CreatedMcpPersonalToken> {
+    const validConnectionId = validateId(connectionId, 'connectionId')
+    const name = validateMcpPersonalTokenName(rawName)
+    const token = this.createSecret()
+    if (!TOKEN_PATTERN.test(token)) {
+      throw new Error('Personal token generator returned an invalid token.')
+    }
+    const tokenHash = await hashToken(token)
+    const timestamp = this.now().toISOString()
+
+    const activeRolesResult = await this.db
+      .prepare(
+        `SELECT member.workspace_role
+        FROM mcp_connection_members AS member
+        INNER JOIN mcp_provider_profiles AS profile
+          ON profile.profile_id = member.profile_id
+        WHERE member.connection_id = ?
+          AND member.revoked_at IS NULL
+          AND profile.revoked_at IS NULL
+          AND profile.encrypted_refresh_token <> ''
+        ORDER BY CASE member.workspace_role WHEN 'personal' THEN 0 ELSE 1 END`,
+      )
+      .bind(validConnectionId)
+      .all<{ workspace_role: McpWorkspaceRole }>()
+    const activeRoles = (activeRolesResult.results ?? []).map((item) => item.workspace_role)
+    if (activeRoles.length === 0) {
+      throw new McpPersonalTokenValidationError('Agent access is not active.')
+    }
+
+    const row = await this.db
+      .prepare(
+        `INSERT INTO mcp_personal_tokens (
+          token_id,
+          profile_id,
+          connection_id,
+          name,
+          token_hash,
+          token_prefix,
+          scopes,
+          created_at,
+          last_used_at,
+          revoked_at
+        )
+        SELECT ?, NULL, conn.connection_id, ?, ?, ?, ?, ?, NULL, NULL
+        FROM mcp_connections AS conn
+        WHERE conn.connection_id = ?
+          AND conn.revoked_at IS NULL
+          AND EXISTS (
+            SELECT 1
+            FROM mcp_connection_members AS member
+            INNER JOIN mcp_provider_profiles AS profile
+              ON profile.profile_id = member.profile_id
+            WHERE member.connection_id = conn.connection_id
+              AND member.revoked_at IS NULL
+              AND profile.revoked_at IS NULL
+              AND profile.encrypted_refresh_token <> ''
+          )
+        RETURNING token_id, name, token_prefix, scopes, created_at, last_used_at, revoked_at`,
+      )
+      .bind(
+        this.createId(),
+        name,
+        tokenHash,
+        token.slice(0, TOKEN_PREFIX_LENGTH),
+        MCP_PERSONAL_TOKEN_SCOPES.join(' '),
+        timestamp,
+        validConnectionId,
+      )
+      .first<McpPersonalTokenRow>()
+
+    if (!row) {
+      throw new McpPersonalTokenValidationError('Agent access is not active.')
+    }
+    return { ...toMetadata(row, activeRoles), token }
+  }
+
   async list(profileId: string): Promise<McpPersonalTokenMetadata[]> {
     const result = await this.db
       .prepare(
@@ -194,7 +311,87 @@ export class McpPersonalTokenRepository {
       .bind(validateId(profileId, 'profileId'))
       .all<McpPersonalTokenRow>()
 
-    return result.results.map(toMetadata)
+    return result.results.map((row) => toMetadata(row))
+  }
+
+  async listForConnection(connectionId: string): Promise<McpPersonalTokenMetadata[]> {
+    const validId = validateId(connectionId, 'connectionId')
+    const result = await this.db
+      .prepare(
+        `WITH active_self AS (
+          SELECT member.workspace_role, member.profile_id
+          FROM mcp_connection_members AS member
+          INNER JOIN mcp_provider_profiles AS profile
+            ON profile.profile_id = member.profile_id
+          WHERE member.connection_id = ?
+            AND member.revoked_at IS NULL
+            AND profile.revoked_at IS NULL
+            AND profile.encrypted_refresh_token <> ''
+        )
+        SELECT
+          token.token_id,
+          token.profile_id,
+          token.connection_id,
+          token.name,
+          token.token_prefix,
+          token.scopes,
+          token.created_at,
+          token.last_used_at,
+          token.revoked_at,
+          CASE
+            WHEN token.connection_id IS NOT NULL THEN (
+              SELECT group_concat(m.workspace_role, ',')
+              FROM mcp_connection_members AS m
+              INNER JOIN mcp_provider_profiles AS p
+                ON p.profile_id = m.profile_id
+              WHERE m.connection_id = token.connection_id
+                AND m.revoked_at IS NULL
+                AND p.revoked_at IS NULL
+                AND p.encrypted_refresh_token <> ''
+            )
+            ELSE (
+              SELECT self.workspace_role
+              FROM active_self AS self
+              WHERE self.profile_id = token.profile_id
+              LIMIT 1
+            )
+          END AS workspace_roles
+        FROM mcp_personal_tokens AS token
+        WHERE token.connection_id = ?
+          OR (
+            token.revoked_at IS NULL
+            AND token.profile_id IN (SELECT profile_id FROM active_self)
+          )
+          OR (
+            token.revoked_at IS NULL
+            AND token.connection_id IS NOT NULL
+            AND token.connection_id <> ?
+            AND EXISTS (
+              SELECT 1 FROM mcp_connection_members AS m
+              INNER JOIN mcp_provider_profiles AS p ON p.profile_id = m.profile_id
+              WHERE m.connection_id = token.connection_id
+                AND m.revoked_at IS NULL
+                AND p.revoked_at IS NULL
+                AND p.encrypted_refresh_token <> ''
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM mcp_connection_members AS m
+              INNER JOIN mcp_provider_profiles AS p ON p.profile_id = m.profile_id
+              WHERE m.connection_id = token.connection_id
+                AND m.revoked_at IS NULL
+                AND p.revoked_at IS NULL
+                AND p.encrypted_refresh_token <> ''
+                AND m.profile_id NOT IN (SELECT profile_id FROM active_self)
+            )
+          )
+        ORDER BY token.created_at DESC`,
+      )
+      .bind(validId, validId, validId)
+      .all<ConnectionTokenRow>()
+
+    return (result.results ?? []).map((row) =>
+      toMetadata(row, parseWorkspaceRoles(row.workspace_roles)),
+    )
   }
 
   async revoke(profileId: string, tokenId: string): Promise<boolean> {
@@ -215,6 +412,65 @@ export class McpPersonalTokenRepository {
     return result.meta.changes > 0
   }
 
+  async revokeForConnection(connectionId: string, tokenId: string): Promise<boolean> {
+    const validConnectionId = validateId(connectionId, 'connectionId')
+    const validTokenId = validateId(tokenId, 'tokenId')
+    const timestamp = this.now().toISOString()
+    const result = await this.db
+      .prepare(
+        `UPDATE mcp_personal_tokens
+        SET revoked_at = ?
+        WHERE token_id = ?
+          AND revoked_at IS NULL
+          AND (
+            connection_id = ?
+            OR profile_id IN (
+              SELECT member.profile_id
+              FROM mcp_connection_members AS member
+              INNER JOIN mcp_provider_profiles AS profile
+                ON profile.profile_id = member.profile_id
+              WHERE member.connection_id = ?
+                AND member.revoked_at IS NULL
+                AND profile.revoked_at IS NULL
+                AND profile.encrypted_refresh_token <> ''
+            )
+            OR (
+              connection_id IS NOT NULL
+              AND EXISTS (
+                SELECT 1 FROM mcp_connection_members AS m
+                INNER JOIN mcp_provider_profiles AS p ON p.profile_id = m.profile_id
+                WHERE m.connection_id = mcp_personal_tokens.connection_id
+                  AND m.revoked_at IS NULL
+                  AND p.revoked_at IS NULL
+                  AND p.encrypted_refresh_token <> ''
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM mcp_connection_members AS m
+                INNER JOIN mcp_provider_profiles AS p ON p.profile_id = m.profile_id
+                WHERE m.connection_id = mcp_personal_tokens.connection_id
+                  AND m.revoked_at IS NULL
+                  AND p.revoked_at IS NULL
+                  AND p.encrypted_refresh_token <> ''
+                  AND m.profile_id NOT IN (
+                    SELECT member.profile_id
+                    FROM mcp_connection_members AS member
+                    INNER JOIN mcp_provider_profiles AS profile
+                      ON profile.profile_id = member.profile_id
+                    WHERE member.connection_id = ?
+                      AND member.revoked_at IS NULL
+                      AND profile.revoked_at IS NULL
+                      AND profile.encrypted_refresh_token <> ''
+                  )
+              )
+            )
+          )`,
+      )
+      .bind(timestamp, validTokenId, validConnectionId, validConnectionId, validConnectionId)
+      .run()
+
+    return result.meta.changes > 0
+  }
+
   async findActive(token: string): Promise<AuthenticatedTokenRow | null> {
     if (!TOKEN_PATTERN.test(token)) return null
     return this.db
@@ -222,6 +478,7 @@ export class McpPersonalTokenRepository {
         `SELECT
           token.token_id,
           token.profile_id,
+          token.connection_id,
           token.name,
           token.token_prefix,
           token.scopes,
@@ -229,12 +486,34 @@ export class McpPersonalTokenRepository {
           token.last_used_at,
           token.revoked_at
         FROM mcp_personal_tokens AS token
-        INNER JOIN mcp_provider_profiles AS profile
+        LEFT JOIN mcp_provider_profiles AS profile
           ON profile.profile_id = token.profile_id
+        LEFT JOIN mcp_connections AS conn
+          ON conn.connection_id = token.connection_id
         WHERE token.token_hash = ?
           AND token.revoked_at IS NULL
-          AND profile.revoked_at IS NULL
-          AND profile.encrypted_refresh_token <> ''`,
+          AND (
+            (
+              token.profile_id IS NOT NULL
+              AND profile.revoked_at IS NULL
+              AND profile.encrypted_refresh_token <> ''
+            )
+            OR
+            (
+              token.connection_id IS NOT NULL
+              AND conn.revoked_at IS NULL
+              AND EXISTS (
+                SELECT 1
+                FROM mcp_connection_members AS member
+                INNER JOIN mcp_provider_profiles AS member_profile
+                  ON member_profile.profile_id = member.profile_id
+                WHERE member.connection_id = token.connection_id
+                  AND member.revoked_at IS NULL
+                  AND member_profile.revoked_at IS NULL
+                  AND member_profile.encrypted_refresh_token <> ''
+              )
+            )
+          )`,
       )
       .bind(await hashToken(token))
       .first<AuthenticatedTokenRow>()
@@ -276,6 +555,30 @@ export const authenticateMcpBearer = async (
     const activeToken = await tokens.findActive(bearer)
     if (!activeToken) return null
 
+    if (activeToken.connection_id) {
+      const connection = await new McpConnectionRepository(
+        env.MCP_DB,
+        env.MCP_PROVIDER_TOKEN_ENCRYPTION_KEY,
+      ).getActiveWithCredentials(activeToken.connection_id)
+      if (!connection || connection.members.length === 0) return null
+
+      try {
+        await tokens.touchLastUsed(activeToken.token_id)
+      } catch {
+        // Authentication must not fail because best-effort usage metadata failed.
+      }
+      return {
+        mode: 'connection',
+        connectionId: connection.connectionId,
+        members: connection.members,
+        token: toMetadata(
+          activeToken,
+          connection.members.map((member) => member.role),
+        ),
+      }
+    }
+
+    if (!activeToken.profile_id) return null
     const profiles = new ProviderProfileRepository(
       env.MCP_DB,
       env.MCP_PROVIDER_TOKEN_ENCRYPTION_KEY,
@@ -292,6 +595,7 @@ export const authenticateMcpBearer = async (
       // Authentication must not fail because best-effort usage metadata failed.
     }
     return {
+      mode: 'profile',
       profile,
       token: toMetadata(activeToken),
       providerRefreshToken: credential,

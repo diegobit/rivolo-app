@@ -8,10 +8,13 @@ import {
 import {
   createMcpProfileSessionCookie,
   mcpProfileRepository,
+  mcpSetupTransactionRepository,
   parseDropboxEnableBody,
+  readMcpSetupCookie,
   setCookieHeaders,
   type McpAgentAccessEnv,
 } from '../../_lib/mcpAgentAccess'
+import { McpSetupError } from '../../_lib/mcpConnections'
 import {
   fetchDropboxAccount,
   fetchDropboxTarget,
@@ -53,6 +56,17 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     return jsonResponse({ code: 'INVALID_REQUEST', message }, 400)
   }
 
+  let setupCookie: { transactionId: string; browserToken: string } | null = null
+  if (input.setupTransactionId) {
+    setupCookie = await readMcpSetupCookie(request, env)
+    if (!setupCookie || setupCookie.transactionId !== input.setupTransactionId) {
+      return jsonResponse(
+        { code: 'SETUP_EXPIRED', message: 'Agent access setup expired. Start again.' },
+        401,
+      )
+    }
+  }
+
   const providerCookie = requestCookieConfig(request, dropboxCookieConfig(env))
   if (providerCookie instanceof Response) return providerCookie
   const refreshToken = await readStoredToken(request, providerCookie)
@@ -84,8 +98,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
         ? verifyDropboxDailyTarget(token.access_token, input.dailyFolderId, input.target.path)
         : fetchDropboxTarget(token.access_token, input.target.path),
     ])
-    const profile = await mcpProfileRepository(env).createOrUpdate({
-      provider: 'dropbox',
+    const profileInput = {
+      provider: 'dropbox' as const,
       providerAccountId: account.accountId,
       providerEmail: account.email,
       providerName: account.name,
@@ -93,20 +107,41 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       timeZone: input.timeZone,
       refreshToken: nextRefreshToken,
       dailyFolderId: input.dailyFolderId,
-    })
+    }
+    const browserCookie = await createTokenCookieHeader(
+      request,
+      providerCookie,
+      nextRefreshToken,
+    )
+    if (setupCookie && input.workspaceRole) {
+      const staged = await mcpSetupTransactionRepository(env).stageTarget({
+        transactionId: setupCookie.transactionId,
+        browserToken: setupCookie.browserToken,
+        role: input.workspaceRole,
+        input: profileInput,
+      })
+      return jsonResponse(
+        { staged: true, target: staged },
+        200,
+        { 'Set-Cookie': browserCookie },
+      )
+    }
+    const profile = await mcpProfileRepository(env).createOrUpdate(profileInput)
     return jsonResponse(
       { enabled: true, profile },
       200,
       setCookieHeaders(
-        await createTokenCookieHeader(
-          request,
-          providerCookie,
-          nextRefreshToken,
-        ),
+        browserCookie,
         await createMcpProfileSessionCookie(request, env, profile.profileId),
       ),
     )
   } catch (error) {
+    if (error instanceof McpSetupError) {
+      return jsonResponse(
+        { code: error.code, message: error.message },
+        error.status,
+      )
+    }
     if (error instanceof ProviderAccessError) {
       return jsonResponse(
         { code: error.code, message: error.message },

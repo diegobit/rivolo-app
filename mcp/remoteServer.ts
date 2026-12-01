@@ -9,12 +9,20 @@ import {
   type AuthenticatedMcpOAuthBearer,
 } from '../functions/_lib/mcpOAuth.js'
 import {
+  workspaceRoleLabel,
+  type McpConnectionMemberWithCredential,
+  type McpWorkspaceRole,
+} from '../functions/_lib/mcpConnections.js'
+import {
   McpWriteNotAppliedError,
   McpWriteOperationRepository,
   createIdempotentWriter,
   type NormalizedMcpWriteInput,
 } from '../functions/_lib/mcpWriteIdempotency.js'
-import { ProviderProfileRepository } from '../functions/_lib/providerProfiles.js'
+import {
+  ProviderProfileRepository,
+  type ProviderProfileMetadata,
+} from '../functions/_lib/providerProfiles.js'
 import {
   refreshDropboxAccessToken,
 } from '../functions/_lib/dropboxOAuth.js'
@@ -24,7 +32,11 @@ import {
 import { refreshOneDriveAccessToken, toPublicOneDriveError } from '../functions/_lib/oneDriveOAuth.js'
 import { roomName } from '../functions/_lib/oneDriveNotebook.js'
 import { relayFetch } from '../functions/_lib/oneDriveRelay.js'
-import { createHostedDailyNotes, createHostedOneDriveNotes } from './hostedDailyNotes.js'
+import {
+  createHostedDailyNotes,
+  createHostedOneDriveNotes,
+  type HostedDailyReadOptions,
+} from './hostedDailyNotes.js'
 import { createGoogleDriveNotesSource } from './googleDriveNotesSource.js'
 import {
   createProviderAccessTokenCache,
@@ -34,9 +46,17 @@ import {
 } from './providerAccessTokenCache.js'
 import { ProviderWriteNotAppliedError } from './providerWriteErrors.js'
 import { createDropboxNotesAdapter } from './providers/dropboxNotes.js'
-import { registerReadTools, type LoadNotes } from './readTools.js'
+import {
+  registerReadTools,
+  registerWorkspaceReadTools,
+  type LoadNotes,
+  type NotesSnapshot,
+  type WorkspaceReadDescriptor,
+  type WorkspaceReadOptions,
+} from './readTools.js'
 import {
   compactWriteResult,
+  registerWorkspaceWriteTools,
   registerWriteTools,
   type AddToDayWriter,
   type CompactAddToDayWriterResult,
@@ -50,6 +70,9 @@ import {
 import type { DailyRemoteFile } from '../src/lib/notebookDays.js'
 
 const SERVER_VERSION = '0.2.1'
+const LEGACY_SERVER_INSTRUCTIONS =
+  'Use this workspace for AI Technologies team notes and shared tasks. If the intended workspace is unclear, confirm it with the user before adding to the shared notebook.'
+
 const JSON_HEADERS = {
   'Cache-Control': 'no-store',
   'Content-Type': 'application/json',
@@ -76,15 +99,40 @@ export type RemoteMcpEnv = {
   ONEDRIVE_EVENTS?: DurableObjectNamespace
 }
 
-export type RemoteMcpPrincipal = {
-  profile: AuthenticatedMcpBearer['profile']
+export type RemoteMcpProfilePrincipal = {
+  mode: 'profile'
+  profile: ProviderProfileMetadata
   providerRefreshToken: string
   scopes: ReadonlyArray<'notes:read' | 'notes:write'>
+}
+
+export type RemoteMcpConnectionPrincipal = {
+  mode: 'connection'
+  connectionId: string
+  members: McpConnectionMemberWithCredential[]
+  scopes: ReadonlyArray<'notes:read' | 'notes:write'>
+}
+
+export type RemoteMcpPrincipal =
+  | RemoteMcpProfilePrincipal
+  | RemoteMcpConnectionPrincipal
+
+type ProfileCredential = {
+  profile: ProviderProfileMetadata
+  providerRefreshToken: string
+}
+
+type LegacyTestAuthResult = {
+  profile: ProviderProfileMetadata
+  providerRefreshToken: string
+  token?: { scopes: ReadonlyArray<'notes:read' | 'notes:write'> }
+  scopes?: ReadonlyArray<'notes:read' | 'notes:write'>
 }
 
 type RemoteMcpAuthResult =
   | AuthenticatedMcpBearer
   | AuthenticatedMcpOAuthBearer
+  | LegacyTestAuthResult
 
 export type RemoteMcpDependencies = {
   authenticate: (
@@ -126,15 +174,15 @@ export const authenticateRemoteMcpBearer = async (
     oauth: authenticateMcpOAuthBearer,
   },
 ): Promise<RemoteMcpAuthResult | null> => {
-    const bearer = bearerValue(request)
-    if (bearer?.startsWith('rva_')) {
-      return authenticators.oauth(request, env)
-    }
-    if (bearer?.startsWith('rvl_')) {
-      return authenticators.personal(request, env)
-    }
-    return null
+  const bearer = bearerValue(request)
+  if (bearer?.startsWith('rva_')) {
+    return authenticators.oauth(request, env)
   }
+  if (bearer?.startsWith('rvl_')) {
+    return authenticators.personal(request, env)
+  }
+  return null
+}
 
 const defaultDependencies: RemoteMcpDependencies = {
   authenticate: (request, env) => authenticateRemoteMcpBearer(request, env),
@@ -201,11 +249,28 @@ const hasScope = (
   scope: RemoteMcpPrincipal['scopes'][number],
 ) => principal.scopes.includes(scope)
 
-const toPrincipal = (auth: RemoteMcpAuthResult): RemoteMcpPrincipal => ({
-  profile: auth.profile,
-  providerRefreshToken: auth.providerRefreshToken,
-  scopes: 'token' in auth ? auth.token.scopes : auth.scopes,
-})
+const toPrincipal = (auth: RemoteMcpAuthResult): RemoteMcpPrincipal => {
+  const scopes =
+    'token' in auth && auth.token
+      ? auth.token.scopes
+      : 'scopes' in auth && auth.scopes
+        ? auth.scopes
+        : []
+  if ('mode' in auth && auth.mode === 'connection') {
+    return {
+      mode: 'connection',
+      connectionId: auth.connectionId,
+      members: auth.members,
+      scopes,
+    }
+  }
+  return {
+    mode: 'profile',
+    profile: auth.profile,
+    providerRefreshToken: auth.providerRefreshToken,
+    scopes,
+  }
+}
 
 // Lives for the isolate, shared by requests that already passed MCP auth.
 const providerAccessTokens = createProviderAccessTokenCache()
@@ -216,7 +281,7 @@ type ProviderAccessTokens = {
 }
 
 const cachedProviderAccessTokens = (
-  auth: RemoteMcpPrincipal,
+  auth: ProfileCredential,
   load: () => Promise<ProviderAccessTokenGrant>,
 ): ProviderAccessTokens => {
   let key: Promise<string> | undefined
@@ -261,7 +326,7 @@ const authorizedFetch = (
 }
 
 const loadDropboxAccessToken = (
-  auth: RemoteMcpPrincipal,
+  auth: ProfileCredential,
   env: RemoteMcpEnv,
   dependencies: RemoteMcpDependencies,
 ) => () =>
@@ -287,7 +352,7 @@ const loadDropboxAccessToken = (
     })
 
 const loadGoogleAccessToken = (
-  auth: RemoteMcpPrincipal,
+  auth: ProfileCredential,
   env: RemoteMcpEnv,
   dependencies: RemoteMcpDependencies,
 ) => () =>
@@ -304,7 +369,7 @@ const loadGoogleAccessToken = (
     })
 
 const createOneDriveAccessToken = (
-  auth: RemoteMcpPrincipal,
+  auth: ProfileCredential,
   env: RemoteMcpEnv,
   dependencies: RemoteMcpDependencies,
 ) => {
@@ -355,15 +420,17 @@ const compactProviderResult = (
 ): RemoteCompactWriteResult =>
   compactWriteResult(result) as RemoteCompactWriteResult
 
+type NotesRuntime = {
+  loadNotes: (options?: HostedDailyReadOptions) => Promise<NotesSnapshot>
+  addToDay: AddToDayWriter<RemoteCompactWriteResult>
+}
+
 const createNotesRuntime = (
-  auth: RemoteMcpPrincipal,
+  auth: ProfileCredential,
   env: RemoteMcpEnv,
   dependencies: RemoteMcpDependencies,
   ctx?: Pick<ExecutionContext, 'waitUntil'>,
-): {
-  loadNotes: LoadNotes
-  addToDay: AddToDayWriter<RemoteCompactWriteResult>
-} => {
+): NotesRuntime => {
   const providerFetch = dependencies.fetch
 
   if (auth.profile.provider === 'onedrive') {
@@ -410,13 +477,13 @@ const createNotesRuntime = (
 }
 
 const createDurableWriter = (
-  auth: RemoteMcpPrincipal,
+  profileId: string,
   env: RemoteMcpEnv,
   writer: AddToDayWriter<RemoteCompactWriteResult>,
 ) =>
   createIdempotentWriter(
     new McpWriteOperationRepository(env.MCP_DB),
-    auth.profile.profileId,
+    profileId,
     async (input: NormalizedMcpWriteInput) => {
       try {
         return await writer(input)
@@ -428,6 +495,41 @@ const createDurableWriter = (
       }
     },
   )
+
+const descriptorForMember = (
+  member: McpConnectionMemberWithCredential,
+): WorkspaceReadDescriptor => {
+  const { profile } = member
+  const target =
+    profile.provider === 'onedrive'
+      ? profile.target.folderName
+      : profile.provider === 'dropbox'
+        ? profile.target.path
+        : profile.target.fileName
+  return {
+    workspace: member.role,
+    label: workspaceRoleLabel(member.role),
+    provider: profile.provider,
+    account: profile.providerEmail ?? profile.providerName ?? null,
+    target,
+    time_zone: profile.timeZone,
+    format: profile.provider === 'onedrive' || profile.dailyFolderId ? 'daily' : 'single-file',
+  }
+}
+
+const buildServerInstructions = (principal: RemoteMcpPrincipal): string => {
+  if (principal.mode === 'profile') return LEGACY_SERVER_INSTRUCTIONS
+  const roles = principal.members.map((member) => member.role)
+  const hasPersonal = roles.includes('personal')
+  const hasTeam = roles.includes('team')
+  if (hasPersonal && hasTeam) {
+    return 'This Rivolo connection has access to two notebooks: Personal (private notes) and Team (shared AI Technologies team notes). Call list_workspaces to inspect connected notebooks. Read and search tools accept workspace "personal", "team", or "all". Single-day reads and writes (get_day, add_to_day, add_to_today) require an explicit workspace ("personal" or "team"). If the intended destination is unclear, ask the user before adding content, especially before writing to the shared Team notebook.'
+  }
+  if (hasPersonal) {
+    return 'This Rivolo connection has access to the Personal notebook only (private notes). Call list_workspaces to inspect connected notebooks.'
+  }
+  return 'This Rivolo connection has access to the Team notebook only (shared AI Technologies team notes). Call list_workspaces to inspect connected notebooks. If the intended destination is unclear, confirm it with the user before adding content to the shared Team notebook.'
+}
 
 export const handleRemoteMcpRequest = async (
   request: Request,
@@ -474,26 +576,89 @@ export const handleRemoteMcpRequest = async (
   }
 
   try {
-    const runtime = createNotesRuntime(principal, env, dependencies, ctx)
     const server = new McpServer(
       {
         name: 'rivolo-ait',
         title: 'Rivolo for AI Technologies',
         version: SERVER_VERSION,
-        description: 'Rivolo is the shared daily notes workspace for the AI Technologies team.',
+        description:
+          principal.mode === 'connection' && principal.members.length > 1
+            ? 'Rivolo daily notes for your Personal and AI Technologies Team workspaces.'
+            : 'Rivolo is the shared daily notes workspace for the AI Technologies team.',
       },
       {
-        instructions: 'Use this workspace for AI Technologies team notes and shared tasks. If the intended workspace is unclear, confirm it with the user before adding to the shared notebook.',
+        instructions: buildServerInstructions(principal),
       },
     )
 
-    if (canRead) registerReadTools(server, runtime.loadNotes)
-    if (canWrite) {
-      registerWriteTools(
-        server,
-        createDurableWriter(principal, env, runtime.addToDay),
-        principal.profile.timeZone,
+    if (principal.mode === 'profile') {
+      const runtime = createNotesRuntime(principal, env, dependencies, ctx)
+      if (canRead) registerReadTools(server, runtime.loadNotes as LoadNotes)
+      if (canWrite) {
+        registerWriteTools(
+          server,
+          createDurableWriter(principal.profile.profileId, env, runtime.addToDay),
+          principal.profile.timeZone,
+        )
+      }
+    } else {
+      const descriptors = principal.members.map(descriptorForMember)
+      const membersByRole = new Map<McpWorkspaceRole, McpConnectionMemberWithCredential>(
+        principal.members.map((member) => [member.role, member]),
       )
+      const runtimeCache = new Map<McpWorkspaceRole, NotesRuntime>()
+      const runtimeFor = (role: McpWorkspaceRole): NotesRuntime => {
+        const cached = runtimeCache.get(role)
+        if (cached) return cached
+        const member = membersByRole.get(role)
+        if (!member) {
+          throw new Error(`Workspace "${role}" is not enabled on this connection.`)
+        }
+        const created = createNotesRuntime(member, env, dependencies, ctx)
+        runtimeCache.set(role, created)
+        return created
+      }
+
+      if (canRead) {
+        registerWorkspaceReadTools(server, {
+          workspaces: descriptors,
+          loadWorkspaceNotes: (workspace, options?: WorkspaceReadOptions) =>
+            runtimeFor(workspace).loadNotes(options),
+        })
+      } else {
+        server.registerTool(
+          'list_workspaces',
+          {
+            title: 'List Workspaces',
+            description: 'List the Rivolo notebooks available to this connection.',
+            annotations: { readOnlyHint: true },
+          },
+          async () => ({
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({ workspaces: descriptors }, null, 2),
+              },
+            ],
+          }),
+        )
+      }
+
+      if (canWrite) {
+        registerWorkspaceWriteTools(
+          server,
+          principal.members.map((member) => ({
+            workspace: member.role,
+            label: workspaceRoleLabel(member.role),
+            timeZone: member.profile.timeZone,
+            addToDay: createDurableWriter(
+              member.profile.profileId,
+              env,
+              (input) => runtimeFor(member.role).addToDay(input),
+            ),
+          })),
+        )
+      }
     }
 
     const transport = new WebStandardStreamableHTTPServerTransport({

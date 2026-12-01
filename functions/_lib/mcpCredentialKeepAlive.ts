@@ -63,11 +63,37 @@ export async function refreshIdleOneDriveCredentials(
               AND family.revoked_at IS NULL
               AND grant_row.created_at >= ?
           )
+          OR EXISTS (
+            SELECT 1 FROM mcp_connection_members AS member
+            INNER JOIN mcp_connections AS conn
+              ON conn.connection_id = member.connection_id
+            INNER JOIN mcp_personal_tokens AS token
+              ON token.connection_id = conn.connection_id
+            WHERE member.profile_id = profile.profile_id
+              AND member.revoked_at IS NULL
+              AND conn.revoked_at IS NULL
+              AND token.revoked_at IS NULL
+              AND COALESCE(token.last_used_at, token.created_at) >= ?
+          )
+          OR EXISTS (
+            SELECT 1 FROM mcp_connection_members AS member
+            INNER JOIN mcp_connections AS conn
+              ON conn.connection_id = member.connection_id
+            INNER JOIN mcp_oauth_token_families AS family
+              ON family.connection_id = conn.connection_id
+            INNER JOIN mcp_oauth_token_grants AS grant_row
+              ON grant_row.family_id = family.family_id
+            WHERE member.profile_id = profile.profile_id
+              AND member.revoked_at IS NULL
+              AND conn.revoked_at IS NULL
+              AND family.revoked_at IS NULL
+              AND grant_row.created_at >= ?
+          )
         )
       ORDER BY COALESCE(profile.credential_refreshed_at, profile.updated_at) ASC
       LIMIT ?`,
     )
-    .bind(refreshCutoff, activeCutoff, activeCutoff, options.limit ?? 25)
+    .bind(refreshCutoff, activeCutoff, activeCutoff, activeCutoff, activeCutoff, options.limit ?? 25)
     .all<{ profile_id: string }>()
 
   const profileIds = (due.results ?? []).map((row) => row.profile_id)

@@ -56,6 +56,8 @@ type SyncSectionProps = {
     statusKnown: boolean
     enabled: boolean
     boundToProvider: boolean
+    hidePanel?: boolean
+    removeActionLabel?: string
   }
 }
 
@@ -280,7 +282,7 @@ export default function SyncSection({
                     disabled={providerMutationDisabled}
                   >
                     {agentAccess?.enabled
-                      ? `Disable Agent access, then use ${rowLabel}`
+                      ? `${agentAccess.removeActionLabel ?? 'Disable Agent access'}, then use ${rowLabel}`
                       : `Use ${rowLabel} for sync`}
                   </button>
                 )}
@@ -330,7 +332,7 @@ export default function SyncSection({
                           onClick={onSaveTarget}
                         >
                           {agentAccess?.boundToProvider
-                            ? 'Disable Agent access & save'
+                            ? `${agentAccess.removeActionLabel ?? 'Disable Agent access'} & save`
                             : 'Save'}
                         </button>
                       </div>
@@ -380,7 +382,7 @@ export default function SyncSection({
                     Move Agent access to daily sync
                   </button>
                 )}
-                {agentAccess && summary.connected && isActive && (
+                {agentAccess && !agentAccess.hidePanel && summary.connected && isActive && (
                   <AgentAccessPanel {...agentAccess} provider={provider} advanced={advanced} />
                 )}
 
@@ -393,7 +395,9 @@ export default function SyncSection({
                     disabled={providerMutationDisabled}
                   >
                     {agentAccess?.boundToProvider
-                      ? `Disconnect ${rowLabel} (& disable Agent Access)`
+                      ? agentAccess.removeActionLabel
+                        ? `Disconnect ${rowLabel} (& ${agentAccess.removeActionLabel.toLowerCase()})`
+                        : `Disconnect ${rowLabel} (& disable Agent Access)`
                       : `Disconnect ${rowLabel}`}
                   </button>
                 )}

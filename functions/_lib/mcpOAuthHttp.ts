@@ -21,7 +21,14 @@ import {
   type OAuthAuthorizationRequest,
   type OAuthCallbackContext,
 } from './mcpOAuth'
-import { readActiveMcpProfileSession } from './mcpAgentAccess'
+import {
+  readActiveMcpSession,
+  type ActiveMcpSession,
+} from './mcpAgentAccess'
+import {
+  connectionApprovalTarget,
+  workspaceRoleLabel,
+} from './mcpConnections'
 import {
   clearPendingCookieHeader,
   createPendingPayload,
@@ -32,7 +39,7 @@ import {
   withPendingPhase,
   type PendingPayload,
 } from './mcpOAuthPending'
-import { ProviderProfileRepository } from './providerProfiles'
+import type { ProviderProfileMetadata } from './providerProfiles'
 import { jsonResponse } from './tokenCookie'
 
 const LOCAL_MESSAGES = new Set([
@@ -279,16 +286,34 @@ const consentFields = (
   ${hidden('code_challenge_method', 'S256')}
   ${hidden('resource', authorization.resource)}`
 
+const providerDisplayName = (provider: ProviderProfileMetadata['provider']) =>
+  provider === 'onedrive' ? 'OneDrive' : provider === 'dropbox' ? 'Dropbox' : 'Google Drive'
+
+const targetDisplayLabel = (profile: ProviderProfileMetadata) =>
+  profile.provider === 'onedrive'
+    ? profile.target.folderName
+    : profile.provider === 'dropbox'
+      ? profile.target.path
+      : profile.target.fileName
+
+const profileAccountLabel = (profile: ProviderProfileMetadata) =>
+  profile.providerEmail ?? profile.providerName ?? profile.providerAccountId
+
+const sessionApprovalTarget = (session: ActiveMcpSession) =>
+  session.kind === 'profile'
+    ? session.profileId
+    : connectionApprovalTarget(session.connection)
+
 const consentPage = (
   authorization: OAuthAuthorizationRequest,
-  profileId: string,
-  accountLabel: string,
+  session: ActiveMcpSession,
   issuerUrl: string,
   transactionId: string,
   cookies: string[],
 ) => {
   const clientLabel = authorization.client.clientName ?? 'An MCP client'
   const redirectHost = new URL(authorization.redirectUri).host
+  const approvalTarget = sessionApprovalTarget(session)
   const scopeItems = authorization.scopes
     .map((scope) =>
       scope === 'notes:read'
@@ -296,17 +321,37 @@ const consentPage = (
         : '<li>Add content to your cloud-synced Rivolo notes</li>',
     )
     .join('')
+  const intro =
+    session.kind === 'profile'
+      ? `<p>This connects the client to the Rivolo notes profile for <strong>${escapeHtml(profileAccountLabel(session.profile))}</strong>.</p>`
+      : session.connection.members.length === 2
+        ? `<p>This connects the client to your <strong>Personal</strong> and <strong>Team</strong> Rivolo notebooks.</p>`
+        : `<p>This connects the client to your <strong>${escapeHtml(workspaceRoleLabel(session.connection.members[0].role))}</strong> Rivolo notebook.</p>`
+  const notebooksRow =
+    session.kind === 'connection'
+      ? `<div><dt>Notebooks</dt><dd><ul class="scopes">${session.connection.members
+          .map((member) => {
+            const detail = [
+              providerDisplayName(member.profile.provider),
+              profileAccountLabel(member.profile),
+              targetDisplayLabel(member.profile),
+            ].join(' · ')
+            return `<li><strong>${escapeHtml(workspaceRoleLabel(member.role))}</strong> — ${escapeHtml(detail)}</li>`
+          })
+          .join('')}</ul></dd></div>`
+      : ''
   return page(
     'Allow agent access',
     `<h1>Allow ${escapeHtml(clientLabel)}?</h1>
-<p>This connects the client to the Rivolo notes profile for <strong>${escapeHtml(accountLabel)}</strong>.</p>
+${intro}
 <dl>
+  ${notebooksRow}
   <div><dt>Client callback</dt><dd>${escapeHtml(redirectHost)}</dd></div>
   <div><dt>Access requested</dt><dd><ul class="scopes">${scopeItems}</ul></dd></div>
 </dl>
 <p>The client can access the latest cloud-synced notes. Your cloud provider credential stays with Rivolo.</p>
 <form method="post" action="${escapeHtml(`${issuerUrl}/authorize`)}">
-  ${consentFields(authorization, transactionId, profileId)}
+  ${consentFields(authorization, transactionId, approvalTarget)}
   <div class="actions">
     <button type="submit" name="decision" value="deny">Cancel</button>
     <button type="submit" name="decision" value="allow">Allow</button>
@@ -339,15 +384,6 @@ const continuationPage = (
     formActionOrigin: formActionOriginForRedirect(redirectUri),
     cookies,
   })
-
-const accountLabelFor = async (env: McpOAuthEnv, profileId: string) => {
-  const profile = await new ProviderProfileRepository(
-    env.MCP_DB,
-    env.MCP_PROVIDER_TOKEN_ENCRYPTION_KEY,
-  ).getMetadata(profileId)
-  if (!profile || profile.revokedAt) return null
-  return profile.providerEmail ?? profile.providerName ?? profile.providerAccountId
-}
 
 const repository = (env: McpOAuthEnv) => new McpOAuthRepository(env.MCP_DB)
 
@@ -456,31 +492,18 @@ const startAuthorization = async (
       params,
       resource,
     )
-    const profileId = await readActiveMcpProfileSession(request, env)
-    if (!profileId) {
+    const session = await readActiveMcpSession(request, env)
+    if (!session) {
       const cookie = await stashPending(request, env, authorization, 'setup', null)
       if (!cookie.ok) return pendingCookieFailure(request, issuerUrl, context, cookie.reason)
       return redirectResponse(settingsContinuationUrl(issuerUrl), [cookie.header])
     }
-    const accountLabel = await accountLabelFor(env, profileId)
-    if (!accountLabel) {
-      return callbackRedirect(
-        issuerUrl,
-        context,
-        {
-          type: 'error',
-          error: 'access_denied',
-          description: 'Rivolo agent access is not active.',
-        },
-        [clearPendingCookieHeader(request)],
-      )
-    }
-    const cookie = await stashPending(request, env, authorization, 'consent', profileId)
+    const approvalTarget = sessionApprovalTarget(session)
+    const cookie = await stashPending(request, env, authorization, 'consent', approvalTarget)
     if (!cookie.ok) return pendingCookieFailure(request, issuerUrl, context, cookie.reason)
     return consentPage(
       authorization,
-      profileId,
-      accountLabel,
+      session,
       issuerUrl,
       cookie.payload.transactionId,
       [cookie.header],
@@ -527,8 +550,8 @@ ${cancelForm(issuerUrl, pending.payload.transactionId)}`,
         authorization.redirectUri,
       )
     }
-    const profileId = await readActiveMcpProfileSession(request, env)
-    if (!profileId) {
+    const session = await readActiveMcpSession(request, env)
+    if (!session) {
       return continuationPage(
         'Finish connecting',
         `<h1>Finish connecting Rivolo</h1>
@@ -540,32 +563,19 @@ ${cancelForm(issuerUrl, pending.payload.transactionId)}`,
         authorization.redirectUri,
       )
     }
-    const accountLabel = await accountLabelFor(env, profileId)
-    if (!accountLabel) {
-      return callbackRedirect(
-        issuerUrl,
-        context,
-        {
-          type: 'error',
-          error: 'access_denied',
-          description: 'Rivolo agent access is not active.',
-        },
-        [clearPendingCookieHeader(request)],
-      )
-    }
+    const approvalTarget = sessionApprovalTarget(session)
     const cookie = await stashPending(
       request,
       env,
       authorization,
       'consent',
-      profileId,
+      approvalTarget,
       pending.payload,
     )
     if (!cookie.ok) return pendingCookieFailure(request, issuerUrl, context, cookie.reason)
     return consentPage(
       authorization,
-      profileId,
-      accountLabel,
+      session,
       issuerUrl,
       pending.payload.transactionId,
       [cookie.header],
@@ -667,8 +677,8 @@ export const submitOAuthConsent = async (request: Request, env: McpOAuthEnv) => 
         clear,
       )
     }
-    const profileId = await readActiveMcpProfileSession(request, env)
-    if (!profileId) {
+    const session = await readActiveMcpSession(request, env)
+    if (!session) {
       return callbackRedirect(
         issuerUrl,
         context,
@@ -680,9 +690,10 @@ export const submitOAuthConsent = async (request: Request, env: McpOAuthEnv) => 
         clear,
       )
     }
+    const approvalTarget = sessionApprovalTarget(session)
     if (
       pending.payload.phase !== 'consent' ||
-      pending.payload.profileId !== profileId ||
+      pending.payload.profileId !== approvalTarget ||
       body.get('profile_id') !== pending.payload.profileId
     ) {
       return callbackRedirect(
@@ -704,7 +715,17 @@ export const submitOAuthConsent = async (request: Request, env: McpOAuthEnv) => 
         clear,
       )
     }
-    const code = await repository(env).issueAuthorizationCode(profileId, authorization)
+    const code =
+      session.kind === 'profile'
+        ? await repository(env).issueAuthorizationCode(session.profileId, authorization)
+        : await repository(env).issueAuthorizationCodeForConnection(
+            session.connection.connectionId,
+            session.connection.members.map((member) => ({
+              role: member.role,
+              profileId: member.profile.profileId,
+            })),
+            authorization,
+          )
     return callbackRedirect(issuerUrl, context, { type: 'code', code }, clear)
   } catch (error) {
     const cookies = context ? [clearPendingCookieHeader(request)] : []
@@ -734,7 +755,7 @@ export const readOAuthPendingStatus = async (request: Request, env: McpOAuthEnv)
     } catch (error) {
       if (!(error instanceof McpOAuthProtocolError)) throw error
     }
-    const ready = Boolean(await readActiveMcpProfileSession(request, env))
+    const ready = Boolean(await readActiveMcpSession(request, env))
     return jsonResponse({
       pending: true,
       clientLabel,

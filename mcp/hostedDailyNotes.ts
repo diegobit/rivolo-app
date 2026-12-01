@@ -17,6 +17,12 @@ type DailyFiles<File extends DailyRemoteFile> = {
   isConflict(error: unknown): boolean
 }
 
+export type HostedDailyReadOptions = DayFilterOptions & {
+  includeBeforeDayId?: boolean
+  maxFiles?: number
+  concurrency?: number
+}
+
 function createNotes<File extends DailyRemoteFile>(
   remote: DailyFiles<File>,
   provider: string,
@@ -33,24 +39,50 @@ function createNotes<File extends DailyRemoteFile>(
     return { content, day: { ...day, createdAt: timestamp, updatedAt: timestamp } satisfies Day }
   }
 
-  const loadNotes = async (range?: DayFilterOptions) => {
+  const loadNotes = async (range?: HostedDailyReadOptions) => {
     const days: Day[] = []
+    const warnings: string[] = []
+    let truncated = false
+    let scannedThroughDayId: string | undefined
     if (range?.dateFrom && range.dateFrom === range.dateTo) {
       const file = await remote.stat(folder, range.dateFrom)
       if (file) days.push((await readDay(file, range.dateFrom)).day)
     } else {
-      const files = [...await remote.inventory(folder)].filter(([id]) =>
-        (!range?.dateFrom || id >= range.dateFrom) && (!range?.dateTo || id <= range.dateTo))
+      const matching = [...await remote.inventory(folder)]
+        .filter(([id]) =>
+          (!range?.dateFrom || id >= range.dateFrom) &&
+          (!range?.dateTo || id <= range.dateTo) &&
+          (!range?.beforeDayId || (range.includeBeforeDayId ? id <= range.beforeDayId : id < range.beforeDayId)),
+        )
+        .sort(([left], [right]) => right.localeCompare(left))
+      const maxFiles = range?.maxFiles
+      const files = maxFiles && matching.length > maxFiles ? matching.slice(0, maxFiles) : matching
+      if (maxFiles && matching.length > maxFiles) {
+        truncated = true
+        scannedThroughDayId = files.at(-1)?.[0]
+        warnings.push(
+          `Read was limited to the ${maxFiles} most recent matching daily files to stay within request limits. Narrow with date_from and date_to for older notes.`,
+        )
+      }
       // Stay within the Worker's connection limit even for a cold notebook.
+      const concurrency = Math.max(1, Math.min(range?.concurrency ?? 4, files.length))
       let next = 0
-      await Promise.all(Array.from({ length: Math.min(4, files.length) }, async () => {
+      await Promise.all(Array.from({ length: concurrency }, async () => {
         while (next < files.length) {
           const [id, file] = files[next++]
           days.push((await readDay(file, id)).day)
         }
       }))
     }
-    return { source, warnings: [], days: sortDaysDescending(filterDays(days, range)) }
+    const filterRange: DayFilterOptions | undefined = range?.includeBeforeDayId
+      ? { ...range, beforeDayId: undefined }
+      : range
+    return {
+      source,
+      warnings,
+      days: sortDaysDescending(filterDays(days, filterRange)),
+      ...(truncated ? { truncated: true, scannedThroughDayId } : {}),
+    }
   }
 
   const add = async (input: AddToDayInput) => {

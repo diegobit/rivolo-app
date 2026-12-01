@@ -1,4 +1,4 @@
-import { moveAgentAccessToDailyNotebook } from '../lib/agentAccess'
+import { moveAgentAccessToDailyNotebook, type AgentAccessWorkspaceRole } from '../lib/agentAccess'
 import { migrateActiveNotebookAndRefresh } from '../store/syncActions'
 import { useSyncPanelNavigation } from './settings/useSyncPanelNavigation'
 import { useOneDriveStore } from '../store/useOneDriveStore'
@@ -13,7 +13,24 @@ import LlmSection from '../components/settings/LlmSection'
 import AttentionBanner from '../components/settings/AttentionBanner'
 import McpOAuthPendingBanner from '../components/settings/McpOAuthPendingBanner'
 import SyncSection from '../components/settings/SyncSection'
-import { agentAccessWorkspaceId, assertWorkspaceTakesNotes, claimAgentAccessWorkspace, findNotebookTargetConflict, getActiveWorkspaceId, getActiveWorkspaceStorage, isActiveWorkspace, useWorkspaceStore, workspaceRoleOf } from '../lib/workspaceRuntime'
+import WorkspaceAgentAccessSection from '../components/settings/WorkspaceAgentAccessSection'
+import {
+  agentAccessWorkspaceId,
+  assertWorkspaceTakesNotes,
+  claimAgentAccessWorkspace,
+  findNotebookTargetConflict,
+  getActiveWorkspaceId,
+  getActiveWorkspaceStorage,
+  isActiveWorkspace,
+  storedAgentAccessWorkspaceMarker,
+  useWorkspaceStore,
+  workspaceRoleOf,
+} from '../lib/workspaceRuntime'
+import {
+  loadWorkspaceAgentCandidates,
+  resolveLegacyProfileRole,
+  type WorkspaceAgentCandidate,
+} from '../lib/workspaceAgentAccess'
 import { WORKSPACE_LABELS } from '../lib/workspacePresentation'
 import { workspaceIdForRole } from '../lib/workspaceRegistry'
 import { dropSettingsPlace, peekSettingsPlace, switchWorkspaceFromSettings } from '../lib/settingsPlace'
@@ -33,6 +50,7 @@ import { claimPrimaryTabForSync } from '../lib/tabSyncCoordinator'
 import { useTabSyncState } from '../hooks/useTabSyncState'
 import {
   agentAccessDisableWarning,
+  agentAccessRemoveNotebookWarning,
   runConfirmedAgentAccessDisable,
   runWithAgentAccessSafety,
   useAgentAccess,
@@ -149,6 +167,9 @@ export default function Settings() {
   const [dropboxPathDraft, setDropboxPathDraft] = useState<string | null>(null)
   const [googleDriveFileNameDraft, setGoogleDriveFileNameDraft] = useState<string | null>(null)
   const [initialLoadDone, setInitialLoadDone] = useState(false)
+  const [workspaceCandidates, setWorkspaceCandidates] =
+    useState<Record<AgentAccessWorkspaceRole, WorkspaceAgentCandidate> | null>(null)
+  const [chosenLegacyRole, setChosenLegacyRole] = useState<AgentAccessWorkspaceRole | null>(null)
   const agentAccess = useAgentAccess(online)
   const workspaceStatus = useWorkspaceStore((state) => state.status)
   const workspaceView = useWorkspaceStore((state) => state.view)
@@ -157,6 +178,7 @@ export default function Settings() {
   const workspacesReady = fixedWorkspacesEnabled() && workspaceStatus === 'ready'
   // Settings is remounted per notebook; this is the one it edits.
   const [settingsWorkspaceId] = useState(() => getActiveWorkspaceId())
+  const settingsRole = workspaceRoleOf(workspaceRegistry, settingsWorkspaceId)
   const oauthPending = useMcpOAuthPending(online)
 
   const { provider: syncPanelProvider, selectProvider: setSyncProviderDraft, openPanel: openSyncPanel, openRequest: syncOpenRequest } = useSyncPanelNavigation(activeProvider, initialLoadDone)
@@ -335,18 +357,101 @@ export default function Settings() {
     account: oneDrive.accountEmail ?? oneDrive.accountName ?? '—',
     target: oneDrive.filePath,
   }
+  useEffect(() => {
+    if (!workspacesReady || !workspaceRegistry) {
+      setWorkspaceCandidates(null)
+      return
+    }
+    let cancelled = false
+    void loadWorkspaceAgentCandidates(workspaceRegistry)
+      .then((next) => {
+        if (!cancelled) setWorkspaceCandidates(next)
+      })
+      .catch((error) => {
+        console.error('[AgentAccess] candidate load failed', { error })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [
+    workspacesReady,
+    workspaceRegistry,
+    syncing,
+    activeProvider,
+    activeSyncStatus.lastSyncAt,
+    activeSyncStatus.daily,
+    activeSyncStatus.notebookChannel,
+    oneDrive.hasAuth,
+    oneDrive.notebookFolder,
+    oneDrive.filePath,
+    dropboxHasAuth,
+    savedDropboxPath,
+    googleDriveConnected,
+    googleDriveFileId,
+    savedGoogleDriveFileName,
+    agentAccess.view,
+  ])
+
   const selectedSummary = selectedSyncProvider === 'onedrive' ? oneDriveSummary : selectedSyncProvider === 'dropbox' ? dropboxSummary : googleDriveSummary
   const selectedTarget = selectedSyncProvider === 'onedrive' ? oneDriveTarget : selectedSyncProvider === 'dropbox' ? dropboxPath : googleFileName
   const selectedTargetDirty =
     selectedSyncProvider === 'onedrive' ? oneDriveTarget.trim() !== oneDrive.filePath : selectedSyncProvider === 'dropbox' ? isDropboxPathDirty : isGoogleFileNameDirty
-  // Another workspace's Agent profile is neither shown nor revoked here.
-  const agentAccessHere = !fixedWorkspacesEnabled() || agentAccess.view.state !== 'enabled' ||
-    agentAccessWorkspaceId() === settingsWorkspaceId
-  const agentAccessEnabledHere = agentAccess.enabled && agentAccessHere
-  const agentAccessBoundToSelectedProvider =
-    agentAccessHere &&
-    agentAccess.view.state === 'enabled' &&
-    agentAccess.view.profile.provider === selectedSyncProvider
+
+  const resolvedLegacyRole = useMemo(() => {
+    if (
+      !workspacesReady ||
+      !workspaceRegistry ||
+      !workspaceCandidates ||
+      agentAccess.view.state !== 'enabled' ||
+      agentAccess.view.mode === 'connection'
+    ) {
+      return null
+    }
+    if (chosenLegacyRole) return chosenLegacyRole
+    return resolveLegacyProfileRole(
+      agentAccess.view.profile,
+      workspaceCandidates,
+      workspaceRegistry,
+      storedAgentAccessWorkspaceMarker(),
+    )
+  }, [agentAccess.view, chosenLegacyRole, workspaceCandidates, workspaceRegistry, workspacesReady])
+
+  const activeMemberForSettingsRole = useMemo(() => {
+    if (agentAccess.view.state !== 'enabled') return null
+    if (!workspacesReady) return agentAccess.view.profile
+    if (agentAccess.view.mode === 'connection') {
+      return settingsRole
+        ? agentAccess.view.members?.find((member) => member.role === settingsRole)?.profile ?? null
+        : null
+    }
+    if (settingsRole && (resolvedLegacyRole === settingsRole || resolvedLegacyRole === 'ambiguous')) {
+      return agentAccess.view.profile
+    }
+    return null
+  }, [agentAccess.view, resolvedLegacyRole, settingsRole, workspacesReady])
+
+  const otherWorkspaceAgentEnabled = useMemo(() => {
+    if (!workspacesReady || !settingsRole || agentAccess.view.state !== 'enabled') return false
+    if (agentAccess.view.mode !== 'connection') return false
+    return Boolean(agentAccess.view.members?.some((member) => member.role !== settingsRole))
+  }, [agentAccess.view, settingsRole, workspacesReady])
+
+  const agentAccessHere = !workspacesReady
+    ? !fixedWorkspacesEnabled() || agentAccess.view.state !== 'enabled' ||
+      agentAccessWorkspaceId() === settingsWorkspaceId
+    : Boolean(activeMemberForSettingsRole) || agentAccess.view.state !== 'enabled'
+  const agentAccessEnabledHere = workspacesReady
+    ? Boolean(activeMemberForSettingsRole)
+    : agentAccess.enabled && agentAccessHere
+  const agentAccessBoundToSelectedProvider = workspacesReady
+    ? Boolean(activeMemberForSettingsRole && activeMemberForSettingsRole.provider === selectedSyncProvider)
+    : agentAccessHere &&
+      agentAccess.view.state === 'enabled' &&
+      agentAccess.view.profile.provider === selectedSyncProvider
+  const removeHereActionLabel =
+    workspacesReady && settingsRole && otherWorkspaceAgentEnabled
+      ? `Remove ${WORKSPACE_LABELS[settingsRole].name} from Agent access`
+      : undefined
 
   const loadProviderStates = async () => {
     await Promise.all([loadOneDriveState(), loadDropboxState(), loadGoogleDriveState()])
@@ -358,14 +463,30 @@ export default function Settings() {
     requiresDisable = agentAccessEnabledHere,
   ) => {
     let skipped = false
+    const useScopedRoleDisable = Boolean(
+      workspacesReady &&
+        settingsRole &&
+        agentAccess.view.state === 'enabled' &&
+        agentAccess.view.mode === 'connection',
+    )
+    const otherRole: AgentAccessWorkspaceRole | null =
+      settingsRole === 'personal' ? 'team' : settingsRole === 'team' ? 'personal' : null
+    const confirmMessage =
+      useScopedRoleDisable && settingsRole && otherRole && otherWorkspaceAgentEnabled
+        ? agentAccessRemoveNotebookWarning(
+            WORKSPACE_LABELS[settingsRole].name,
+            WORKSPACE_LABELS[otherRole].name,
+            `This will ${actionLabel}`,
+          )
+        : agentAccessDisableWarning(`This will ${actionLabel} and disable Agent access`)
     const result = await runWithAgentAccessSafety({
       statusKnown: agentAccess.statusKnown,
       enabled: requiresDisable,
-      confirmDisable: () =>
-        window.confirm(
-          agentAccessDisableWarning(`This will ${actionLabel} and disable Agent access`),
-        ),
-      disable: agentAccess.disable,
+      confirmDisable: () => window.confirm(confirmMessage),
+      disable:
+        useScopedRoleDisable && settingsRole
+          ? () => agentAccess.disableRole(settingsRole)
+          : agentAccess.disable,
       // An action that waited for confirmation never runs on another notebook.
       action: async () => {
         if (!isActiveWorkspace(settingsWorkspaceId)) {
@@ -533,7 +654,7 @@ export default function Settings() {
     if (!active || active === 'onedrive' || active !== selectedSyncProvider ||
         !status.daily || !status.notebookChannel) return
     if (status.localDirty || !status.offlineReady) throw new Error('Finish syncing your days before moving Agent access.')
-    await moveAgentAccessToDailyNotebook(active, status.notebookChannel)
+    await moveAgentAccessToDailyNotebook(active, status.notebookChannel, settingsRole ?? undefined)
     await agentAccess.load()
   }
 
@@ -580,7 +701,11 @@ export default function Settings() {
   }
 
   const handleConnectWithAgentSafety = async () => {
-    if (activeProvider !== 'onedrive' && !(selectedSyncProvider === 'onedrive' && agentAccessEnabledHere)) {
+    if (
+      activeProvider !== 'onedrive' &&
+      !agentAccessBoundToSelectedProvider &&
+      !(selectedSyncProvider === 'onedrive' && agentAccessEnabledHere)
+    ) {
       handleConnect()
       return
     }
@@ -590,6 +715,77 @@ export default function Settings() {
       return
     }
     await runWithAgentSafety(`connect ${selectedSyncProvider}`, async () => { handleConnect() })
+  }
+
+  const handleEnableWorkspaceAgentAccess = async (roles: AgentAccessWorkspaceRole[]) => {
+    if (!workspaceCandidates) return
+    const selections = roles
+      .map((role) => {
+        const candidate = workspaceCandidates[role]
+        return candidate.ready && candidate.enableTarget
+          ? { role, workspaceId: candidate.workspaceId, target: candidate.enableTarget }
+          : null
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+    if (!selections.length) return
+    const enabled = await agentAccess.enableWorkspaces(selections)
+    if (enabled) {
+      setChosenLegacyRole(null)
+      await oauthPending.continueAfterEnable()
+    }
+  }
+
+  const handleRemoveWorkspaceAgentRole = async (role: AgentAccessWorkspaceRole) => {
+    const otherRole: AgentAccessWorkspaceRole = role === 'personal' ? 'team' : 'personal'
+    const keepsOther =
+      agentAccess.view.state === 'enabled' &&
+      agentAccess.view.mode === 'connection' &&
+      Boolean(agentAccess.view.members?.some((member) => member.role === otherRole))
+    const prompt = keepsOther
+      ? agentAccessRemoveNotebookWarning(
+          WORKSPACE_LABELS[role].name,
+          WORKSPACE_LABELS[otherRole].name,
+        )
+      : agentAccessDisableWarning(`Removing ${WORKSPACE_LABELS[role].name} from Agent access`)
+    if (!window.confirm(prompt)) return
+    if (agentAccess.view.state === 'enabled' && agentAccess.view.mode === 'connection') {
+      await agentAccess.disableRole(role)
+    } else {
+      await agentAccess.disable()
+    }
+  }
+
+  const handleMigrateRoleDaily = async (role: AgentAccessWorkspaceRole) => {
+    const candidate = workspaceCandidates?.[role]
+    if (!candidate || !candidate.provider || candidate.provider === 'onedrive' || !candidate.dailyFolderId) return
+    if (candidate.localDirty || !candidate.offlineReady) {
+      setSyncStatus(`Finish syncing ${candidate.label} before moving Agent access to daily sync.`)
+      return
+    }
+    try {
+      await moveAgentAccessToDailyNotebook(candidate.provider, candidate.dailyFolderId, role)
+      await agentAccess.load()
+      setSyncStatus(`${candidate.label} Agent access now uses the daily notebook.`)
+    } catch (error) {
+      setSyncStatus(error instanceof Error ? error.message : 'Agent access could not be updated.')
+    }
+  }
+
+  const handleOpenWorkspaceSync = (role: AgentAccessWorkspaceRole) => {
+    if (settingsRole === role) {
+      const candidate = workspaceCandidates?.[role]
+      const targetProvider = candidate?.provider ?? 'onedrive'
+      if (basicWorkspaceProviders && targetProvider !== 'onedrive') showAdvancedProviders()
+      openSyncPanel(targetProvider)
+      window.requestAnimationFrame(() => scrollToSection('settings-sync'))
+      return
+    }
+    switchWorkspaceFromSettings(
+      { anchorId: `settings-workspace-${role}`, sectionId: 'settings-sync' },
+      settingsWorkspaceId,
+      workspaceRegistry ? workspaceIdForRole(workspaceRegistry, role) : null,
+      () => selectWorkspaceView(role),
+    )
   }
 
   const handleEnableAgentAccess = async () => {
@@ -640,7 +836,6 @@ export default function Settings() {
     dismissed: dismissedSetupNotices,
     syncNotice: workspacesReady ? 'team' : 'default',
   })
-  const settingsRole = workspaceRoleOf(workspaceRegistry, settingsWorkspaceId)
   const attentionItems = buildAttentionItems({
     persistFailureMessage,
     syncAttentionMessage: syncAttention?.message
@@ -669,7 +864,12 @@ export default function Settings() {
       return
     }
     const sectionId = location.hash.slice(1)
-    if (sectionId !== 'settings-ai' && sectionId !== 'settings-sync' && sectionId !== 'settings-data') return
+    if (
+      sectionId !== 'settings-ai' &&
+      sectionId !== 'settings-sync' &&
+      sectionId !== 'settings-agent-access' &&
+      sectionId !== 'settings-data'
+    ) return
     const frame = window.requestAnimationFrame(() => {
       document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     })
@@ -703,7 +903,7 @@ export default function Settings() {
           daily={activeProvider === selectedSyncProvider && activeSyncStatus.daily}
           onMigrate={selectedSyncProvider === 'onedrive' ? undefined : handleDailyUpgrade}
           onMigrateAgent={activeSyncStatus.daily && agentAccessBoundToSelectedProvider &&
-            agentAccess.view.state === 'enabled' && !agentAccess.view.profile.dailyFolderId ? handleAgentUpgrade : undefined}
+            activeMemberForSettingsRole && !activeMemberForSettingsRole.dailyFolderId ? handleAgentUpgrade : undefined}
           showForcePull={pullRefused || selectedAttention?.operation === 'pull'}
           showForcePush={pushBlocked || selectedAttention?.operation === 'push'}
           onProviderChange={(nextProvider) => {
@@ -733,8 +933,10 @@ export default function Settings() {
                   ? Boolean(oneDrive.notebookFolder)
                   : Boolean(googleDriveFileId || activeSyncStatus.daily && activeSyncStatus.notebookChannel),
             statusKnown: agentAccess.statusKnown,
-            enabled: agentAccess.enabled,
+            enabled: agentAccessEnabledHere,
             boundToProvider: agentAccessBoundToSelectedProvider,
+            hidePanel: workspacesReady,
+            removeActionLabel: removeHereActionLabel,
             onEnable: handleEnableAgentAccess,
             onDisable: handleDisableAgentAccess,
             onRetry: agentAccess.load,
@@ -746,24 +948,68 @@ export default function Settings() {
           if (fixedWorkspacesEnabled() && workspaceStatus === 'loading') return null
           if (!workspacesReady) return syncSection
           const teamDefault = teamNotebookDefault()
+          const openRoleLabel = settingsRole ? WORKSPACE_LABELS[settingsRole].name : 'This notebook'
+          const otherRoleLabel = settingsRole === 'team' ? 'Personal' : 'Team'
+          const workspaceAgentLink = settingsRole ? (
+            <div className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-xs text-slate-600">
+                {agentAccessEnabledHere
+                  ? `Agent access is enabled for ${openRoleLabel}.`
+                  : otherWorkspaceAgentEnabled || (agentAccess.enabled && !agentAccessEnabledHere)
+                    ? `Agent access is enabled for ${otherRoleLabel} only. Include ${openRoleLabel} in Agent access to share one MCP connector across both notebooks.`
+                    : `Enable Agent access to connect AI assistants to ${openRoleLabel}.`}
+              </p>
+              <button
+                type="button"
+                className={`${buttonSecondary} min-h-11 shrink-0`}
+                onClick={() => scrollToSection('settings-agent-access')}
+              >
+                {agentAccessEnabledHere
+                  ? 'Manage Agent access'
+                  : otherWorkspaceAgentEnabled || (agentAccess.enabled && !agentAccessEnabledHere)
+                    ? `Add ${openRoleLabel} in Agent access`
+                    : 'Open Agent access'}
+              </button>
+            </div>
+          ) : null
           return (
-            <WorkspacesSection
-              openRequest={syncOpenRequest}
-              refreshKey={`${syncing}:${activeSyncStatus.lastSyncAt ?? ''}:${activeProvider ?? ''}`}
-              teamSetup={teamNeedsSetup
-                ? <TeamNotebookSetup notebook={teamDefault} online={online} />
-                : undefined}
-            >
-              {syncSection}
-              {basicWorkspaceProviders && activeProvider && activeProvider !== 'onedrive' && (
-                <button type="button" className={`${buttonSecondary} min-h-11`} onClick={() => {
-                  openSyncPanel(activeProvider)
-                  showAdvancedProviders()
-                }}>
-                  Manage active sync provider in Advanced
-                </button>
-              )}
-            </WorkspacesSection>
+            <div className="space-y-4">
+              <WorkspacesSection
+                openRequest={syncOpenRequest}
+                refreshKey={`${syncing}:${activeSyncStatus.lastSyncAt ?? ''}:${activeProvider ?? ''}`}
+                teamSetup={teamNeedsSetup
+                  ? <TeamNotebookSetup notebook={teamDefault} online={online} />
+                  : undefined}
+                agentLink={workspaceAgentLink}
+              >
+                {syncSection}
+                {basicWorkspaceProviders && activeProvider && activeProvider !== 'onedrive' && (
+                  <button type="button" className={`${buttonSecondary} min-h-11`} onClick={() => {
+                    openSyncPanel(activeProvider)
+                    showAdvancedProviders()
+                  }}>
+                    Manage active sync provider in Advanced
+                  </button>
+                )}
+              </WorkspacesSection>
+              <WorkspaceAgentAccessSection
+                view={agentAccess.view}
+                busy={agentAccess.busy}
+                online={online}
+                advanced={showAdvanced}
+                personalColor={workspaceRegistry?.personalColor ?? 'green'}
+                candidates={workspaceCandidates}
+                legacyRole={resolvedLegacyRole}
+                setupFailure={agentAccess.setupFailure}
+                onChooseLegacyRole={setChosenLegacyRole}
+                onEnableSelected={handleEnableWorkspaceAgentAccess}
+                onRemoveRole={handleRemoveWorkspaceAgentRole}
+                onDisableAll={handleDisableAgentAccess}
+                onRetryStatus={agentAccess.load}
+                onOpenWorkspaceSync={handleOpenWorkspaceSync}
+                onMigrateRoleDaily={handleMigrateRoleDaily}
+              />
+            </div>
           )
         })()}
       </div>

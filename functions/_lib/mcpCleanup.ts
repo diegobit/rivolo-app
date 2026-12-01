@@ -34,6 +34,7 @@ export interface McpD1CleanupStats {
   deletedTokenGrants: number
   deletedTokenFamilies: number
   deletedWriteOperations: number
+  deletedSetupTransactions: number
 }
 
 const DEFAULT_AUTH_CODE_RETENTION_HOURS = 24
@@ -168,10 +169,22 @@ export async function runMcpD1Cleanup(
 
   const deletedWriteOperations = writeOpsResult.meta.changes ?? 0
 
+  // 4. Expired setup transactions (cascades to mcp_setup_targets)
+  const setupTxResult = await db
+    .prepare(
+      `DELETE FROM mcp_setup_transactions
+      WHERE expires_at < ?`,
+    )
+    .bind(authCodeCutoff)
+    .run()
+
+  const deletedSetupTransactions = setupTxResult.meta.changes ?? 0
+
   return {
     deletedAuthorizationCodes,
     deletedTokenGrants,
     deletedTokenFamilies,
     deletedWriteOperations,
+    deletedSetupTransactions,
   }
 }

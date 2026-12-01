@@ -5,10 +5,24 @@ import { connectDropbox } from './helpers/dropbox'
 // External HTTP must reach the fixture routes rather than a service worker cache.
 test.use({ serviceWorkers: 'block' })
 
+async function openAgentAccessPanel(page: Page) {
+  const section = page.locator('#settings-agent-access')
+  if (await section.count()) {
+    await section.scrollIntoViewIfNeeded()
+    return { workspaceMode: true, root: section }
+  }
+  await page.getByText('Agent access', { exact: true }).click()
+  return { workspaceMode: false, root: page.locator('details').filter({ has: page.getByRole('heading', { name: 'Agent access' }) }) }
+}
+
 async function connect(page: Page) {
   const revision = await connectDropbox(page)
-  await page.getByText('Agent access', { exact: true }).click()
-  await page.getByRole('button', { name: 'Enable for Dropbox', exact: true }).click()
+  const { workspaceMode, root } = await openAgentAccessPanel(page)
+  const enableButton = root.getByRole('button', {
+    name: workspaceMode ? 'Enable Agent access' : 'Enable for Dropbox',
+    exact: true,
+  })
+  await enableButton.click()
   await expect(page.getByText('No access tokens yet.', { exact: true })).toBeVisible()
   await expect.poll(() => page.evaluate(() => localStorage.getItem('rivolo.db.persisted-revision'))).not.toBe(revision)
   const cookies = await page.context().cookies()
@@ -19,7 +33,11 @@ async function connect(page: Page) {
   expect(provider.value).not.toContain('fixture-provider-refresh')
   const snapshot = await (await page.request.get('/__fixtures/snapshot')).json()
   expect(profile.value).not.toContain(snapshot.profiles[0].profile_id)
+  if (snapshot.connections?.[0]) {
+    expect(profile.value).not.toContain(snapshot.connections[0].connection_id)
+  }
   expect(await page.evaluate(() => document.cookie)).not.toContain('rivolo_mcp_profile')
+  return { workspaceMode }
 }
 
 async function authorization(page: Page, state: string) {
@@ -33,7 +51,7 @@ async function authorization(page: Page, state: string) {
   const params = new URLSearchParams({ response_type: 'code', client_id: clientId, redirect_uri: redirect, state, scope: 'notes:read notes:write', code_challenge: challenge, code_challenge_method: 'S256', resource: `${base}/mcp` })
   await page.goto(`/api/mcp/oauth/authorize?${params}`)
   await expect(page.getByRole('heading', { name: 'Allow Browser agent?' })).toBeVisible()
-  await expect(page.getByText('fixture@example.test', { exact: true })).toBeVisible()
+  await expect(page.getByText('fixture@example.test')).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   return { clientId, verifier, redirect, base }
 }
@@ -44,7 +62,7 @@ async function bearerStatus(page: Page, token: string) {
 }
 
 test('J8: create, dismiss, reload, revoke and disable Agent access through actual APIs', async ({ page }) => {
-  await connect(page)
+  const { workspaceMode } = await connect(page)
   const origin = new URL(page.url()).origin
   expect((await page.request.post('/api/mcp/tokens', { headers: { Origin: origin }, data: { name: 'Missing CSRF' } })).status()).toBe(403)
   expect((await page.request.post('/api/mcp/tokens', { headers: { Origin: 'https://wrong.example', 'X-Requested-With': 'XmlHttpRequest' }, data: { name: 'Wrong origin' } })).status()).toBe(403)
@@ -59,20 +77,23 @@ test('J8: create, dismiss, reload, revoke and disable Agent access through actua
   await page.getByRole('button', { name: 'I saved it — dismiss', exact: true }).click()
   await expect(page.getByLabel('New access token', { exact: true })).toHaveCount(0)
   await page.reload()
-  await page.getByRole('button', { name: /^Dropbox / }).click()
-  await page.getByText('Agent access', { exact: true }).click()
+  if (!workspaceMode) {
+    await page.getByRole('button', { name: /^Dropbox / }).click()
+    await page.getByText('Agent access', { exact: true }).click()
+  }
   await expect(page.getByText('Browser agent token', { exact: true })).toBeVisible()
   expect(await page.locator('body').textContent()).not.toContain(token)
   page.on('dialog', dialog => dialog.accept())
   await page.getByRole('button', { name: 'Revoke', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Revoke', exact: true })).toHaveCount(0)
   expect(await bearerStatus(page, token)).toBe(401)
+  const enableButtonName = workspaceMode ? 'Enable Agent access' : 'Enable for Dropbox'
   await page.getByRole('button', { name: 'Disable Agent access', exact: true }).click()
-  await expect(page.getByRole('button', { name: 'Enable for Dropbox', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: enableButtonName, exact: true })).toBeVisible()
   const after = await (await page.request.get('/__fixtures/snapshot')).json()
   expect(after.profiles[0].revoked_at).toBeTruthy()
   expect(after.profiles[0].encrypted_refresh_token).toBe('')
-  await page.getByRole('button', { name: 'Enable for Dropbox', exact: true }).click()
+  await page.getByRole('button', { name: enableButtonName, exact: true }).click()
   await expect(page.getByRole('button', { name: 'Create token', exact: true })).toBeVisible()
   expect(await bearerStatus(page, token)).toBe(401)
 })

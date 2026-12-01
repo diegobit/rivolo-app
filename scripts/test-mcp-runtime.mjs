@@ -13,7 +13,11 @@ const wrangler = fileURLToPath(new URL('../node_modules/wrangler/bin/wrangler.js
 const persistence = await mkdtemp(join(tmpdir(), 'rivolo-mcp-runtime-'))
 const encryptionSecret = 'isolated-runtime-fixture-secret'
 const profileId = '11111111-1111-4111-8111-111111111111'
+const personalProfileId = '33333333-3333-4333-8333-333333333333'
+const teamProfileId = '44444444-4444-4444-8444-444444444444'
+const connectionId = '55555555-5555-4555-8555-555555555555'
 const token = `rvl_${randomBytes(32).toString('base64url')}`
+const combinedToken = `rvl_${randomBytes(32).toString('base64url')}`
 let server
 
 const runD1 = (...args) => {
@@ -35,11 +39,25 @@ try {
   const encrypted = await webcrypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, encoder.encode(JSON.stringify({ version: 1, token: 'not-a-live-provider-credential' })))
   const credential = `${iv.toString('base64url')}.${Buffer.from(encrypted).toString('base64url')}`
   const hash = Buffer.from(await webcrypto.subtle.digest('SHA-256', encoder.encode(token))).toString('hex')
+  const combinedHash = Buffer.from(await webcrypto.subtle.digest('SHA-256', encoder.encode(combinedToken))).toString('hex')
   await sqlFile('fixture.sql', `
     INSERT INTO mcp_provider_profiles (profile_id, provider, provider_account_id, dropbox_path, time_zone, encrypted_refresh_token, created_at, updated_at)
     VALUES ('${profileId}', 'dropbox', 'runtime-fixture-account', '/isolated-fixture.md', 'UTC', '${credential}', '2026-01-01', '2026-01-01');
     INSERT INTO mcp_personal_tokens (token_id, profile_id, name, token_hash, token_prefix, scopes, created_at)
     VALUES ('22222222-2222-4222-8222-222222222222', '${profileId}', 'Runtime fixture', '${hash}', '${token.slice(0, 12)}', 'notes:read notes:write', '2026-01-01');
+
+    INSERT INTO mcp_provider_profiles (profile_id, provider, provider_account_id, provider_email, time_zone, encrypted_refresh_token, created_at, updated_at, daily_folder_id, onedrive_folder_name)
+    VALUES
+      ('${personalProfileId}', 'onedrive', 'same-ms-runtime-account', 'runtime@aitechnologies.it', 'Europe/Rome', '${credential}', '2026-01-01', '2026-01-01', '/drives/runtime-drive/items/personal', 'Personal Notes'),
+      ('${teamProfileId}', 'onedrive', 'same-ms-runtime-account', 'runtime@aitechnologies.it', 'Europe/Rome', '${credential}', '2026-01-01', '2026-01-01', '/drives/runtime-drive/items/team', 'Team Notes');
+    INSERT INTO mcp_connections (connection_id, created_at, updated_at)
+    VALUES ('${connectionId}', '2026-01-01', '2026-01-01');
+    INSERT INTO mcp_connection_members (connection_id, workspace_role, profile_id, created_at)
+    VALUES
+      ('${connectionId}', 'personal', '${personalProfileId}', '2026-01-01'),
+      ('${connectionId}', 'team', '${teamProfileId}', '2026-01-01');
+    INSERT INTO mcp_personal_tokens (token_id, connection_id, name, token_hash, token_prefix, scopes, created_at)
+    VALUES ('66666666-6666-4666-8666-666666666666', '${connectionId}', 'Combined fixture', '${combinedHash}', '${combinedToken.slice(0, 12)}', 'notes:read notes:write', '2026-01-01');
   `)
 
   server = spawn(process.execPath, [wrangler, 'dev', '--local', '--config', 'wrangler.mcp.toml', '--config', 'workers/onedrive-events/wrangler.toml', '--persist-to', persistence, '--port', '0', '--var', `MCP_PROVIDER_TOKEN_ENCRYPTION_KEY:${encryptionSecret}`, '--var', 'GOOGLE_CLIENT_SECRET:isolated-runtime-fixture'], { cwd, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -55,9 +73,9 @@ try {
     server.stderr.on('data', capture)
     server.once('exit', code => { clearTimeout(timeout); reject(new Error(`Worker exited ${code}: ${logs}`)) })
   })
-  const call = (method, auth = token) => fetch(`${origin}/mcp`, {
+  const call = (method, auth = token, params = undefined) => fetch(`${origin}/mcp`, {
     method: 'POST', headers: { Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json', 'MCP-Protocol-Version': '2025-06-18', ...(auth ? { Authorization: `Bearer ${auth}` } : {}) },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, ...(method === 'initialize' ? { params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'runtime-smoke', version: '1.0.0' } } } : {}) }),
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, ...(method === 'initialize' ? { params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'runtime-smoke', version: '1.0.0' } } } : params ? { params } : {}) }),
   })
   const unauthenticated = await call('tools/list', null)
   assert.equal(unauthenticated.status, 401)
@@ -84,7 +102,29 @@ try {
   assert.equal((await call('tools/list')).status, 401)
   await sqlFile('reenable.sql', `UPDATE mcp_provider_profiles SET encrypted_refresh_token = '${credential}', revoked_at = NULL WHERE profile_id = '${profileId}';`)
   assert.equal((await call('tools/list')).status, 401, 'profile re-enable must not resurrect the old token')
-  console.log('MCP local runtime: migrations, metadata, initialize/list, auth, GET 405 and revocation across re-enable passed.')
+
+  // Exercise a two-workspace connection (two OneDrive folders under one Microsoft account).
+  const combinedInit = await call('initialize', combinedToken)
+  assert.equal(combinedInit.status, 200)
+  const combinedInitResult = (await combinedInit.json()).result
+  assert.match(combinedInitResult.instructions, /Personal/)
+  assert.match(combinedInitResult.instructions, /Team/)
+  const combinedTools = (await (await call('tools/list', combinedToken)).json()).result.tools.map(t => t.name)
+  assert(combinedTools.includes('list_workspaces') && combinedTools.includes('add_to_day'))
+  const workspacesCall = await call('tools/call', combinedToken, { name: 'list_workspaces', arguments: {} })
+  const workspacesPayload = JSON.parse((await workspacesCall.json()).result.content[0].text)
+  assert.deepEqual(workspacesPayload.workspaces.map(w => w.workspace), ['personal', 'team'])
+  const missingWsWrite = await call('tools/call', combinedToken, { name: 'add_to_day', arguments: { day_id: '2026-10-05', content_md: 'No dest', operation_id: 'runtime-op-1' } })
+  assert.equal((await missingWsWrite.json()).result.isError, true)
+
+  // Revoking Team independently leaves Personal active on the combined token; re-enabling Team does not revive Team on that token.
+  await sqlFile('revoke-team.sql', `UPDATE mcp_provider_profiles SET encrypted_refresh_token = '', revoked_at = '2026-10-12' WHERE profile_id = '${teamProfileId}';`)
+  const afterTeamRevoke = JSON.parse((await (await call('tools/call', combinedToken, { name: 'list_workspaces', arguments: {} })).json()).result.content[0].text)
+  assert.deepEqual(afterTeamRevoke.workspaces.map(w => w.workspace), ['personal'])
+  await sqlFile('reenable-team.sql', `UPDATE mcp_provider_profiles SET encrypted_refresh_token = '${credential}', revoked_at = NULL WHERE profile_id = '${teamProfileId}';`)
+  const afterTeamReenable = JSON.parse((await (await call('tools/call', combinedToken, { name: 'list_workspaces', arguments: {} })).json()).result.content[0].text)
+  assert.deepEqual(afterTeamReenable.workspaces.map(w => w.workspace), ['personal'], 're-enabling Team must not revive Team on an old connection')
+  console.log('MCP local runtime: migrations, metadata, legacy + two-workspace initialize/list/workspaces, auth, GET 405, and revocation isolation passed.')
 } finally {
   if (server && server.exitCode === null) {
     const exited = new Promise(resolve => server.once('exit', resolve))

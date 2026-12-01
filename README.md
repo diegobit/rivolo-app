@@ -235,6 +235,15 @@ The MCP branch preview uses `https://mcp-dev.aitlab.it/mcp` and the separate
 `rivolo-mcp-dev` D1 database. Pages selects `[env.preview]`; Worker commands
 must include `--env dev`. Production keeps its own database and secrets.
 
+When rolling out schema and Worker changes such as two-workspace Agent access
+(`migrations/0008_mcp_workspace_connections.sql`), follow this order in `dev`
+first and then in production so existing single-profile tokens and OAuth grants
+stay usable throughout the deploy:
+
+1. Apply pending D1 migrations (`migrations/0001` through `0008`).
+2. Deploy the compatible MCP Worker (`wrangler.mcp.toml`).
+3. Deploy Cloudflare Pages with the updated Settings UI.
+
 ```bash
 npx wrangler d1 migrations apply MCP_DB --remote --config wrangler.mcp.toml --env dev
 npx wrangler deploy --config wrangler.mcp.toml --env dev

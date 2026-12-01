@@ -230,3 +230,129 @@ export const registerWriteTools = <Result extends AddToDayWriterOutput>(
       }),
   )
 }
+
+export type McpWriteWorkspaceId = 'personal' | 'team'
+
+export type WorkspaceWriteTarget<
+  Result extends AddToDayWriterOutput = AddToDayWriterOutput,
+> = {
+  workspace: McpWriteWorkspaceId
+  label: 'Personal' | 'Team'
+  timeZone: string
+  addToDay: AddToDayWriter<Result>
+}
+
+const workspaceWriteIdSchema = z.enum(['personal', 'team'])
+
+const resolveWriteTarget = <Result extends AddToDayWriterOutput>(
+  targets: readonly WorkspaceWriteTarget<Result>[],
+  requested: McpWriteWorkspaceId | undefined,
+  toolName: string,
+): WorkspaceWriteTarget<Result> => {
+  if (requested === undefined) {
+    if (targets.length === 1) return targets[0]
+    throw new Error(
+      `Specify workspace ("personal" or "team") when calling ${toolName} on a multi-workspace connection.`,
+    )
+  }
+  const match = targets.find((target) => target.workspace === requested)
+  if (!match) {
+    throw new Error(
+      `Workspace "${requested}" is not enabled on this connection. Available workspaces: ${targets.map((target) => target.workspace).join(', ')}.`,
+    )
+  }
+  return match
+}
+
+export const registerWorkspaceWriteTools = <Result extends AddToDayWriterOutput>(
+  server: McpServer,
+  targets: readonly WorkspaceWriteTarget<Result>[],
+) => {
+  const multiWorkspace = targets.length > 1
+  const workspaceField = multiWorkspace
+    ? workspaceWriteIdSchema
+    : workspaceWriteIdSchema.optional()
+
+  const workspaceAddToDayInputSchema = z
+    .object({
+      workspace: workspaceField,
+      day_id: dayIdSchema,
+      content_md: contentSchema,
+      operation_id: operationIdSchema,
+      position: positionSchema,
+    })
+    .strict()
+
+  const workspaceAddToTodayInputSchema = z
+    .object({
+      workspace: workspaceField,
+      content_md: contentSchema,
+      operation_id: operationIdSchema,
+      position: positionSchema,
+    })
+    .strict()
+
+  server.registerTool(
+    'add_to_day',
+    {
+      title: 'Add to Day',
+      description: multiWorkspace
+        ? 'Add Markdown content to the end or beginning of one Rivolo day in the specified workspace ("personal" or "team"). This tool only adds content; it never replaces or deletes existing notes.'
+        : 'Add Markdown content to the end or beginning of one Rivolo day. This tool only adds content; it never replaces or deletes existing notes.',
+      inputSchema: workspaceAddToDayInputSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+      },
+    },
+    async (args) =>
+      runTool(async () => {
+        const target = resolveWriteTarget(targets, args.workspace, 'add_to_day')
+        const result = await target.addToDay({
+          day_id: args.day_id,
+          content_md: args.content_md,
+          operation_id: args.operation_id,
+          position: args.position,
+        })
+
+        return jsonResult({
+          workspace: target.workspace,
+          workspace_label: target.label,
+          ...compactWriteResult(result),
+        })
+      }),
+  )
+
+  server.registerTool(
+    'add_to_today',
+    {
+      title: 'Add to Today',
+      description: multiWorkspace
+        ? "Add Markdown content to the end or beginning of today's Rivolo entry in the specified workspace (\"personal\" or \"team\"), using that notebook's time zone. This tool only adds content; it never replaces or deletes existing notes."
+        : "Add Markdown content to the end or beginning of today's Rivolo entry in the notebook's time zone. This tool only adds content; it never replaces or deletes existing notes.",
+      inputSchema: workspaceAddToTodayInputSchema,
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+      },
+    },
+    async (args) =>
+      runTool(async () => {
+        const target = resolveWriteTarget(targets, args.workspace, 'add_to_today')
+        const resolvedDay = resolveDayIdInTimeZone(target.timeZone)
+        const result = await target.addToDay({
+          day_id: resolvedDay.day_id,
+          content_md: args.content_md,
+          operation_id: args.operation_id,
+          position: args.position,
+        })
+
+        return jsonResult({
+          workspace: target.workspace,
+          workspace_label: target.label,
+          ...compactWriteResult(result),
+          ...resolvedDay,
+        })
+      }),
+  )
+}

@@ -49,6 +49,7 @@ class SqliteD1 {
       'migrations/0004_mcp_oauth.sql',
       'migrations/0005_mcp_daily_targets.sql',
       'migrations/0006_mcp_onedrive_profiles.sql',
+      'migrations/0008_mcp_workspace_connections.sql',
     ]) {
       this.database.exec(readFileSync(migration, 'utf8'))
     }
