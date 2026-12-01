@@ -300,7 +300,7 @@ export default function WorkspaceAgentAccessSection({
             )
 
             return (
-              <div key={role} className="rounded-xl border border-slate-200 bg-slate-50/50 p-3">
+              <div key={role} className="rounded-xl border border-slate-200 bg-[var(--theme-surface-soft)] p-3">
                 <div className="flex items-start gap-2">
                   {selectingInitialRoles ? (
                     <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5">
