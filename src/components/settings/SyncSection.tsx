@@ -21,6 +21,7 @@ export type SyncProviderSummary = {
 type SyncSectionProps = {
   // Inside a workspace row, the provider list renders without its own card.
   embedded?: boolean
+  isTeamWorkspace?: boolean
   activeProvider: SyncProviderId | null
   provider: SyncProviderId
   summaries: Record<SyncProviderId, SyncProviderSummary>
@@ -68,6 +69,7 @@ const inputClass =
 
 export default function SyncSection({
   embedded = false,
+  isTeamWorkspace = false,
   activeProvider,
   provider,
   summaries,
@@ -101,9 +103,12 @@ export default function SyncSection({
   const label = SYNC_PROVIDER_LABELS[provider]
   const isActive = activeProvider === provider
   const targetLabel = provider === 'onedrive' ? 'Shared folder link or OneDrive folder path' : provider === 'dropbox' ? 'Dropbox path' : 'Managed file name'
+  const oneDriveHint = isTeamWorkspace
+    ? 'Team notes sync to the shared folder below. Your Microsoft account needs edit access.'
+    : 'The default folder is /Rivolo. Each Microsoft account needs edit access to shared folders.'
   const targetHint =
     provider === 'onedrive'
-      ? 'Rivolo uses /Rivolo by default, with one Markdown file per day inside year/month folders. An existing Markdown file link is also accepted: Rivolo creates a dedicated folder beside it and splits the notes by day, keeping the original file. Each Microsoft account needs edit access. Share the notebook folder and paste its folder link on each device. Updates from Rivolo appear while the app is open. External edits refresh when you return or pull. Concurrent additions are combined line by line. Authors are stored in each daily file. Offline use is complete after the notebook has finished loading.'
+      ? oneDriveHint
       : provider === 'dropbox'
       ? 'Rivolo reads and writes this Markdown path in Dropbox.'
       : 'Rivolo creates this visible Markdown file in the /rivolo folder in My Drive and tracks it by file ID.'
@@ -295,6 +300,11 @@ export default function SyncSection({
                 {(advanced || daily || provider === 'onedrive') && (
                   <>
                     <p className="break-words text-xs text-slate-500">{daily && provider !== 'onedrive' ? 'Daily sync is on. Each day has its own Markdown file.' : targetHint}</p>
+                    {advanced && provider === 'onedrive' && (
+                      <p className="text-xs text-slate-500">
+                        Rivolo stores one Markdown file per day in year and month folders. If you link an existing Markdown file, Rivolo creates a daily folder beside it and keeps the original.
+                      </p>
+                    )}
 
                     {(!daily || provider === 'onedrive') && <div>
                       <label
@@ -404,9 +414,11 @@ export default function SyncSection({
   return (
     embedded ? (
       <div className="space-y-2">
-        <p className="text-xs text-slate-500">
-          Only the active provider syncs this notebook. Connected providers remain available when you switch.
-        </p>
+        {advanced && (
+          <p className="text-xs text-slate-500">
+            Only the active provider syncs this notebook. Connected providers remain available when you switch.
+          </p>
+        )}
         {renderProviderRows()}
       </div>
     ) : (

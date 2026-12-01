@@ -682,6 +682,7 @@ export default function Settings() {
           const syncSection = (!teamNeedsSetup || showAdvanced) && (
         <SyncSection
           embedded={workspacesReady}
+          isTeamWorkspace={settingsRole === 'team'}
           providers={basicWorkspaceProviders ? ['onedrive'] : teamNeedsSetup ? ['dropbox', 'google-drive'] : undefined}
           activeProvider={activeProvider}
           provider={selectedSyncProvider}
