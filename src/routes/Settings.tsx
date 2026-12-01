@@ -3,7 +3,7 @@ import { migrateActiveNotebookAndRefresh } from '../store/syncActions'
 import { useSyncPanelNavigation } from './settings/useSyncPanelNavigation'
 import { useOneDriveStore } from '../store/useOneDriveStore'
 import { validateOneDriveTarget } from '../lib/oneDrive'
-import { useEffect, useImperativeHandle, useMemo, useRef, useState, type RefObject } from 'react'
+import { useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import SegmentedControl from '../components/SegmentedControl'
 import AppearanceSection from '../components/settings/AppearanceSection'
@@ -184,46 +184,38 @@ function NotebookSettings({
     if (!place) window.scrollTo(0, 0)
   }, [place])
 
-  // Starts after the first load. Banners that arrive a little later still sit
-  // above the sections and move them down, so the place is held while the page
-  // settles, until the person scrolls, taps or types.
-  useEffect(() => {
-    if (!place || !initialLoadDone) return
-    let stop = () => {}
-    const frame = window.requestAnimationFrame(() => {
-      dropSettingsPlace()
-      const anchor = document.getElementById(place.anchorId)
-      const section = document.getElementById(place.sectionId)
-      if (!anchor || !section) return
-      // Something that was above the header lands just below it instead.
-      const headerClearance = Number.parseFloat(getComputedStyle(section).scrollMarginTop) || 0
-      const targetTop = Math.max(place.top, headerClearance)
-      const hold = () => {
-        if (anchor.isConnected) window.scrollBy(0, anchor.getBoundingClientRect().top - targetTop)
-      }
-      hold()
-      // The tapped row, or the section's first control.
-      const target = anchor.matches('button') ? anchor : section.querySelector<HTMLElement>('button, input, a[href]')
-      target?.focus({ preventScroll: true })
-
-      const page = pageRef.current
-      if (!page || typeof ResizeObserver === 'undefined') return
-      const observer = new ResizeObserver(hold)
-      observer.observe(page)
-      const release = window.setTimeout(() => stop(), SETTINGS_PLACE_SETTLE_MS)
-      const inputs = ['wheel', 'touchstart', 'keydown', 'pointerdown'] as const
-      stop = () => {
-        observer.disconnect()
-        window.clearTimeout(release)
-        for (const input of inputs) window.removeEventListener(input, stop)
-      }
-      for (const input of inputs) window.addEventListener(input, stop, { passive: true })
-    })
-    return () => {
-      window.cancelAnimationFrame(frame)
-      stop()
+  // Restore focus as the new workspace opens, before someone can focus one
+  // of its controls. Late banners can still move the row until they interact.
+  useLayoutEffect(() => {
+    if (!place) return
+    dropSettingsPlace()
+    const anchor = document.getElementById(place.anchorId)
+    const section = document.getElementById(place.sectionId)
+    if (!anchor || !section) return
+    // Something that was above the header lands just below it instead.
+    const headerClearance = Number.parseFloat(getComputedStyle(section).scrollMarginTop) || 0
+    const targetTop = Math.max(place.top, headerClearance)
+    const hold = () => {
+      if (anchor.isConnected) window.scrollBy(0, anchor.getBoundingClientRect().top - targetTop)
     }
-  }, [initialLoadDone, pageRef, place])
+    hold()
+    const target = anchor.matches('button') ? anchor : section.querySelector<HTMLElement>('button, input, a[href]')
+    target?.focus({ preventScroll: true })
+
+    const page = pageRef.current
+    if (!page || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(hold)
+    observer.observe(page)
+    const inputs = ['wheel', 'touchstart', 'keydown', 'pointerdown', 'focusin'] as const
+    const release = window.setTimeout(() => stop(), SETTINGS_PLACE_SETTLE_MS)
+    const stop = () => {
+      observer.disconnect()
+      window.clearTimeout(release)
+      for (const input of inputs) window.removeEventListener(input, stop)
+    }
+    for (const input of inputs) window.addEventListener(input, stop, { passive: true })
+    return stop
+  }, [pageRef, place])
 
   useEffect(() => {
     void Promise.all([

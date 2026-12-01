@@ -382,8 +382,25 @@ test('Same-account OneDrive folders: two distinct profiles, same-date reads, and
   await expect(page.locator('#settings-agent-access').getByLabel('Include Personal in Agent access')).toBeChecked()
 
   // Switch to Team and connect to OneDrive (/Team test notebook) under the same Microsoft account.
+  await page.evaluate(() => {
+    // Focus the folder field as soon as it opens, before the next paint.
+    const observer = new MutationObserver(() => {
+      const field = document.querySelector<HTMLInputElement>('#settings-sync form input[inputmode="url"]')
+      if (!field) return
+      observer.disconnect()
+      field.focus()
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+  })
   await page.locator('#settings-sync').getByRole('button', { name: /^Team/ }).click()
-  await page.getByLabel('OneDrive folder link or path').fill('/Team test notebook')
+  const teamFolder = page.getByLabel('OneDrive folder link or path')
+  await expect(teamFolder).toBeVisible()
+  await page.evaluate(() => new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+  }))
+  await expect(teamFolder).toBeFocused()
+  await teamFolder.fill('/Team test notebook')
+  await expect(teamFolder).toHaveValue('/Team test notebook')
   await page.getByRole('button', { name: 'Connect Team OneDrive', exact: true }).click()
   await expect(page).toHaveURL(/\/settings$/)
 
