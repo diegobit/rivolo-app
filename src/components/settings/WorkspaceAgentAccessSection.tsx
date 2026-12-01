@@ -108,33 +108,19 @@ export default function WorkspaceAgentAccessSection({
   const legacyAmbiguous =
     view.state === 'enabled' && view.mode !== 'connection' && legacyRole === 'ambiguous'
 
-  const isSelected = (role: AgentAccessWorkspaceRole) => {
+  const selectingInitialRoles = view.state === 'disabled'
+  const selectedRoles = ROLES.filter((role) => candidates?.[role].ready && (overrides[role] ?? true))
+  const enabledRolesReady = enabledRoles.every((role) => candidates?.[role].ready)
+  const hasChangedTarget = enabledRoles.some((role) => {
+    const member = activeMembersByRole[role]
     const candidate = candidates?.[role]
-    if (!candidate?.ready) return false
-    const override = overrides[role]
-    if (override !== undefined) return override
-    return true
-  }
-
-  const selectedRoles = ROLES.filter((role) => isSelected(role))
-
-  const hasPendingChange = useMemo(() => {
-    if (view.state === 'disabled') return selectedRoles.length > 0
-    if (view.state !== 'enabled' || legacyAmbiguous) return false
-    if (selectedRoles.length === 0) return false
-    if (view.mode !== 'connection') {
-      // Upgrading from legacy single-profile to a connection or adding the other notebook.
-      if (selectedRoles.length !== enabledRoles.length) return true
-      return selectedRoles.some((role) => !activeMembersByRole[role])
-    }
-    if (selectedRoles.length !== enabledRoles.length) return true
-    return selectedRoles.some((role) => {
-      const member = activeMembersByRole[role]
-      const candidate = candidates?.[role]
-      if (!member || !candidate) return true
-      return !profileMatchesCandidate(member.profile, candidate)
-    })
-  }, [activeMembersByRole, candidates, enabledRoles.length, legacyAmbiguous, selectedRoles, view])
+    return member && candidate?.ready && !profileMatchesCandidate(member.profile, candidate)
+  })
+  const hasAddableWorkspace = enabledRoles.length > 0 &&
+    ROLES.some((role) => !activeMembersByRole[role] && candidates?.[role].ready)
+  const canRetry = setupFailure &&
+    setupFailure.requestedRoles.every((role) => candidates?.[role].ready) &&
+    enabledRoles.every((role) => setupFailure.requestedRoles.includes(role))
 
   const badgeLabel =
     view.state === 'loading'
@@ -255,7 +241,6 @@ export default function WorkspaceAgentAccessSection({
             const candidate = candidates[role]
             const member = activeMembersByRole[role]
             const matched = member ? profileMatchesCandidate(member.profile, candidate) : false
-            const checked = isSelected(role)
             const needsDailyMove = Boolean(
               member &&
                 matched &&
@@ -276,89 +261,94 @@ export default function WorkspaceAgentAccessSection({
                     className: 'bg-slate-200 text-slate-600',
                   }
 
-            return (
-              <div
-                key={role}
-                className="rounded-xl border border-slate-200 bg-slate-50/50 p-3"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5">
-                    <input
-                      type="checkbox"
-                      aria-label={`Include ${candidate.label} in Agent access`}
-                      className="mt-1 h-5 w-5 shrink-0 rounded border-slate-300 text-sky-600 focus:ring-sky-500 disabled:cursor-not-allowed disabled:opacity-50"
-                      checked={checked}
-                      disabled={!candidate.ready || busy}
-                      onChange={(event) => {
-                        setOverrides((current) => ({
-                          ...current,
-                          [role]: event.target.checked,
-                        }))
-                      }}
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Dot tone={workspaceTone(role, personalColor)} />
-                        <span className="text-sm font-semibold text-slate-700">
-                          {candidate.label}
-                        </span>
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${rowBadge.className}`}
-                        >
-                          {rowBadge.text}
-                        </span>
-                      </div>
-                      <p className="mt-1 break-words text-xs text-slate-600">
-                        {member && !candidate.ready
-                          ? profileSummaryLine(member.profile)
-                          : candidateSummaryLine(candidate)}
-                      </p>
-                      {member && !matched && (
-                        <p className="mt-1 break-words text-xs text-amber-800">
-                          Agent access currently uses {profileSummaryLine(member.profile)}.
-                        </p>
-                      )}
-                      {!candidate.ready && candidate.notReadyReason && (
-                        <p className="mt-1 text-xs text-slate-500">{candidate.notReadyReason}</p>
-                      )}
-                    </div>
-                  </label>
+            const details = (
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Dot tone={workspaceTone(role, personalColor)} />
+                  <span className="text-sm font-semibold text-slate-700">{candidate.label}</span>
+                  <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${rowBadge.className}`}>
+                    {rowBadge.text}
+                  </span>
                 </div>
+                <p className="mt-1 break-words text-xs text-slate-600">
+                  {member && !candidate.ready
+                    ? profileSummaryLine(member.profile)
+                    : candidateSummaryLine(candidate)}
+                </p>
+                {member && !matched && (
+                  <p className="mt-1 break-words text-xs text-amber-800">
+                    Agent access currently uses {profileSummaryLine(member.profile)}.
+                  </p>
+                )}
+                {!candidate.ready && candidate.notReadyReason && (
+                  <p className="mt-1 text-xs text-slate-500">{candidate.notReadyReason}</p>
+                )}
+              </div>
+            )
+            const syncButton = !candidate.ready && (
+              <button
+                type="button"
+                className={`${buttonSecondary} min-h-11 shrink-0`}
+                aria-label={candidate.provider ? `Open ${candidate.label} sync` : `Connect ${candidate.label}`}
+                disabled={busy}
+                onClick={() => onOpenWorkspaceSync(role)}
+              >
+                {candidate.provider ? 'Open sync' : 'Connect'}
+              </button>
+            )
 
-                <div className="mt-2 flex flex-wrap items-center gap-2 pl-7">
-                  {!candidate.ready && (
+            return (
+              <div key={role} className="rounded-xl border border-slate-200 bg-slate-50/50 p-3">
+                <div className="flex items-start gap-2">
+                  {selectingInitialRoles ? (
+                    <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5">
+                      <input
+                        type="checkbox"
+                        aria-label={`Include ${candidate.label} in Agent access`}
+                        className="mt-1 h-5 w-5 shrink-0 rounded border-slate-300 text-sky-600 focus:ring-sky-500 disabled:cursor-not-allowed disabled:opacity-50"
+                        checked={selectedRoles.includes(role)}
+                        disabled={!candidate.ready || busy}
+                        onChange={(event) => {
+                          const checked = event.target.checked
+                          setOverrides((current) => ({ ...current, [role]: checked }))
+                        }}
+                      />
+                      {details}
+                    </label>
+                  ) : details}
+                  {member ? (
                     <button
                       type="button"
-                      className={`${buttonSecondary} min-h-11`}
-                      disabled={busy}
-                      onClick={() => onOpenWorkspaceSync(role)}
-                    >
-                      {candidate.provider
-                        ? `Open ${candidate.label} sync`
-                        : `Connect ${candidate.label}`}
-                    </button>
-                  )}
-                  {needsDailyMove && (
-                    <button
-                      type="button"
-                      className={`${buttonSecondary} min-h-11`}
-                      disabled={busy || !online}
-                      onClick={() => void onMigrateRoleDaily(role)}
-                    >
-                      Move {candidate.label} to daily sync
-                    </button>
-                  )}
-                  {member && (
-                    <button
-                      type="button"
-                      className={`${buttonDangerQuiet} min-h-11`}
+                      aria-label={`Remove ${candidate.label}`}
+                      className={`${buttonDangerQuiet} min-h-11 shrink-0`}
                       disabled={busy || !online}
                       onClick={() => void onRemoveRole(role)}
                     >
-                      Remove {candidate.label}
+                      Remove
+                    </button>
+                  ) : !candidate.ready ? syncButton : view.state === 'enabled' && enabledRoles.length > 0 && (
+                    <button
+                      type="button"
+                      aria-label={`Add ${candidate.label}`}
+                      className={`${buttonSecondary} min-h-11 shrink-0`}
+                      disabled={busy || !online || !enabledRolesReady || hasChangedTarget}
+                      onClick={() => void onEnableSelected(ROLES.filter((other) => other === role || activeMembersByRole[other]))}
+                    >
+                      Add
                     </button>
                   )}
                 </div>
+                {member && syncButton && <div className="mt-2">{syncButton}</div>}
+                {needsDailyMove && (
+                  <button
+                    type="button"
+                    className={`${buttonSecondary} mt-2 min-h-11`}
+                    disabled={busy || !online}
+                    onClick={() => void onMigrateRoleDaily(role)}
+                  >
+                    Move {candidate.label} to daily sync
+                  </button>
+                )}
               </div>
             )
           })}
@@ -384,12 +374,12 @@ export default function WorkspaceAgentAccessSection({
             </p>
           )}
           <div className="flex flex-wrap gap-2 pt-1">
-            {selectedRoles.length > 0 && (
+            {canRetry && (
               <button
                 type="button"
                 className={`${buttonSecondary} min-h-11`}
                 disabled={busy || !online}
-                onClick={() => void onEnableSelected(selectedRoles)}
+                onClick={() => void onEnableSelected(setupFailure.requestedRoles)}
               >
                 Retry
               </button>
@@ -410,37 +400,43 @@ export default function WorkspaceAgentAccessSection({
         </div>
       )}
 
-      {showSelectionControls && (
+      {selectingInitialRoles && (
         <div className="mt-3 space-y-2">
-          {(view.state === 'disabled' || hasPendingChange) && (
-            <>
-              <button
-                type="button"
-                className={`${buttonPrimary} min-h-11 w-full sm:w-auto`}
-                disabled={busy || !online || selectedRoles.length === 0}
-                onClick={() => void onEnableSelected(selectedRoles)}
-              >
-                {busy
-                  ? 'Enabling…'
-                  : view.state === 'disabled'
-                    ? 'Enable Agent access'
-                    : 'Update Agent access'}
-              </button>
-              {view.state === 'disabled' && selectedRoles.length === 0 && (
-                <p className="text-xs text-amber-700">
-                  Sync at least one notebook with a cloud provider before enabling Agent access.
-                </p>
-              )}
-              {view.state === 'enabled' && hasPendingChange && (
-                <p className="text-xs text-slate-500">
-                  Removing a notebook revokes access to it immediately. Adding a notebook creates a
-                  fresh Agent access connection; existing tokens and OAuth clients keep their
-                  previous scope until you reconnect or create a new token.
-                </p>
-              )}
-            </>
+          <button
+            type="button"
+            className={`${buttonPrimary} min-h-11 w-full sm:w-auto`}
+            disabled={busy || !online || selectedRoles.length === 0}
+            onClick={() => void onEnableSelected(selectedRoles)}
+          >
+            {busy ? 'Enabling…' : 'Enable Agent access'}
+          </button>
+          {selectedRoles.length === 0 && (
+            <p className="text-xs text-amber-700">
+              Sync at least one notebook with a cloud provider before enabling Agent access.
+            </p>
           )}
         </div>
+      )}
+
+      {view.state === 'enabled' && hasChangedTarget && (
+        <button
+          type="button"
+          className={`${buttonPrimary} mt-3 min-h-11 w-full sm:w-auto`}
+          disabled={busy || !online || !enabledRolesReady}
+          onClick={() => void onEnableSelected(enabledRoles)}
+        >
+          {busy ? 'Updating…' : 'Update Agent access'}
+        </button>
+      )}
+
+      {view.state === 'enabled' && hasAddableWorkspace && (
+        <p className="mt-3 text-xs text-slate-500">
+          {hasChangedTarget
+            ? 'Update the changed notebook target before adding another.'
+            : !enabledRolesReady
+              ? 'Restore sync for the enabled notebook before adding another.'
+              : 'Reconnect existing clients or create a new token to give them access to an added notebook.'}
+        </p>
       )}
 
       {view.state === 'enabled' && tokenOwnerKey && (
@@ -509,7 +505,7 @@ export default function WorkspaceAgentAccessSection({
           >
             Copy setup prompt
           </button>
-          {view.state === 'enabled' && (
+          {view.state === 'enabled' && enabledRoles.length !== 1 && (
             <button
               className={`${buttonDangerQuiet} min-h-11`}
               type="button"

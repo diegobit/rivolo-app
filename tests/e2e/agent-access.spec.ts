@@ -88,7 +88,7 @@ test('J8: create, dismiss, reload, revoke and disable Agent access through actua
   await expect(page.getByRole('button', { name: 'Revoke', exact: true })).toHaveCount(0)
   expect(await bearerStatus(page, token)).toBe(401)
   const enableButtonName = workspaceMode ? 'Enable Agent access' : 'Enable for Dropbox'
-  await page.getByRole('button', { name: 'Disable Agent access', exact: true }).click()
+  await page.getByRole('button', { name: workspaceMode ? 'Remove Personal' : 'Disable Agent access', exact: true }).click()
   await expect(page.getByRole('button', { name: enableButtonName, exact: true })).toBeVisible()
   const after = await (await page.request.get('/__fixtures/snapshot')).json()
   expect(after.profiles[0].revoked_at).toBeTruthy()

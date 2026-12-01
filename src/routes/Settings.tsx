@@ -727,7 +727,7 @@ export default function Settings() {
           : null
       })
       .filter((item): item is NonNullable<typeof item> => item !== null)
-    if (!selections.length) return
+    if (!selections.length || selections.length !== roles.length) return
     const enabled = await agentAccess.enableWorkspaces(selections)
     if (enabled) {
       setChosenLegacyRole(null)
@@ -948,30 +948,6 @@ export default function Settings() {
           if (fixedWorkspacesEnabled() && workspaceStatus === 'loading') return null
           if (!workspacesReady) return syncSection
           const teamDefault = teamNotebookDefault()
-          const openRoleLabel = settingsRole ? WORKSPACE_LABELS[settingsRole].name : 'This notebook'
-          const otherRoleLabel = settingsRole === 'team' ? 'Personal' : 'Team'
-          const workspaceAgentLink = settingsRole ? (
-            <div className="flex flex-col gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
-              <p className="text-xs text-slate-600">
-                {agentAccessEnabledHere
-                  ? `Agent access is enabled for ${openRoleLabel}.`
-                  : otherWorkspaceAgentEnabled || (agentAccess.enabled && !agentAccessEnabledHere)
-                    ? `Agent access is enabled for ${otherRoleLabel} only. Include ${openRoleLabel} in Agent access to share one MCP connector across both notebooks.`
-                    : `Enable Agent access to connect AI assistants to ${openRoleLabel}.`}
-              </p>
-              <button
-                type="button"
-                className={`${buttonSecondary} min-h-11 shrink-0`}
-                onClick={() => scrollToSection('settings-agent-access')}
-              >
-                {agentAccessEnabledHere
-                  ? 'Manage Agent access'
-                  : otherWorkspaceAgentEnabled || (agentAccess.enabled && !agentAccessEnabledHere)
-                    ? `Add ${openRoleLabel} in Agent access`
-                    : 'Open Agent access'}
-              </button>
-            </div>
-          ) : null
           return (
             <div className="space-y-4">
               <WorkspacesSection
@@ -980,7 +956,6 @@ export default function Settings() {
                 teamSetup={teamNeedsSetup
                   ? <TeamNotebookSetup notebook={teamDefault} online={online} />
                   : undefined}
-                agentLink={workspaceAgentLink}
               >
                 {syncSection}
                 {basicWorkspaceProviders && activeProvider && activeProvider !== 'onedrive' && (

@@ -28,6 +28,7 @@ export type AgentAccessSetupSelection = {
 }
 
 export type AgentAccessSetupFailure = {
+  requestedRoles: AgentAccessWorkspaceRole[]
   role: AgentAccessWorkspaceRole | null
   provider: SyncProviderId | null
   message: string
@@ -199,8 +200,10 @@ export const useAgentAccess = (online: boolean) => {
 
   const enableWorkspaces = async (selections: AgentAccessSetupSelection[]) => {
     if (!selections.length) return false
+    const requestedRoles = selections.map((item) => item.role)
     if (!online) {
       setSetupFailure({
+        requestedRoles,
         role: null,
         provider: null,
         message: 'Go online to enable Agent access.',
@@ -212,7 +215,7 @@ export const useAgentAccess = (online: boolean) => {
     setSetupFailure(null)
     try {
       const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
-      const started = await startAgentAccessSetup(selections.map((item) => item.role))
+      const started = await startAgentAccessSetup(requestedRoles)
       for (const selection of selections) {
         try {
           await stageAgentAccessTarget(
@@ -224,6 +227,7 @@ export const useAgentAccess = (online: boolean) => {
           )
         } catch (error) {
           setSetupFailure({
+            requestedRoles,
             role: selection.role,
             provider: selection.target.provider,
             message: errorMessage(error, 'Notebook verification failed.'),
@@ -244,6 +248,7 @@ export const useAgentAccess = (online: boolean) => {
       return true
     } catch (error) {
       setSetupFailure({
+        requestedRoles,
         role: null,
         provider: null,
         message: errorMessage(error, 'Agent access could not be enabled.'),

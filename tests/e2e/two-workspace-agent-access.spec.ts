@@ -148,6 +148,13 @@ test('Personal Dropbox + Team OneDrive: one setup, OAuth consent, single PAT, an
   // Skip on single-notebook Rivolo builds where fixed workspaces are off.
   test.skip((await page.locator('#settings-agent-access').count()) === 0, 'Single-notebook build')
 
+  // Use the canonical path that the Dropbox HTTP fixture returns.
+  const personalSync = page.locator('#settings-sync')
+  const saveDropboxPath = personalSync.getByRole('button', { name: 'Save', exact: true })
+  await personalSync.getByLabel('Dropbox path', { exact: true }).fill('/rivolo/inbox.md')
+  await saveDropboxPath.click()
+  await expect(saveDropboxPath).toBeDisabled()
+
   // Switch to Team and connect its OneDrive folder.
   await page.locator('#settings-sync').getByRole('button', { name: /^Team/ }).click()
   await page.getByLabel('OneDrive folder link or path').fill('/Team test notebook')
@@ -172,10 +179,11 @@ test('Personal Dropbox + Team OneDrive: one setup, OAuth consent, single PAT, an
   // Enable both notebooks in one step (keyboard on desktop, tap on mobile).
   await activateButton(page, testInfo, 'Enable Agent access', agentSection)
   await expect(headerBadge).toHaveText('Personal & Team')
+  await expect(agentSection.getByRole('checkbox')).toHaveCount(0)
   await expect(agentSection.getByText('No access tokens yet.', { exact: true })).toBeVisible()
 
   // Verify D1 state: 2 active profiles, 1 active connection with 2 members, and staged secrets wiped.
-  const snapshot = await (await page.request.get('/__fixtures/snapshot')).json()
+  const snapshot = await (await page.request.get('/__fixtures/snapshot', { maxRetries: 1 })).json()
   expect(snapshot.profiles.filter((row: { revoked_at: string | null }) => !row.revoked_at)).toHaveLength(2)
   expect(snapshot.connections.filter((row: { revoked_at: string | null }) => !row.revoked_at)).toHaveLength(1)
   expect(snapshot.connectionMembers.filter((row: { revoked_at: string | null }) => !row.revoked_at)).toHaveLength(2)
@@ -188,6 +196,11 @@ test('Personal Dropbox + Team OneDrive: one setup, OAuth consent, single PAT, an
   for (const width of testInfo.project.name === 'webkit-mobile' ? [320, 375] : [1280]) {
     await page.setViewportSize({ ...initialViewport, width })
     await checkNoHorizontalOverflow(page)
+    const remove = agentSection.getByRole('button', { name: 'Remove Personal' })
+    const buttonBounds = (await remove.boundingBox())!
+    const rowBounds = (await remove.locator('..').boundingBox())!
+    expect(buttonBounds.height).toBeGreaterThanOrEqual(44)
+    expect(rowBounds.x + rowBounds.width - buttonBounds.x - buttonBounds.width).toBeLessThan(2)
   }
   await page.setViewportSize(initialViewport)
 
@@ -329,7 +342,7 @@ test('Personal Dropbox + Team OneDrive: one setup, OAuth consent, single PAT, an
   })
 
   // Re-enabling Team creates a new connection and never revives Team on the old PAT.
-  await activateButton(page, testInfo, 'Update Agent access', agentSection)
+  await activateButton(page, testInfo, 'Add Team', agentSection)
   await expect(headerBadge).toHaveText('Personal & Team')
   const oldPatStillPersonalOnly = await callMcp(page, pat, 'tools/call', { name: 'list_workspaces', arguments: {} })
   expect(oldPatStillPersonalOnly.status).toBe(200)
@@ -337,19 +350,19 @@ test('Personal Dropbox + Team OneDrive: one setup, OAuth consent, single PAT, an
     workspaces: [{ workspace: 'personal', provider: 'dropbox' }],
   })
 
-  // Unchecking Team and clicking Update Agent access revokes Team on tokens issued before the change.
-  await agentSection.getByLabel('Token name', { exact: true }).fill('Before checkbox uncheck')
+  // The new connection's token also loses Team access when Team is removed.
+  await agentSection.getByLabel('Token name', { exact: true }).fill('Before removing Team again')
   await activateButton(page, testInfo, 'Create token', agentSection)
-  const patBeforeUncheck = await agentSection.getByLabel('New access token', { exact: true }).inputValue()
-  await agentSection.getByLabel('Include Team in Agent access').uncheck()
-  await activateButton(page, testInfo, 'Update Agent access', agentSection)
+  const newPat = await agentSection.getByLabel('New access token', { exact: true }).inputValue()
+  page.once('dialog', (dialog) => dialog.accept())
+  await activateButton(page, testInfo, 'Remove Team', agentSection)
   await expect(headerBadge).toHaveText('Personal only')
-  const patAfterUncheck = await callMcp(page, patBeforeUncheck, 'tools/call', {
+  const newPatAfterRemoval = await callMcp(page, newPat, 'tools/call', {
     name: 'list_workspaces',
     arguments: {},
   })
-  expect(patAfterUncheck.status).toBe(200)
-  expect(patAfterUncheck.data).toMatchObject({
+  expect(newPatAfterRemoval.status).toBe(200)
+  expect(newPatAfterRemoval.data).toMatchObject({
     workspaces: [{ workspace: 'personal', provider: 'dropbox' }],
   })
 })
@@ -375,10 +388,18 @@ test('Same-account OneDrive folders: two distinct profiles, same-date reads, and
   await expect(page).toHaveURL(/\/settings$/)
 
   const agentSection = page.locator('#settings-agent-access')
+  const headerBadge = agentSection.locator('> div').first().locator('span').last()
   await expect(agentSection.getByLabel('Include Personal in Agent access')).toBeChecked()
   await expect(agentSection.getByLabel('Include Team in Agent access')).toBeChecked()
   await activateButton(page, testInfo, 'Enable Agent access', agentSection)
-  await expect(agentSection.getByText('Personal & Team', { exact: true })).toBeVisible()
+  await expect(headerBadge).toHaveText('Personal & Team')
+  const workspaces = page.getByRole('region', { name: 'Workspaces' })
+  await expect(workspaces.getByText('Agent access is enabled for Team.')).toHaveCount(0)
+  await workspaces.getByRole('button', { name: /^Personal/ }).click()
+  await expect(workspaces.getByRole('button', { name: /^Personal/ })).toHaveAttribute('aria-expanded', 'true')
+  await expect(workspaces.getByText('Agent access is enabled for Personal.')).toHaveCount(0)
+  await workspaces.getByRole('button', { name: /^Team/ }).click()
+  await expect(workspaces.getByRole('button', { name: /^Team/ })).toHaveAttribute('aria-expanded', 'true')
 
   // Two distinct OneDrive profiles exist under one Microsoft account.
   const snapshot = await (await page.request.get('/__fixtures/snapshot')).json()
@@ -407,7 +428,7 @@ test('Same-account OneDrive folders: two distinct profiles, same-date reads, and
   page.once('dialog', (dialog) => dialog.accept())
   await removeAndSave.click()
 
-  await expect(agentSection.getByText('Personal only', { exact: true })).toBeVisible()
+  await expect(headerBadge).toHaveText('Personal only')
   const afterTeamChange = await callMcp(page, pat, 'tools/call', { name: 'list_workspaces', arguments: {} })
   expect(afterTeamChange.status).toBe(200)
   expect(afterTeamChange.data).toMatchObject({
