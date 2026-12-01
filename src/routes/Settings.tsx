@@ -3,7 +3,7 @@ import { migrateActiveNotebookAndRefresh } from '../store/syncActions'
 import { useSyncPanelNavigation } from './settings/useSyncPanelNavigation'
 import { useOneDriveStore } from '../store/useOneDriveStore'
 import { validateOneDriveTarget } from '../lib/oneDrive'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type RefObject } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import SegmentedControl from '../components/SegmentedControl'
 import AppearanceSection from '../components/settings/AppearanceSection'
@@ -20,7 +20,7 @@ import {
   claimAgentAccessWorkspace,
   findNotebookTargetConflict,
   getActiveWorkspaceId,
-  getActiveWorkspaceStorage,
+  getWorkspaceStorage,
   isActiveWorkspace,
   storedAgentAccessWorkspaceMarker,
   useWorkspaceStore,
@@ -29,6 +29,7 @@ import {
 import {
   loadWorkspaceAgentCandidates,
   resolveLegacyProfileRole,
+  type LegacyProfileRoleResolution,
   type WorkspaceAgentCandidate,
 } from '../lib/workspaceAgentAccess'
 import { WORKSPACE_LABELS } from '../lib/workspacePresentation'
@@ -76,51 +77,37 @@ const formatSyncTime = (timestamp: number | null) => {
 // How long a kept place is held while late banners settle.
 const SETTINGS_PLACE_SETTLE_MS = 1500
 
-export default function Settings() {
+type NotebookSettingsProps = {
+  online: boolean
+  agentAccess: ReturnType<typeof useAgentAccess>
+  oauthPending: ReturnType<typeof useMcpOAuthPending>
+  workspaceCandidates: Record<AgentAccessWorkspaceRole, WorkspaceAgentCandidate> | null
+  resolvedLegacyRole: LegacyProfileRoleResolution | null
+  disableAgentAccess: () => Promise<void>
+  openWorkspaceSync: RefObject<((role: AgentAccessWorkspaceRole) => void) | null>
+  pageRef: RefObject<HTMLDivElement | null>
+}
+
+function NotebookSettings({
+  online,
+  agentAccess,
+  oauthPending,
+  workspaceCandidates,
+  resolvedLegacyRole,
+  disableAgentAccess,
+  openWorkspaceSync,
+  pageRef,
+}: NotebookSettingsProps) {
   const location = useLocation()
-  const loadTimeline = useDaysStore((state) => state.loadTimeline)
   const loadSettings = useSettingsStore((state) => state.loadSettings)
-  const selectProvider = useSettingsStore((state) => state.selectProvider)
-  const saveProviderSettings = useSettingsStore((state) => state.saveProviderSettings)
-  const saveProviderKey = useSettingsStore((state) => state.saveProviderKey)
-  const clearProviderKey = useSettingsStore((state) => state.clearProviderKey)
-  const updateAllowWebSearch = useSettingsStore((state) => state.updateAllowWebSearch)
-  const updateAiLanguage = useSettingsStore((state) => state.updateAiLanguage)
-  const updateThemePreference = useSettingsStore((state) => state.updateThemePreference)
-  const updateWallpaper = useSettingsStore((state) => state.updateWallpaper)
-  const updateHighlightInputMode = useSettingsStore((state) => state.updateHighlightInputMode)
-  const updateAutocorrection = useSettingsStore((state) => state.updateAutocorrection)
-  const updateAnimations = useSettingsStore((state) => state.updateAnimations)
-  const updateFontPreset = useSettingsStore((state) => state.updateFontPreset)
-  const updateTitleFont = useSettingsStore((state) => state.updateTitleFont)
-  const updateBodyFontChoice = useSettingsStore((state) => state.updateBodyFontChoice)
   const dismissSetupNotice = useSettingsStore((state) => state.dismissSetupNotice)
   const provider = useSettingsStore((state) => state.provider)
   const providerSettings = useSettingsStore((state) => state.providerSettings)
   const llmSecrets = useSettingsStore((state) => state.llmSecrets)
   const aitAssistant = useAitAssistantStore()
   const aitAssistantChoice = useSettingsStore((state) => state.aitAssistantChoice)
-  const aitAssistantOptions = useSettingsStore((state) => state.aitAssistantOptions)
-  const selectAitAssistant = useSettingsStore((state) => state.selectAitAssistant)
-  const saveAitAssistantOptions = useSettingsStore((state) => state.saveAitAssistantOptions)
   const directAssistantReady = isProviderReady(provider, providerSettings, llmSecrets)
   const managedAssistant = aitAssistantSelected(aitAssistant, aitAssistantChoice, directAssistantReady)
-  const settingsError = useSettingsStore((state) => state.settingsError)
-  const allowWebSearch = useSettingsStore((state) => state.allowWebSearch)
-  const aiLanguage = useSettingsStore((state) => state.aiLanguage)
-  const themePreference = useSettingsStore((state) => state.themePreference)
-  const appIdentity = useSettingsStore((state) => state.appIdentity)
-  // The AIT build names its own fork and source; the App icon is cosmetic.
-  const deploymentIdentity = fixedWorkspacesEnabled() ? 'ait' : appIdentity
-  const updateAppIdentity = useSettingsStore((state) => state.updateAppIdentity)
-  const wallpaper = useSettingsStore((state) => state.wallpaper)
-  const highlightInputMode = useSettingsStore((state) => state.highlightInputMode)
-  const autocorrection = useSettingsStore((state) => state.autocorrection)
-  const animations = useSettingsStore((state) => state.animations)
-  const fontPreference = useSettingsStore((state) => state.fontPreference)
-  const bodyFont = useSettingsStore((state) => state.bodyFont)
-  const monospaceFont = useSettingsStore((state) => state.monospaceFont)
-  const titleFont = useSettingsStore((state) => state.titleFont)
   const dismissedSetupNotices = useSettingsStore((state) => state.dismissedSetupNotices)
   const oneDrive = useOneDriveStore()
   const loadOneDriveState = oneDrive.loadState
@@ -142,7 +129,6 @@ export default function Settings() {
   const updateFilePath = useDropboxStore((state) => state.updateFilePath)
   const googleDriveConnected = useGoogleDriveStore((state) => state.connected)
   const googleDriveFileId = useGoogleDriveStore((state) => state.fileId)
-  const googleDriveFolderId = useGoogleDriveStore((state) => state.folderId)
   const googleDriveFileName = useGoogleDriveStore((state) => state.fileName)
   const googleDriveRemoteVersion = useGoogleDriveStore((state) => state.lastRemoteVersion)
   const googleDriveLastSyncAt = useGoogleDriveStore((state) => state.lastSyncAt)
@@ -160,26 +146,18 @@ export default function Settings() {
   const persistFailureMessage = useDatabasePersistFailure()
   const tabSync = useTabSyncState()
 
-  const [importStatus, setImportStatus] = useState<string | null>(null)
-
   const [syncStatus, setSyncStatus] = useState<string | null>(null)
-  const [online, setOnline] = useState(navigator.onLine)
   const [dropboxPathDraft, setDropboxPathDraft] = useState<string | null>(null)
   const [googleDriveFileNameDraft, setGoogleDriveFileNameDraft] = useState<string | null>(null)
   const [initialLoadDone, setInitialLoadDone] = useState(false)
-  const [workspaceCandidates, setWorkspaceCandidates] =
-    useState<Record<AgentAccessWorkspaceRole, WorkspaceAgentCandidate> | null>(null)
-  const [chosenLegacyRole, setChosenLegacyRole] = useState<AgentAccessWorkspaceRole | null>(null)
-  const agentAccess = useAgentAccess(online)
   const workspaceStatus = useWorkspaceStore((state) => state.status)
   const workspaceView = useWorkspaceStore((state) => state.view)
   const workspaceRegistry = useWorkspaceStore((state) => state.registry)
   const selectWorkspaceView = useWorkspaceStore((state) => state.selectView)
   const workspacesReady = fixedWorkspacesEnabled() && workspaceStatus === 'ready'
-  // Settings is remounted per notebook; this is the one it edits.
+  // This component is remounted for each notebook.
   const [settingsWorkspaceId] = useState(() => getActiveWorkspaceId())
   const settingsRole = workspaceRoleOf(workspaceRegistry, settingsWorkspaceId)
-  const oauthPending = useMcpOAuthPending(online)
 
   const { provider: syncPanelProvider, selectProvider: setSyncProviderDraft, openPanel: openSyncPanel, openRequest: syncOpenRequest } = useSyncPanelNavigation(activeProvider, initialLoadDone)
   const settingsView = useSettingsStore((state) => state.settingsView)
@@ -197,25 +175,6 @@ export default function Settings() {
   const googleFileName = googleDriveFileNameDraft ?? savedGoogleDriveFileName
   const isGoogleFileNameDirty = googleFileName.trim() !== savedGoogleDriveFileName
 
-  const cloudHistory: CloudVersionHistory | null =
-    activeProvider === 'onedrive' && oneDrive.hasAuth
-      ? { provider: 'onedrive', fileName: 'shared notebook folder', url: 'https://onedrive.live.com/' }
-      : activeProvider === 'dropbox' && dropboxHasAuth
-      ? {
-          provider: 'dropbox',
-          fileName: savedDropboxPath.split('/').pop() || DEFAULT_DROPBOX_PATH.slice(1),
-          url: 'https://www.dropbox.com/home',
-        }
-      : activeProvider === 'google-drive' && googleDriveConnected
-        ? {
-            provider: 'google-drive',
-            fileName: savedGoogleDriveFileName,
-            url: googleDriveFolderId
-              ? `https://drive.google.com/drive/folders/${googleDriveFolderId}`
-              : 'https://drive.google.com/drive/my-drive',
-          }
-        : null
-
   // A workspace chosen from inside Settings brings its place to this mount.
   const [place] = useState(() => peekSettingsPlace(settingsWorkspaceId))
   // That place, not the address's section link, decides where this mount opens.
@@ -224,8 +183,6 @@ export default function Settings() {
   useEffect(() => {
     if (!place) window.scrollTo(0, 0)
   }, [place])
-
-  const pageRef = useRef<HTMLDivElement>(null)
 
   // Starts after the first load. Banners that arrive a little later still sit
   // above the sections and move them down, so the place is held while the page
@@ -266,7 +223,7 @@ export default function Settings() {
       window.cancelAnimationFrame(frame)
       stop()
     }
-  }, [initialLoadDone, place])
+  }, [initialLoadDone, pageRef, place])
 
   useEffect(() => {
     void Promise.all([
@@ -283,18 +240,6 @@ export default function Settings() {
     void prepareGoogleDriveAuth().catch(() => undefined)
   }, [selectedSyncProvider])
 
-  useEffect(() => {
-    const handleStatus = () => setOnline(navigator.onLine)
-    window.addEventListener('online', handleStatus)
-    window.addEventListener('offline', handleStatus)
-    return () => {
-      window.removeEventListener('online', handleStatus)
-      window.removeEventListener('offline', handleStatus)
-    }
-  }, [])
-
-  const fontPreset = getFontPreset(fontPreference, bodyFont, monospaceFont, titleFont)
-  const bodyFontChoice = getBodyFontChoice(fontPreference, monospaceFont)
   const dropboxAccount = useMemo(() => {
     if (dropboxAccountName && dropboxAccountEmail) {
       return `${dropboxAccountName} · ${dropboxAccountEmail}`
@@ -357,64 +302,10 @@ export default function Settings() {
     account: oneDrive.accountEmail ?? oneDrive.accountName ?? '—',
     target: oneDrive.filePath,
   }
-  useEffect(() => {
-    if (!workspacesReady || !workspaceRegistry) {
-      setWorkspaceCandidates(null)
-      return
-    }
-    let cancelled = false
-    void loadWorkspaceAgentCandidates(workspaceRegistry)
-      .then((next) => {
-        if (!cancelled) setWorkspaceCandidates(next)
-      })
-      .catch((error) => {
-        console.error('[AgentAccess] candidate load failed', { error })
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [
-    workspacesReady,
-    workspaceRegistry,
-    syncing,
-    activeProvider,
-    activeSyncStatus.lastSyncAt,
-    activeSyncStatus.daily,
-    activeSyncStatus.notebookChannel,
-    oneDrive.hasAuth,
-    oneDrive.notebookFolder,
-    oneDrive.filePath,
-    dropboxHasAuth,
-    savedDropboxPath,
-    googleDriveConnected,
-    googleDriveFileId,
-    savedGoogleDriveFileName,
-    agentAccess.view,
-  ])
-
   const selectedSummary = selectedSyncProvider === 'onedrive' ? oneDriveSummary : selectedSyncProvider === 'dropbox' ? dropboxSummary : googleDriveSummary
   const selectedTarget = selectedSyncProvider === 'onedrive' ? oneDriveTarget : selectedSyncProvider === 'dropbox' ? dropboxPath : googleFileName
   const selectedTargetDirty =
     selectedSyncProvider === 'onedrive' ? oneDriveTarget.trim() !== oneDrive.filePath : selectedSyncProvider === 'dropbox' ? isDropboxPathDirty : isGoogleFileNameDirty
-
-  const resolvedLegacyRole = useMemo(() => {
-    if (
-      !workspacesReady ||
-      !workspaceRegistry ||
-      !workspaceCandidates ||
-      agentAccess.view.state !== 'enabled' ||
-      agentAccess.view.mode === 'connection'
-    ) {
-      return null
-    }
-    if (chosenLegacyRole) return chosenLegacyRole
-    return resolveLegacyProfileRole(
-      agentAccess.view.profile,
-      workspaceCandidates,
-      workspaceRegistry,
-      storedAgentAccessWorkspaceMarker(),
-    )
-  }, [agentAccess.view, chosenLegacyRole, workspaceCandidates, workspaceRegistry, workspacesReady])
 
   const activeMemberForSettingsRole = useMemo(() => {
     if (agentAccess.view.state !== 'enabled') return null
@@ -510,48 +401,6 @@ export default function Settings() {
       return false
     }
     return true
-  }
-
-  const handleImport = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0]
-    if (!file) return
-    // Team notes are shared, so an unconnected, empty Team notebook takes none.
-    try {
-      await assertWorkspaceTakesNotes(settingsWorkspaceId)
-    } catch {
-      setImportStatus('Connect the Team notebook before importing notes into it.')
-      event.target.value = ''
-      return
-    }
-    // The file goes to the notebook shown when it was chosen.
-    const workspace = getActiveWorkspaceStorage()
-    const blockedReason = claimPrimaryTabForSync()
-    if (blockedReason) {
-      setImportStatus(blockedReason)
-      event.target.value = ''
-      return
-    }
-
-    const content = await file.text()
-    try {
-      const result = await workspace.importer.importMarkdownToDb(content)
-      if (!isActiveWorkspace(workspace.id)) return
-      await loadTimeline()
-      const warningText = result.warnings.length ? ` Warnings: ${result.warnings.join(' ')}` : ''
-      setImportStatus(`Imported ${result.imported} day(s).${warningText}`)
-    } catch (error) {
-      setImportStatus(error instanceof Error ? error.message : 'Import failed.')
-    }
-    event.target.value = ''
-  }
-
-  const exportFileName = activeProvider === 'onedrive' || activeSyncStatus.targetName?.startsWith('https://')
-    ? 'rivolo-notes.md'
-    : (activeSyncStatus.targetName || savedDropboxPath).split('/').pop() || 'inbox.md'
-
-  const handleExport = async () => {
-    const content = await getActiveWorkspaceStorage().importer.exportMarkdownFromDb()
-    await shareOrDownload(exportFileName, content)
   }
 
   const handleSaveSyncTarget = async () => {
@@ -717,60 +566,6 @@ export default function Settings() {
     await runWithAgentSafety(`connect ${selectedSyncProvider}`, async () => { handleConnect() })
   }
 
-  const handleEnableWorkspaceAgentAccess = async (roles: AgentAccessWorkspaceRole[]) => {
-    if (!workspaceCandidates) return
-    const selections = roles
-      .map((role) => {
-        const candidate = workspaceCandidates[role]
-        return candidate.ready && candidate.enableTarget
-          ? { role, workspaceId: candidate.workspaceId, target: candidate.enableTarget }
-          : null
-      })
-      .filter((item): item is NonNullable<typeof item> => item !== null)
-    if (!selections.length || selections.length !== roles.length) return
-    const enabled = await agentAccess.enableWorkspaces(selections)
-    if (enabled) {
-      setChosenLegacyRole(null)
-      await oauthPending.continueAfterEnable()
-    }
-  }
-
-  const handleRemoveWorkspaceAgentRole = async (role: AgentAccessWorkspaceRole) => {
-    const otherRole: AgentAccessWorkspaceRole = role === 'personal' ? 'team' : 'personal'
-    const keepsOther =
-      agentAccess.view.state === 'enabled' &&
-      agentAccess.view.mode === 'connection' &&
-      Boolean(agentAccess.view.members?.some((member) => member.role === otherRole))
-    const prompt = keepsOther
-      ? agentAccessRemoveNotebookWarning(
-          WORKSPACE_LABELS[role].name,
-          WORKSPACE_LABELS[otherRole].name,
-        )
-      : agentAccessDisableWarning(`Removing ${WORKSPACE_LABELS[role].name} from Agent access`)
-    if (!window.confirm(prompt)) return
-    if (agentAccess.view.state === 'enabled' && agentAccess.view.mode === 'connection') {
-      await agentAccess.disableRole(role)
-    } else {
-      await agentAccess.disable()
-    }
-  }
-
-  const handleMigrateRoleDaily = async (role: AgentAccessWorkspaceRole) => {
-    const candidate = workspaceCandidates?.[role]
-    if (!candidate || !candidate.provider || candidate.provider === 'onedrive' || !candidate.dailyFolderId) return
-    if (candidate.localDirty || !candidate.offlineReady) {
-      setSyncStatus(`Finish syncing ${candidate.label} before moving Agent access to daily sync.`)
-      return
-    }
-    try {
-      await moveAgentAccessToDailyNotebook(candidate.provider, candidate.dailyFolderId, role)
-      await agentAccess.load()
-      setSyncStatus(`${candidate.label} Agent access now uses the daily notebook.`)
-    } catch (error) {
-      setSyncStatus(error instanceof Error ? error.message : 'Agent access could not be updated.')
-    }
-  }
-
   const handleOpenWorkspaceSync = (role: AgentAccessWorkspaceRole) => {
     if (settingsRole === role) {
       const candidate = workspaceCandidates?.[role]
@@ -787,6 +582,8 @@ export default function Settings() {
       () => selectWorkspaceView(role),
     )
   }
+
+  useImperativeHandle(openWorkspaceSync, () => handleOpenWorkspaceSync)
 
   const handleEnableAgentAccess = async () => {
     let restoreOwner = () => {}
@@ -813,13 +610,6 @@ export default function Settings() {
       return
     }
     await oauthPending.continueAfterEnable()
-  }
-
-  const handleDisableAgentAccess = async () => {
-    await runConfirmedAgentAccessDisable({
-      confirmDisable: window.confirm,
-      disable: agentAccess.disable,
-    })
   }
 
   // Sync attention belongs to the active provider; only surface it (and the
@@ -938,7 +728,7 @@ export default function Settings() {
             hidePanel: workspacesReady,
             removeActionLabel: removeHereActionLabel,
             onEnable: handleEnableAgentAccess,
-            onDisable: handleDisableAgentAccess,
+            onDisable: disableAgentAccess,
             onRetry: agentAccess.load,
           } : undefined}
         />
@@ -967,23 +757,6 @@ export default function Settings() {
                   </button>
                 )}
               </WorkspacesSection>
-              <WorkspaceAgentAccessSection
-                view={agentAccess.view}
-                busy={agentAccess.busy}
-                online={online}
-                advanced={showAdvanced}
-                personalColor={workspaceRegistry?.personalColor ?? 'green'}
-                candidates={workspaceCandidates}
-                legacyRole={resolvedLegacyRole}
-                setupFailure={agentAccess.setupFailure}
-                onChooseLegacyRole={setChosenLegacyRole}
-                onEnableSelected={handleEnableWorkspaceAgentAccess}
-                onRemoveRole={handleRemoveWorkspaceAgentRole}
-                onDisableAll={handleDisableAgentAccess}
-                onRetryStatus={agentAccess.load}
-                onOpenWorkspaceSync={handleOpenWorkspaceSync}
-                onMigrateRoleDaily={handleMigrateRoleDaily}
-              />
             </div>
           )
         })()}
@@ -991,7 +764,7 @@ export default function Settings() {
   )
 
   return (
-    <div ref={pageRef} className="space-y-4">
+    <>
       <div className="space-y-4">
         <header className="flex items-center justify-between px-3 pt-1">
           <h1 className="text-2xl font-bold tracking-normal text-slate-700">Settings</h1>
@@ -1046,140 +819,480 @@ export default function Settings() {
           ))}
       </div>
 
-      {/* With workspaces, the notebooks come first. */}
-      {fixedWorkspacesEnabled() && syncBlock}
+      {!fixedWorkspacesEnabled() && <LlmSettings />}
+      {syncBlock}
+    </>
+  )
+}
 
-      <div id="settings-ai" className="mx-3 scroll-mt-2 sm:mx-0 sm:scroll-mt-20">
-        <LlmSection
-          provider={provider}
-          aitAssistant={aitAssistant.model ? {
-            defaultModel: aitAssistant.model,
-            options: aitAssistantOptions,
-            onSaveOptions: saveAitAssistantOptions,
-            ready: Boolean(aitAssistant.expiresAt),
-            active: managedAssistant,
-            onSelect: () => selectAitAssistant('managed'),
-          } : undefined}
-          providerSettings={providerSettings}
-          llmSecrets={llmSecrets}
-          aiLanguage={aiLanguage}
-          allowWebSearch={allowWebSearch}
-          settingsError={settingsError}
-          advanced={showAdvanced}
-          onShowAdvancedProviders={basicWorkspaceProviders ? showAdvancedProviders : undefined}
-          onSelectProvider={selectProvider}
-          onSaveProviderSettings={saveProviderSettings}
-          onSaveProviderKey={saveProviderKey}
-          onClearProviderKey={clearProviderKey}
-          onFollowLanguage={() => {
-            void updateAiLanguage('follow')
-          }}
-          onAiLanguageChange={(value) => {
-            const nextValue = value.trim()
-            void updateAiLanguage(nextValue || 'follow')
-          }}
-          onAllowWebSearchChange={updateAllowWebSearch}
-        />
-      </div>
+// Agent access manages both notebooks and stays mounted when the active
+// notebook changes. Sync drafts and data controls reset with their notebook.
+export default function Settings() {
+  const [online, setOnline] = useState(navigator.onLine)
+  const [workspaceCandidates, setWorkspaceCandidates] =
+    useState<Record<AgentAccessWorkspaceRole, WorkspaceAgentCandidate> | null>(null)
+  const [chosenLegacyRole, setChosenLegacyRole] = useState<AgentAccessWorkspaceRole | null>(null)
+  const [agentActionStatus, setAgentActionStatus] = useState<string | null>(null)
+  const agentAccess = useAgentAccess(online)
+  const oauthPending = useMcpOAuthPending(online)
+  const workspaceStatus = useWorkspaceStore((state) => state.status)
+  const workspaceRegistry = useWorkspaceStore((state) => state.registry)
+  const activeId = useWorkspaceStore((state) => state.activeId)
+  const workspacesReady = fixedWorkspacesEnabled() && workspaceStatus === 'ready'
+  const showAdvanced = useSettingsStore((state) => state.settingsView === 'advanced')
+  const pageRef = useRef<HTMLDivElement>(null)
+  const openWorkspaceSync = useRef<((role: AgentAccessWorkspaceRole) => void) | null>(null)
+  const activeProvider = useSyncStore((state) => state.activeProvider)
+  const syncing = useSyncStore((state) => state.syncing)
+  const activeSyncStatus = useSyncStore((state) => state.status)
+  const oneDrive = useOneDriveStore()
+  const dropboxHasAuth = useDropboxStore((state) => state.hasAuth)
+  const savedDropboxPath = useDropboxStore((state) => state.filePath) || DEFAULT_DROPBOX_PATH
+  const googleDriveConnected = useGoogleDriveStore((state) => state.connected)
+  const googleDriveFileId = useGoogleDriveStore((state) => state.fileId)
+  const savedGoogleDriveFileName = useGoogleDriveStore((state) => state.fileName) || DEFAULT_GOOGLE_DRIVE_FILE_NAME
 
-      {!fixedWorkspacesEnabled() && syncBlock}
+  useEffect(() => {
+    const handleStatus = () => setOnline(navigator.onLine)
+    window.addEventListener('online', handleStatus)
+    window.addEventListener('offline', handleStatus)
+    return () => {
+      window.removeEventListener('online', handleStatus)
+      window.removeEventListener('offline', handleStatus)
+    }
+  }, [])
 
-      <div className="mx-3 sm:mx-0">
-        <AppearanceSection
-          advanced={showAdvanced}
-          themePreference={themePreference}
-          appIdentity={appIdentity}
-          onAppIdentityChange={updateAppIdentity}
-          wallpaper={wallpaper}
-          highlightInputMode={highlightInputMode}
-          autocorrection={autocorrection}
-          animations={animations}
-          fontPreset={fontPreset}
-          titleFont={titleFont}
-          bodyFontChoice={bodyFontChoice}
-          onThemePreferenceChange={(value) => {
-            void updateThemePreference(value)
-          }}
-          onWallpaperChange={(value) => {
-            void updateWallpaper(value)
-          }}
-          onHighlightInputModeChange={(enabled) => {
-            void updateHighlightInputMode(enabled)
-          }}
-          onAutocorrectionChange={(enabled) => {
-            void updateAutocorrection(enabled)
-          }}
-          onAnimationsChange={(enabled) => {
-            void updateAnimations(enabled)
-          }}
-          onFontPresetChange={(value) => {
-            void updateFontPreset(value)
-          }}
-          onTitleFontChange={(value) => {
-            void updateTitleFont(value)
-          }}
-          onBodyFontChoiceChange={(value) => {
-            void updateBodyFontChoice(value)
-          }}
-        />
-      </div>
+  useEffect(() => {
+    if (!workspacesReady || !workspaceRegistry) return
+    let cancelled = false
+    void loadWorkspaceAgentCandidates(workspaceRegistry)
+      .then((next) => {
+        if (!cancelled) setWorkspaceCandidates(next)
+      })
+      .catch((error) => {
+        console.error('[AgentAccess] candidate load failed', { error })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [
+    workspacesReady,
+    workspaceRegistry,
+    activeId,
+    syncing,
+    activeProvider,
+    activeSyncStatus.lastSyncAt,
+    activeSyncStatus.daily,
+    activeSyncStatus.notebookChannel,
+    oneDrive.hasAuth,
+    oneDrive.notebookFolder,
+    oneDrive.filePath,
+    dropboxHasAuth,
+    savedDropboxPath,
+    googleDriveConnected,
+    googleDriveFileId,
+    savedGoogleDriveFileName,
+    agentAccess.view,
+  ])
 
-      <div id="settings-data" className="mx-3 scroll-mt-2 sm:mx-0 sm:scroll-mt-20">
-        <DataSection
-          exportFileName={exportFileName}
-          importStatus={importStatus}
-          onImport={handleImport}
-          onExport={handleExport}
-          cloudHistory={cloudHistory}
-          targetName={(() => {
-            if (!workspacesReady || workspaceView === 'all') return null
-            const role = workspaceRoleOf(workspaceRegistry, settingsWorkspaceId)
-            return role ? WORKSPACE_LABELS[role].name : null
-          })()}
-          chooseTarget={workspacesReady && workspaceView === 'all' ? {
-            options: (['personal', 'team'] as const).map((role) => ({ id: role, name: WORKSPACE_LABELS[role].name })),
-            onChoose: (role) => {
-              const next = role as 'personal' | 'team'
-              switchWorkspaceFromSettings(
-                { anchorId: 'settings-data', sectionId: 'settings-data' },
-                settingsWorkspaceId,
-                workspaceRegistry ? workspaceIdForRole(workspaceRegistry, next) : null,
-                () => selectWorkspaceView(next),
-              )
-            },
-          } : null}
-          onRestored={async () => {
-            await loadTimeline()
-            await loadProviderStates()
-            await loadSyncState()
-          }}
-        />
-      </div>
+  const resolvedLegacyRole = useMemo(() => {
+    if (
+      !workspacesReady ||
+      !workspaceRegistry ||
+      !workspaceCandidates ||
+      agentAccess.view.state !== 'enabled' ||
+      agentAccess.view.mode === 'connection'
+    ) {
+      return null
+    }
+    if (chosenLegacyRole) return chosenLegacyRole
+    return resolveLegacyProfileRole(
+      agentAccess.view.profile,
+      workspaceCandidates,
+      workspaceRegistry,
+      storedAgentAccessWorkspaceMarker(),
+    )
+  }, [agentAccess.view, chosenLegacyRole, workspaceCandidates, workspaceRegistry, workspacesReady])
 
-      <p className="text-center text-xs text-slate-400">
-        {appIdentities[deploymentIdentity].name} v{__APP_VERSION__} •{' '}
-        <Link to="/privacy" className="underline hover:text-slate-600">
-          Privacy Policy
-        </Link>{' '}
-        •{' '}
-        <a
-          href={appIdentities[deploymentIdentity].source}
-          target="_blank"
-          rel="noreferrer"
-          className="underline hover:text-slate-600"
-        >
-          Open source
-        </a>{' '}
-        • {deploymentIdentity === 'ait' ? 'Original by' : 'Made by'}{' '}
-        <a
-          href="https://diegobit.com"
-          target="_blank"
-          rel="noreferrer"
-          className="underline hover:text-slate-600"
-        >
-          diegobit
-        </a>
-      </p>
+  const handleEnableWorkspaceAgentAccess = async (roles: AgentAccessWorkspaceRole[]) => {
+    if (!workspaceCandidates) return
+    setAgentActionStatus(null)
+    const selections = roles
+      .map((role) => {
+        const candidate = workspaceCandidates[role]
+        return candidate.ready && candidate.enableTarget
+          ? { role, workspaceId: candidate.workspaceId, target: candidate.enableTarget }
+          : null
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+    if (!selections.length || selections.length !== roles.length) return
+    const enabled = await agentAccess.enableWorkspaces(selections)
+    if (enabled) {
+      setChosenLegacyRole(null)
+      await oauthPending.continueAfterEnable()
+    }
+  }
+
+  const handleRemoveWorkspaceAgentRole = async (role: AgentAccessWorkspaceRole) => {
+    setAgentActionStatus(null)
+    const otherRole: AgentAccessWorkspaceRole = role === 'personal' ? 'team' : 'personal'
+    const keepsOther =
+      agentAccess.view.state === 'enabled' &&
+      agentAccess.view.mode === 'connection' &&
+      Boolean(agentAccess.view.members?.some((member) => member.role === otherRole))
+    const prompt = keepsOther
+      ? agentAccessRemoveNotebookWarning(
+          WORKSPACE_LABELS[role].name,
+          WORKSPACE_LABELS[otherRole].name,
+        )
+      : agentAccessDisableWarning(`Removing ${WORKSPACE_LABELS[role].name} from Agent access`)
+    if (!window.confirm(prompt)) return
+    if (agentAccess.view.state === 'enabled' && agentAccess.view.mode === 'connection') {
+      await agentAccess.disableRole(role)
+    } else {
+      await agentAccess.disable()
+    }
+  }
+
+  const handleDisableAgentAccess = async () => {
+    setAgentActionStatus(null)
+    await runConfirmedAgentAccessDisable({
+      confirmDisable: window.confirm,
+      disable: agentAccess.disable,
+    })
+  }
+
+  const handleMigrateRoleDaily = async (role: AgentAccessWorkspaceRole) => {
+    const candidate = workspaceCandidates?.[role]
+    if (!candidate || !candidate.provider || candidate.provider === 'onedrive' || !candidate.dailyFolderId) return
+    if (candidate.localDirty || !candidate.offlineReady) {
+      setAgentActionStatus(`Finish syncing ${candidate.label} before moving Agent access to daily sync.`)
+      return
+    }
+    try {
+      await moveAgentAccessToDailyNotebook(candidate.provider, candidate.dailyFolderId, role)
+      await agentAccess.load()
+      setAgentActionStatus(`${candidate.label} Agent access now uses the daily notebook.`)
+    } catch (error) {
+      setAgentActionStatus(error instanceof Error ? error.message : 'Agent access could not be updated.')
+    }
+  }
+
+  return (
+    <div ref={pageRef} className="space-y-4">
+      <NotebookSettings
+        key={`sync:${activeId}`}
+        online={online}
+        agentAccess={agentAccess}
+        oauthPending={oauthPending}
+        workspaceCandidates={workspaceCandidates}
+        resolvedLegacyRole={resolvedLegacyRole}
+        disableAgentAccess={handleDisableAgentAccess}
+        openWorkspaceSync={openWorkspaceSync}
+        pageRef={pageRef}
+      />
+      {workspacesReady && (
+        <div className="mx-3 sm:mx-0">
+          <WorkspaceAgentAccessSection
+            view={agentAccess.view}
+            actionStatus={agentActionStatus}
+            busy={agentAccess.busy}
+            online={online}
+            advanced={showAdvanced}
+            personalColor={workspaceRegistry?.personalColor ?? 'green'}
+            candidates={workspaceCandidates}
+            legacyRole={resolvedLegacyRole}
+            setupFailure={agentAccess.setupFailure}
+            onChooseLegacyRole={setChosenLegacyRole}
+            onEnableSelected={handleEnableWorkspaceAgentAccess}
+            onRemoveRole={handleRemoveWorkspaceAgentRole}
+            onDisableAll={handleDisableAgentAccess}
+            onRetryStatus={agentAccess.load}
+            onOpenWorkspaceSync={(role) => openWorkspaceSync.current?.(role)}
+            onMigrateRoleDaily={handleMigrateRoleDaily}
+          />
+        </div>
+      )}
+      {fixedWorkspacesEnabled() && <LlmSettings />}
+      <AppearanceSettings />
+      <NotebookDataSettings key={`data:${activeId}`} workspaceId={activeId} />
+      <SettingsFooter />
     </div>
+  )
+}
+
+function LlmSettings() {
+  const selectProvider = useSettingsStore((state) => state.selectProvider)
+  const saveProviderSettings = useSettingsStore((state) => state.saveProviderSettings)
+  const saveProviderKey = useSettingsStore((state) => state.saveProviderKey)
+  const clearProviderKey = useSettingsStore((state) => state.clearProviderKey)
+  const updateAllowWebSearch = useSettingsStore((state) => state.updateAllowWebSearch)
+  const updateAiLanguage = useSettingsStore((state) => state.updateAiLanguage)
+  const provider = useSettingsStore((state) => state.provider)
+  const providerSettings = useSettingsStore((state) => state.providerSettings)
+  const llmSecrets = useSettingsStore((state) => state.llmSecrets)
+  const aitAssistant = useAitAssistantStore()
+  const aitAssistantChoice = useSettingsStore((state) => state.aitAssistantChoice)
+  const aitAssistantOptions = useSettingsStore((state) => state.aitAssistantOptions)
+  const selectAitAssistant = useSettingsStore((state) => state.selectAitAssistant)
+  const saveAitAssistantOptions = useSettingsStore((state) => state.saveAitAssistantOptions)
+  const settingsError = useSettingsStore((state) => state.settingsError)
+  const allowWebSearch = useSettingsStore((state) => state.allowWebSearch)
+  const aiLanguage = useSettingsStore((state) => state.aiLanguage)
+
+  const showAdvanced = useSettingsStore((state) => state.settingsView === 'advanced')
+  const updateSettingsView = useSettingsStore((state) => state.updateSettingsView)
+  const basicWorkspaceProviders = fixedWorkspacesEnabled() && !showAdvanced
+  const showAdvancedProviders = () => { void updateSettingsView('advanced') }
+  const directAssistantReady = isProviderReady(provider, providerSettings, llmSecrets)
+  const managedAssistant = aitAssistantSelected(aitAssistant, aitAssistantChoice, directAssistantReady)
+  return (
+    <div id="settings-ai" className="mx-3 scroll-mt-2 sm:mx-0 sm:scroll-mt-20">
+      <LlmSection
+        provider={provider}
+        aitAssistant={aitAssistant.model ? {
+          defaultModel: aitAssistant.model,
+          options: aitAssistantOptions,
+          onSaveOptions: saveAitAssistantOptions,
+          ready: Boolean(aitAssistant.expiresAt),
+          active: managedAssistant,
+          onSelect: () => selectAitAssistant('managed'),
+        } : undefined}
+        providerSettings={providerSettings}
+        llmSecrets={llmSecrets}
+        aiLanguage={aiLanguage}
+        allowWebSearch={allowWebSearch}
+        settingsError={settingsError}
+        advanced={showAdvanced}
+        onShowAdvancedProviders={basicWorkspaceProviders ? showAdvancedProviders : undefined}
+        onSelectProvider={selectProvider}
+        onSaveProviderSettings={saveProviderSettings}
+        onSaveProviderKey={saveProviderKey}
+        onClearProviderKey={clearProviderKey}
+        onFollowLanguage={() => {
+          void updateAiLanguage('follow')
+        }}
+        onAiLanguageChange={(value) => {
+          const nextValue = value.trim()
+          void updateAiLanguage(nextValue || 'follow')
+        }}
+        onAllowWebSearchChange={updateAllowWebSearch}
+      />
+    </div>
+  )
+}
+
+function AppearanceSettings() {
+  const updateThemePreference = useSettingsStore((state) => state.updateThemePreference)
+  const updateWallpaper = useSettingsStore((state) => state.updateWallpaper)
+  const updateHighlightInputMode = useSettingsStore((state) => state.updateHighlightInputMode)
+  const updateAutocorrection = useSettingsStore((state) => state.updateAutocorrection)
+  const updateAnimations = useSettingsStore((state) => state.updateAnimations)
+  const updateFontPreset = useSettingsStore((state) => state.updateFontPreset)
+  const updateTitleFont = useSettingsStore((state) => state.updateTitleFont)
+  const updateBodyFontChoice = useSettingsStore((state) => state.updateBodyFontChoice)
+  const themePreference = useSettingsStore((state) => state.themePreference)
+  const appIdentity = useSettingsStore((state) => state.appIdentity)
+  const updateAppIdentity = useSettingsStore((state) => state.updateAppIdentity)
+  const wallpaper = useSettingsStore((state) => state.wallpaper)
+  const highlightInputMode = useSettingsStore((state) => state.highlightInputMode)
+  const autocorrection = useSettingsStore((state) => state.autocorrection)
+  const animations = useSettingsStore((state) => state.animations)
+  const fontPreference = useSettingsStore((state) => state.fontPreference)
+  const bodyFont = useSettingsStore((state) => state.bodyFont)
+  const monospaceFont = useSettingsStore((state) => state.monospaceFont)
+  const titleFont = useSettingsStore((state) => state.titleFont)
+  const fontPreset = getFontPreset(fontPreference, bodyFont, monospaceFont, titleFont)
+  const bodyFontChoice = getBodyFontChoice(fontPreference, monospaceFont)
+
+  const showAdvanced = useSettingsStore((state) => state.settingsView === 'advanced')
+  return (
+    <div className="mx-3 sm:mx-0">
+      <AppearanceSection
+        advanced={showAdvanced}
+        themePreference={themePreference}
+        appIdentity={appIdentity}
+        onAppIdentityChange={updateAppIdentity}
+        wallpaper={wallpaper}
+        highlightInputMode={highlightInputMode}
+        autocorrection={autocorrection}
+        animations={animations}
+        fontPreset={fontPreset}
+        titleFont={titleFont}
+        bodyFontChoice={bodyFontChoice}
+        onThemePreferenceChange={(value) => {
+          void updateThemePreference(value)
+        }}
+        onWallpaperChange={(value) => {
+          void updateWallpaper(value)
+        }}
+        onHighlightInputModeChange={(enabled) => {
+          void updateHighlightInputMode(enabled)
+        }}
+        onAutocorrectionChange={(enabled) => {
+          void updateAutocorrection(enabled)
+        }}
+        onAnimationsChange={(enabled) => {
+          void updateAnimations(enabled)
+        }}
+        onFontPresetChange={(value) => {
+          void updateFontPreset(value)
+        }}
+        onTitleFontChange={(value) => {
+          void updateTitleFont(value)
+        }}
+        onBodyFontChoiceChange={(value) => {
+          void updateBodyFontChoice(value)
+        }}
+      />
+    </div>
+  )
+}
+
+function NotebookDataSettings({ workspaceId: settingsWorkspaceId }: { workspaceId: string }) {
+  const [importStatus, setImportStatus] = useState<string | null>(null)
+  const loadTimeline = useDaysStore((state) => state.loadTimeline)
+  const oneDrive = useOneDriveStore()
+  const dropboxFilePath = useDropboxStore((state) => state.filePath)
+  const dropboxHasAuth = useDropboxStore((state) => state.hasAuth)
+  const loadDropboxState = useDropboxStore((state) => state.loadState)
+  const googleDriveConnected = useGoogleDriveStore((state) => state.connected)
+  const googleDriveFolderId = useGoogleDriveStore((state) => state.folderId)
+  const googleDriveFileName = useGoogleDriveStore((state) => state.fileName)
+  const loadGoogleDriveState = useGoogleDriveStore((state) => state.loadState)
+  const activeProvider = useSyncStore((state) => state.activeProvider)
+  const activeSyncStatus = useSyncStore((state) => state.status)
+  const loadSyncState = useSyncStore((state) => state.loadState)
+  const workspaceView = useWorkspaceStore((state) => state.view)
+  const workspaceRegistry = useWorkspaceStore((state) => state.registry)
+  const selectWorkspaceView = useWorkspaceStore((state) => state.selectView)
+  const workspaceStatus = useWorkspaceStore((state) => state.status)
+  const workspacesReady = fixedWorkspacesEnabled() && workspaceStatus === 'ready'
+  const savedDropboxPath = dropboxFilePath || DEFAULT_DROPBOX_PATH
+  const savedGoogleDriveFileName = googleDriveFileName || DEFAULT_GOOGLE_DRIVE_FILE_NAME
+  const cloudHistory: CloudVersionHistory | null =
+    activeProvider === 'onedrive' && oneDrive.hasAuth
+      ? { provider: 'onedrive', fileName: 'shared notebook folder', url: 'https://onedrive.live.com/' }
+      : activeProvider === 'dropbox' && dropboxHasAuth
+      ? {
+          provider: 'dropbox',
+          fileName: savedDropboxPath.split('/').pop() || DEFAULT_DROPBOX_PATH.slice(1),
+          url: 'https://www.dropbox.com/home',
+        }
+      : activeProvider === 'google-drive' && googleDriveConnected
+        ? {
+            provider: 'google-drive',
+            fileName: savedGoogleDriveFileName,
+            url: googleDriveFolderId
+              ? `https://drive.google.com/drive/folders/${googleDriveFolderId}`
+              : 'https://drive.google.com/drive/my-drive',
+          }
+        : null
+
+  const handleImport = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    if (!file) return
+    // Team notes are shared, so an unconnected, empty Team notebook takes none.
+    try {
+      await assertWorkspaceTakesNotes(settingsWorkspaceId)
+    } catch {
+      setImportStatus('Connect the Team notebook before importing notes into it.')
+      event.target.value = ''
+      return
+    }
+    // The file goes to the notebook shown when it was chosen.
+    const workspace = getWorkspaceStorage(settingsWorkspaceId)
+    const blockedReason = claimPrimaryTabForSync()
+    if (blockedReason) {
+      setImportStatus(blockedReason)
+      event.target.value = ''
+      return
+    }
+
+    const content = await file.text()
+    try {
+      const result = await workspace.importer.importMarkdownToDb(content)
+      if (!isActiveWorkspace(workspace.id)) return
+      await loadTimeline()
+      const warningText = result.warnings.length ? ` Warnings: ${result.warnings.join(' ')}` : ''
+      setImportStatus(`Imported ${result.imported} day(s).${warningText}`)
+    } catch (error) {
+      setImportStatus(error instanceof Error ? error.message : 'Import failed.')
+    }
+    event.target.value = ''
+  }
+
+  const exportFileName = activeProvider === 'onedrive' || activeSyncStatus.targetName?.startsWith('https://')
+    ? 'rivolo-notes.md'
+    : (activeSyncStatus.targetName || savedDropboxPath).split('/').pop() || 'inbox.md'
+
+  const handleExport = async () => {
+    const content = await getWorkspaceStorage(settingsWorkspaceId).importer.exportMarkdownFromDb()
+    await shareOrDownload(exportFileName, content)
+  }
+
+  return (
+    <div id="settings-data" className="mx-3 scroll-mt-2 sm:mx-0 sm:scroll-mt-20">
+      <DataSection
+        exportFileName={exportFileName}
+        importStatus={importStatus}
+        onImport={handleImport}
+        onExport={handleExport}
+        cloudHistory={cloudHistory}
+        targetName={(() => {
+          if (!workspacesReady || workspaceView === 'all') return null
+          const role = workspaceRoleOf(workspaceRegistry, settingsWorkspaceId)
+          return role ? WORKSPACE_LABELS[role].name : null
+        })()}
+        chooseTarget={workspacesReady && workspaceView === 'all' ? {
+          options: (['personal', 'team'] as const).map((role) => ({ id: role, name: WORKSPACE_LABELS[role].name })),
+          onChoose: (role) => {
+            const next = role as 'personal' | 'team'
+            switchWorkspaceFromSettings(
+              { anchorId: 'settings-data', sectionId: 'settings-data' },
+              settingsWorkspaceId,
+              workspaceRegistry ? workspaceIdForRole(workspaceRegistry, next) : null,
+              () => selectWorkspaceView(next),
+            )
+          },
+        } : null}
+        onRestored={async () => {
+          await loadTimeline()
+          await Promise.all([oneDrive.loadState(), loadDropboxState(), loadGoogleDriveState()])
+          await loadSyncState()
+        }}
+      />
+    </div>
+  )
+}
+
+function SettingsFooter() {
+  const appIdentity = useSettingsStore((state) => state.appIdentity)
+  const deploymentIdentity = fixedWorkspacesEnabled() ? 'ait' : appIdentity
+  return (
+    <p className="text-center text-xs text-slate-400">
+      {appIdentities[deploymentIdentity].name} v{__APP_VERSION__} •{' '}
+      <Link to="/privacy" className="underline hover:text-slate-600">
+        Privacy Policy
+      </Link>{' '}
+      •{' '}
+      <a
+        href={appIdentities[deploymentIdentity].source}
+        target="_blank"
+        rel="noreferrer"
+        className="underline hover:text-slate-600"
+      >
+        Open source
+      </a>{' '}
+      • {deploymentIdentity === 'ait' ? 'Original by' : 'Made by'}{' '}
+      <a
+        href="https://diegobit.com"
+        target="_blank"
+        rel="noreferrer"
+        className="underline hover:text-slate-600"
+      >
+        diegobit
+      </a>
+    </p>
   )
 }

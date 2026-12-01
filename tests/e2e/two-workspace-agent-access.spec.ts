@@ -395,11 +395,30 @@ test('Same-account OneDrive folders: two distinct profiles, same-date reads, and
   await expect(headerBadge).toHaveText('Personal & Team')
   const workspaces = page.getByRole('region', { name: 'Workspaces' })
   await expect(workspaces.getByText('Agent access is enabled for Team.')).toHaveCount(0)
-  await workspaces.getByRole('button', { name: /^Personal/ }).click()
+  const tokenName = agentSection.getByRole('textbox', { name: 'Token name', exact: true })
+  await expect(agentSection.getByText('No access tokens yet.')).toBeVisible()
+  await tokenName.fill('Same-account OneDrive PAT')
+  const agentReloads: string[] = []
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname
+    if (request.method() === 'GET' && ['/api/mcp/status', '/api/mcp/tokens'].includes(path)) {
+      agentReloads.push(path)
+    }
+  })
+
+  const teamRow = workspaces.getByRole('button', { name: /^Team/ })
+  await activateButton(page, testInfo, /^Team/, workspaces)
+  await expect(teamRow).toHaveAttribute('aria-expanded', 'false')
+  await activateButton(page, testInfo, /^Team/, workspaces)
+  await expect(teamRow).toHaveAttribute('aria-expanded', 'true')
+  await activateButton(page, testInfo, /^Personal/, workspaces)
   await expect(workspaces.getByRole('button', { name: /^Personal/ })).toHaveAttribute('aria-expanded', 'true')
   await expect(workspaces.getByText('Agent access is enabled for Personal.')).toHaveCount(0)
-  await workspaces.getByRole('button', { name: /^Team/ }).click()
-  await expect(workspaces.getByRole('button', { name: /^Team/ })).toHaveAttribute('aria-expanded', 'true')
+  await expect(tokenName).toHaveValue('Same-account OneDrive PAT')
+  await activateButton(page, testInfo, /^Team/, workspaces)
+  await expect(teamRow).toHaveAttribute('aria-expanded', 'true')
+  await expect(tokenName).toHaveValue('Same-account OneDrive PAT')
+  expect(agentReloads).toEqual([])
 
   // Two distinct OneDrive profiles exist under one Microsoft account.
   const snapshot = await (await page.request.get('/__fixtures/snapshot')).json()
@@ -409,7 +428,6 @@ test('Same-account OneDrive folders: two distinct profiles, same-date reads, and
   expect(activeOneDrive).toHaveLength(2)
 
   // Single PAT reads same-date notes from both folders without collision.
-  await agentSection.getByLabel('Token name', { exact: true }).fill('Same-account OneDrive PAT')
   await activateButton(page, testInfo, 'Create token', agentSection)
   const pat = await agentSection.getByLabel('New access token', { exact: true }).inputValue()
   const listed = await callMcp(page, pat, 'tools/call', { name: 'list_days', arguments: { workspace: 'all' } })
