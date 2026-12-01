@@ -50,9 +50,9 @@ export default function AccordionRow({
             />
           </svg>
         )}
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-semibold text-slate-700">{label}</span>
-          {summary && <span className="block truncate text-xs text-[var(--theme-text-muted)]">{summary}</span>}
+        <span className="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-center sm:gap-3">
+          <span className={`truncate text-sm font-semibold text-slate-700 ${summary ? 'sm:shrink-0' : ''}`}>{label}</span>
+          {summary && <span className="min-w-0 flex-1 truncate text-xs text-slate-500 sm:text-right">{summary}</span>}
         </span>
         {badgeText && (
           <span className={`shrink-0 rounded-full px-2 py-1 text-xs font-semibold ${badgeClass}`}>

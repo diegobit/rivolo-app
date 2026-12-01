@@ -123,6 +123,7 @@ async function configure(page: Page, url: string, origin: string) {
     const providers = JSON.parse(saved.settings['llm.providers'] ?? '{}') as Record<string, unknown>
     return Boolean(providers['openai-compatible'])
   })
+  await page.getByRole('button', { name: 'Advanced', exact: true }).click()
   await page.getByRole('button', { name: /OpenAI-compatible/, exact: false }).click()
   await page.getByLabel('Base URL', { exact: true }).fill(url)
   await page.getByLabel('Base URL', { exact: true }).press('Enter')

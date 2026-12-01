@@ -45,6 +45,7 @@ import { useDropboxStore } from '../store/useDropboxStore'
 import { useGoogleDriveStore } from '../store/useGoogleDriveStore'
 import { useSettingsStore } from '../store/useSettingsStore'
 import { useSyncStore } from '../store/useSyncStore'
+import { buttonSecondary } from '../lib/ui'
 
 const formatSyncTime = (timestamp: number | null) => {
   if (!timestamp) return 'Never'
@@ -158,10 +159,15 @@ export default function Settings() {
   const [settingsWorkspaceId] = useState(() => getActiveWorkspaceId())
   const oauthPending = useMcpOAuthPending(online)
 
-  const { provider: selectedSyncProvider, selectProvider: setSyncProviderDraft, openPanel: openSyncPanel, openRequest: syncOpenRequest } = useSyncPanelNavigation(activeProvider, initialLoadDone)
+  const { provider: syncPanelProvider, selectProvider: setSyncProviderDraft, openPanel: openSyncPanel, openRequest: syncOpenRequest } = useSyncPanelNavigation(activeProvider, initialLoadDone)
   const settingsView = useSettingsStore((state) => state.settingsView)
   const updateSettingsView = useSettingsStore((state) => state.updateSettingsView)
   const showAdvanced = settingsView === 'advanced'
+  const basicWorkspaceProviders = fixedWorkspacesEnabled() && !showAdvanced
+  const teamNeedsSetup = workspacesReady && workspaceView === 'team' && !activeProvider
+  const selectedSyncProvider = basicWorkspaceProviders ? 'onedrive' : syncPanelProvider
+  const showAdvancedProviders = () => { void updateSettingsView('advanced') }
+  const advancedSyncLocation = useRef<string | null>(null)
   const savedDropboxPath = dropboxFilePath || DEFAULT_DROPBOX_PATH
   const dropboxPath = dropboxPathDraft ?? savedDropboxPath
   const isDropboxPathDirty = dropboxPath.trim() !== savedDropboxPath
@@ -629,6 +635,7 @@ export default function Settings() {
   // workspace.
   const setupNotices = getSetupNotices({
     aiNeedsSetup: managedAssistant ? !aitAssistant.expiresAt : !directAssistantReady,
+    aiSetup: fixedWorkspacesEnabled() ? (aitAssistant.model && aitAssistantChoice !== 'custom' ? 'onedrive' : 'advanced') : undefined,
     syncNeedsSetup: activeProvider === null && (!workspacesReady || workspaceView === 'team'),
     dismissed: dismissedSetupNotices,
     syncNotice: workspacesReady ? 'team' : 'default',
@@ -648,6 +655,14 @@ export default function Settings() {
   }
 
   useEffect(() => {
+    if (!initialLoadDone || !fixedWorkspacesEnabled() || location.hash !== '#settings-sync' ||
+        advancedSyncLocation.current === location.key) return
+    advancedSyncLocation.current = location.key
+    const requested = new URLSearchParams(location.search).get('syncProvider')
+    if (requested === 'dropbox' || requested === 'google-drive') void updateSettingsView('advanced')
+  }, [initialLoadDone, location.hash, location.key, location.search, updateSettingsView])
+
+  useEffect(() => {
     if (!initialLoadDone) return
     if (skipHashScroll.current) {
       skipHashScroll.current = false
@@ -664,10 +679,10 @@ export default function Settings() {
   const syncBlock = (
       <div id="settings-sync" className="mx-3 scroll-mt-2 sm:mx-0 sm:scroll-mt-20">
         {(() => {
-          const syncSection = (
+          const syncSection = (!teamNeedsSetup || showAdvanced) && (
         <SyncSection
           embedded={workspacesReady}
-          providers={workspacesReady && workspaceView === 'team' && !activeProvider ? ['dropbox', 'google-drive'] : undefined}
+          providers={basicWorkspaceProviders ? ['onedrive'] : teamNeedsSetup ? ['dropbox', 'google-drive'] : undefined}
           activeProvider={activeProvider}
           provider={selectedSyncProvider}
           openRequest={syncOpenRequest}
@@ -734,11 +749,19 @@ export default function Settings() {
             <WorkspacesSection
               openRequest={syncOpenRequest}
               refreshKey={`${syncing}:${activeSyncStatus.lastSyncAt ?? ''}:${activeProvider ?? ''}`}
-              teamSetup={workspaceView === 'team' && !activeProvider
+              teamSetup={teamNeedsSetup
                 ? <TeamNotebookSetup notebook={teamDefault} online={online} />
                 : undefined}
             >
               {syncSection}
+              {basicWorkspaceProviders && activeProvider && activeProvider !== 'onedrive' && (
+                <button type="button" className={`${buttonSecondary} min-h-11`} onClick={() => {
+                  openSyncPanel(activeProvider)
+                  showAdvancedProviders()
+                }}>
+                  Manage active sync provider in Advanced
+                </button>
+              )}
             </WorkspacesSection>
           )
         })()}
@@ -781,7 +804,11 @@ export default function Settings() {
               key={item.id}
               item={item}
               onOpen={() => {
-                if (item.settingsSectionId === 'settings-sync') openSyncPanel(item.syncProvider ?? activeProvider)
+                if (item.settingsSectionId === 'settings-sync') {
+                  const target = item.syncProvider ?? activeProvider
+                  if (basicWorkspaceProviders && target && target !== 'onedrive') showAdvancedProviders()
+                  openSyncPanel(target)
+                }
                 window.requestAnimationFrame(() => scrollToSection(item.settingsSectionId))
               }}
               onDismiss={
@@ -817,6 +844,7 @@ export default function Settings() {
           allowWebSearch={allowWebSearch}
           settingsError={settingsError}
           advanced={showAdvanced}
+          onShowAdvancedProviders={basicWorkspaceProviders ? showAdvancedProviders : undefined}
           onSelectProvider={selectProvider}
           onSaveProviderSettings={saveProviderSettings}
           onSaveProviderKey={saveProviderKey}

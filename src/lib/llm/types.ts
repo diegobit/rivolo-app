@@ -280,7 +280,7 @@ export const resolveActiveLlmConfig = (
 }
 
 export const validateActiveLlmConfig = (config: ActiveLlmConfig): string | null => {
-  if (config.provider === 'ait-assistant') return config.model ? null : 'AIT Assistant is unavailable.'
+  if (config.provider === 'ait-assistant') return config.model ? null : 'AIT OpenAI is unavailable.'
   const registry = LLM_PROVIDER_REGISTRY[config.provider]
   if (!config.model.trim()) {
     return `${registry.label} requires a model ID.`

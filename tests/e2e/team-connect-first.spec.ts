@@ -2,7 +2,7 @@ import { expect, test } from 'playwright/test'
 
 // Team notes are shared, so an unconnected Team notebook takes no new notes:
 // its empty screen offers only the connection, and Settings leads with
-// OneDrive while the other providers stay one tap away.
+// OneDrive while the other providers are available in Advanced.
 test('an unconnected Team notebook connects before anyone writes in it', async ({ page }) => {
   await page.goto('/')
   await page.getByRole('button', { name: 'Start Today' }).click()
@@ -79,6 +79,9 @@ test('an unconnected Team notebook connects before anyone writes in it', async (
   await page.getByRole('button', { name: 'Use this folder' }).click()
   await expect(page.getByRole('button', { name: 'Connect Team OneDrive' })).toBeEnabled()
   await expect(page.getByRole('button', { name: /^Dropbox / })).toBeHidden()
-  await page.getByText('Other options: Dropbox, Google Drive', { exact: true }).click()
+  await expect(page.getByRole('button', { name: /^Google Drive / })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Advanced', exact: true }).click()
   await expect(page.getByRole('button', { name: /^Dropbox / })).toBeVisible()
+  await expect(page.getByRole('button', { name: /^Google Drive / })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Connect Team OneDrive' })).toBeEnabled()
 })

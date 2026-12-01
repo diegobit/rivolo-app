@@ -4,11 +4,9 @@ export type RemoteArchive = { content: string; rev: string }
 
 // Only external Dropbox HTTP is simulated; callback, exchange and cookie writes
 // use actual Pages handlers. Mutable remote content models a new cloud revision.
-// An unconnected Team row leads with OneDrive and folds the other providers.
 async function openOtherProviders(page: Page) {
   await expect(page.getByRole('heading', { name: /^(Workspaces|Cloud sync)$/ })).toBeVisible()
-  const others = page.getByText('Other options: Dropbox, Google Drive', { exact: true })
-  if (await others.count()) await others.click()
+  await page.getByRole('button', { name: 'Advanced', exact: true }).click()
 }
 
 export async function connectDropbox(page: Page, remote: RemoteArchive = {

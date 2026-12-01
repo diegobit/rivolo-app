@@ -43,6 +43,7 @@ type LlmSectionProps = {
   allowWebSearch: boolean
   settingsError: string | null
   advanced?: boolean
+  onShowAdvancedProviders?: () => void
   onSelectProvider: (provider: LlmProviderId) => void | Promise<void>
   onSaveProviderSettings: (
     provider: LlmProviderId,
@@ -90,6 +91,7 @@ export default function LlmSection({
   allowWebSearch,
   settingsError,
   advanced = false,
+  onShowAdvancedProviders,
   onSelectProvider,
   onSaveProviderSettings,
   onSaveProviderKey,
@@ -114,16 +116,11 @@ export default function LlmSection({
 
   return (
     <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
-      <div>
-        <h2 className="text-lg font-bold text-slate-700">AI assistant</h2>
-        <p className="mt-1 text-xs text-slate-500">
-          Requests go only to the active provider. Changes save automatically.
-        </p>
-      </div>
-
-      <div className="mt-4 space-y-2">
+      <h2 className="text-lg font-bold text-slate-700">LLM Provider</h2>
+      <div className="mt-3 space-y-2">
         {aitAssistant && <AitAssistantRow
           assistant={aitAssistant}
+          onlyProvider={Boolean(onShowAdvancedProviders)}
           isOpen={expanded === 'ait-assistant'}
           onToggle={() => {
             setExpanded((current) => current === 'ait-assistant' ? null : 'ait-assistant')
@@ -132,7 +129,7 @@ export default function LlmSection({
           status={status}
           setStatus={setStatus}
         />}
-        {LLM_PROVIDER_IDS.map((id) => (
+        {!onShowAdvancedProviders && LLM_PROVIDER_IDS.map((id) => (
           <ProviderRow
             key={id}
             id={id}
@@ -155,6 +152,14 @@ export default function LlmSection({
             onAllowWebSearchChange={onAllowWebSearchChange}
           />
         ))}
+        {!aitAssistant && onShowAdvancedProviders && (
+          <p className="text-xs text-slate-500">AIT OpenAI is unavailable on this deployment.</p>
+        )}
+        {onShowAdvancedProviders && (!aitAssistant || (!aitAssistant.active && isProviderReady(provider, providerSettings, llmSecrets))) && (
+          <button type="button" className={`${buttonSecondary} min-h-11`} onClick={onShowAdvancedProviders}>
+            {aitAssistant ? 'Manage active LLM provider in Advanced' : 'Open Advanced providers'}
+          </button>
+        )}
       </div>
 
       {advanced && (
@@ -184,8 +189,9 @@ export default function LlmSection({
   )
 }
 
-function AitAssistantRow({ assistant, isOpen, onToggle, status, setStatus }: {
+function AitAssistantRow({ assistant, onlyProvider, isOpen, onToggle, status, setStatus }: {
   assistant: AitAssistantSettings
+  onlyProvider: boolean
   isOpen: boolean
   onToggle: () => void
   status: Status
@@ -198,7 +204,7 @@ function AitAssistantRow({ assistant, isOpen, onToggle, status, setStatus }: {
   const save = (update: (current: AitAssistantOptions) => AitAssistantOptions) => {
     setStatus(null)
     void onSaveOptions(update).catch(() => {
-      setStatus({ kind: 'error', message: 'Could not save your AIT Assistant settings.' })
+      setStatus({ kind: 'error', message: 'Could not save your AIT OpenAI settings.' })
     })
   }
   const commitModel = () => {
@@ -222,11 +228,11 @@ function AitAssistantRow({ assistant, isOpen, onToggle, status, setStatus }: {
 
   return (
     <AccordionRow
-      label="AIT Assistant"
+      label="AIT OpenAI"
       summary={ready ? summary : undefined}
       badgeText={ready ? undefined : 'Sign-in needed'}
       badgeClass="bg-rose-100 text-rose-700"
-      isActive={active}
+      isActive={onlyProvider && !active ? undefined : active}
       isOpen={isOpen}
       onToggle={() => {
         if (isOpen) commitModel()
@@ -281,9 +287,9 @@ function AitAssistantRow({ assistant, isOpen, onToggle, status, setStatus }: {
           className={`${buttonPrimary} h-11 w-full sm:w-auto`}
           onClick={() => {
             setStatus(null)
-            void onSelect().catch(() => setStatus({ kind: 'error', message: 'Could not select AIT Assistant.' }))
+            void onSelect().catch(() => setStatus({ kind: 'error', message: 'Could not select AIT OpenAI.' }))
           }}
-        >Use AIT Assistant</button>}
+        >Use AIT OpenAI</button>}
       </> : <a className="inline-flex min-h-11 items-center text-sm font-medium text-[var(--theme-accent-text)] underline" href="#settings-sync">
         Connect OneDrive with your AIT work email
       </a>}

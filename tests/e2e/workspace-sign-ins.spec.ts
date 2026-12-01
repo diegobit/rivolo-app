@@ -22,6 +22,10 @@ test('Team signs in to Dropbox with its own credential and leaves Personal signe
   const names = (await page.context().cookies()).map((cookie) => cookie.name).filter((name) => name.startsWith('rivolo_dropbox_refresh'))
   expect(names).toHaveLength(1)
   expect(names[0]).toMatch(/^rivolo_dropbox_refresh__[0-9a-f-]{36}$/)
+  await page.getByRole('button', { name: 'Basic', exact: true }).click()
+  await expect(page.getByRole('button', { name: /^Dropbox / })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Manage active sync provider in Advanced' }).click()
+  await expect(page.getByRole('button', { name: /^Dropbox / })).toContainText('Connected')
 
   // Personal has no Dropbox sign-in of its own.
   await page.locator('#settings-sync').getByRole('button', { name: /^Personal/ }).click()

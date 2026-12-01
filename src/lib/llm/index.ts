@@ -125,7 +125,7 @@ export const normalizeProviderError = (
   error: unknown,
   allowWebSearch: boolean,
 ) => {
-  const providerLabel = config.provider === 'ait-assistant' ? 'AIT Assistant' : LLM_PROVIDER_REGISTRY[config.provider].label
+  const providerLabel = config.provider === 'ait-assistant' ? 'AIT OpenAI' : LLM_PROVIDER_REGISTRY[config.provider].label
   if (isAbortFailure(error)) return 'The AI request was cancelled.'
 
   const unwrapped = unwrapProviderError(error)
@@ -146,7 +146,7 @@ export const normalizeProviderError = (
   }
 
   if (status === 401 || status === 403) {
-    if (config.provider === 'ait-assistant') return 'Connect OneDrive with your AIT work email to use AIT Assistant.'
+    if (config.provider === 'ait-assistant') return 'Connect OneDrive with your AIT work email to use AIT OpenAI.'
     if (allowWebSearch && /web.?search|search tool|organization|permission|not enabled/.test(diagnosticText)) {
       return `Web search is not enabled for this ${providerLabel} account or organization.`
     }
@@ -158,11 +158,11 @@ export const normalizeProviderError = (
   }
 
   if (config.provider === 'ait-assistant' && status === 422) {
-    return 'Check the AIT Assistant model ID and thinking level in Settings, then try again.'
+    return 'Check the AIT OpenAI model ID and thinking level in Settings, then try again.'
   }
 
   if (status === 429) {
-    if (config.provider === 'ait-assistant') return 'AIT Assistant is busy or has reached its daily limit.'
+    if (config.provider === 'ait-assistant') return 'AIT OpenAI is busy or has reached its daily limit.'
     return `${providerLabel} rate limit or quota reached. Try again later.`
   }
 

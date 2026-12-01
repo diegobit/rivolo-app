@@ -265,7 +265,7 @@ test('All shows Team authors on demand after switching from Personal', async ({ 
   await switchTo('Team', 't')
 })
 
-test('AIT Assistant saves model and thinking choices and asks before sending Personal context', async ({ page, isMobile }) => {
+test('AIT OpenAI keeps managed settings in Basic and asks before sending Personal context', async ({ page, isMobile }) => {
   await page.emulateMedia({ colorScheme: 'dark' })
   await page.goto('/settings')
   await expect(page.getByRole('heading', { name: /^(Workspaces|Cloud sync)$/ })).toBeVisible()
@@ -280,7 +280,7 @@ test('AIT Assistant saves model and thinking choices and asks before sending Per
   await personalNote.blur()
   await waitForPersistedContent(page, saved => saved.days.some(day => day.content_md.includes('Synthetic Personal note')))
   await page.goto('/settings')
-  const assistant = assistantSettings.getByRole('button', { name: /^AIT Assistant/ })
+  const assistant = assistantSettings.getByRole('button', { name: /^AIT OpenAI/ })
   const model = assistantSettings.getByRole('textbox', { name: 'Model ID', exact: true })
   const thinking = assistantSettings.getByRole('combobox', { name: 'Thinking', exact: true })
   const activate = isMobile ? 'tap' : 'click'
@@ -293,6 +293,32 @@ test('AIT Assistant saves model and thinking choices and asks before sending Per
   await page.getByRole('button', { name: 'Connect OneDrive', exact: true }).click()
   await expect(page).toHaveURL(/\/settings$/)
   await expect(assistant).toContainText('GPT-6.1 Terra · Model default')
+  await expect(assistantSettings.getByRole('heading', { name: 'LLM Provider', exact: true })).toBeVisible()
+  const summary = await assistant.getByText('GPT-6.1 Terra · Model default', { exact: true }).evaluate((element) => {
+    const text = document.createRange()
+    text.selectNodeContents(element)
+    const { top, right } = text.getBoundingClientRect()
+    return { top, right }
+  })
+  const labelBounds = (await assistant.getByText('AIT OpenAI', { exact: true }).boundingBox())!
+  const rowBounds = (await assistant.boundingBox())!
+  if (isMobile) expect(summary.top).toBeGreaterThanOrEqual(labelBounds.y + labelBounds.height)
+  else {
+    expect(Math.abs(summary.top - labelBounds.y)).toBeLessThan(8)
+    expect(rowBounds.x + rowBounds.width - summary.right).toBeLessThan(52)
+  }
+  const directProviders = assistantSettings.getByRole('button', { name: /^(Gemini|Claude|OpenAI|OpenAI-compatible) / })
+  await expect(directProviders).toHaveCount(0)
+  const syncSettings = page.locator('#settings-sync')
+  const otherSyncProviders = syncSettings.getByRole('button', { name: /^(Dropbox|Google Drive) / })
+  await expect(otherSyncProviders).toHaveCount(0)
+  await syncSettings.getByRole('button', { name: /^OneDrive / })[activate]()
+  await page.getByRole('button', { name: 'Advanced', exact: true })[activate]()
+  await expect(directProviders).toHaveCount(4)
+  await expect(otherSyncProviders).toHaveCount(2)
+  await page.getByRole('button', { name: 'Basic', exact: true })[activate]()
+  await expect(directProviders).toHaveCount(0)
+  await expect(otherSyncProviders).toHaveCount(0)
   if (isMobile) {
     await assistant.tap()
   } else {
@@ -306,7 +332,7 @@ test('AIT Assistant saves model and thinking choices and asks before sending Per
   await expect(model).toHaveValue('')
   await expect(model).toHaveAttribute('placeholder', 'gpt-6.1-terra')
   await expect(thinking).toHaveValue('default')
-  await expect(assistantSettings.getByRole('button', { name: 'Use AIT Assistant', exact: true })).toHaveCount(0)
+  await expect(assistantSettings.getByRole('button', { name: 'Use AIT OpenAI', exact: true })).toHaveCount(0)
   if (isMobile) {
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320)
     const modelBounds = (await model.boundingBox())!
