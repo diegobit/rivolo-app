@@ -63,7 +63,6 @@ In Cloudflare Workers & Pages, open the `rivolo-app` Pages project and go to **S
 | `AIT_OPENAI_API_KEY` | An encrypted secret containing the OpenAI project key. Use separate keys for Preview and Production. |
 | `AIT_ASSISTANT_EMAIL_DOMAIN` | The company email domain. The checked-in Pages configuration sets `aitechnologies.it` for Preview and Production. |
 | `AIT_OPENAI_MODEL` | The default managed model. The checked-in Pages configuration sets `gpt-6.1-terra`. |
-| `AIT_OPENAI_MODELS` | Comma-separated models available in AIT Assistant settings. The default is always included. Preview and Production offer Terra and Sol. |
 
 Apply migration `0007_ait_assistant_usage.sql` to the environment’s `MCP_DB` before enabling the secret. For the Preview database, run the following command.
 
@@ -71,7 +70,7 @@ Apply migration `0007_ait_assistant_usage.sql` to the environment’s `MCP_DB` b
 npx wrangler d1 migrations apply MCP_DB --remote --config wrangler.mcp.toml --env dev
 ```
 
-Open the corresponding AIT domain and connect OneDrive with your `@aitechnologies.it` Microsoft work account. Microsoft Graph checks the account email and confirms that the Microsoft tenant has verified the domain. Rivolo selects **AIT Assistant** automatically if you have no active custom provider. You can also select it in **Settings → AI assistant**.
+Open the corresponding AIT domain and connect OneDrive with your `@aitechnologies.it` Microsoft work account. Microsoft Graph checks the account email and confirms that the Microsoft tenant has verified the domain. Rivolo selects **AIT Assistant** automatically if you have no active custom provider. In **Settings → AI assistant**, you can enter any Responses API model ID available to the AIT OpenAI project. Leave the field blank to use the deployment default.
 
 When you ask AIT Assistant, the browser sends the prompt and relevant context from the open notebook to a same-origin Pages Function, which forwards it to OpenAI. Personal prompts require a first-use confirmation on that browser. The service uses a 15-minute encrypted HttpOnly session and rechecks the verified Microsoft identity when renewing it. It enforces a UTC daily limit of 50 requests per person and 500 per deployment. D1 stores usage counters and active request leases. The route requests `store: false` from OpenAI and sends `Cache-Control: no-store` to the browser. Direct AI providers continue to send requests from the browser using their own credentials.
 

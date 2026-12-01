@@ -805,7 +805,6 @@ export default function Settings() {
           provider={provider}
           aitAssistant={aitAssistant.model ? {
             defaultModel: aitAssistant.model,
-            models: aitAssistant.models,
             options: aitAssistantOptions,
             onSaveOptions: saveAitAssistantOptions,
             ready: Boolean(aitAssistant.expiresAt),

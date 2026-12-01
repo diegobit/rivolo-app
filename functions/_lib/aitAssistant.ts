@@ -1,11 +1,10 @@
 import { createTokenCookieHeader, jsonResponse, readStoredToken, type CookieConfig } from './tokenCookie'
 import { fetchOneDriveAccount } from './providerAccess'
-import { DEFAULT_AIT_ASSISTANT_MODEL, describeAitAssistantModel } from '../../src/lib/llm/aitAssistantModels'
+import { DEFAULT_AIT_ASSISTANT_MODEL, isValidAitModelId } from '../../src/lib/llm/aitAssistantModels'
 
 export type AitAssistantEnv = {
   AIT_OPENAI_API_KEY?: string
   AIT_OPENAI_MODEL?: string
-  AIT_OPENAI_MODELS?: string
   AIT_ASSISTANT_ORIGINS?: string
   AIT_ASSISTANT_EMAIL_DOMAIN?: string
   ONEDRIVE_TOKEN_ENCRYPTION_KEY?: string
@@ -27,9 +26,9 @@ export const aitAssistantConfig = (request: Request, env: AitAssistantEnv) => {
     name: 'rivolo_ait_assistant', path: '/api/ait-assistant',
     secret: `${encryptionKey}\nait-assistant-session-v2`, maxAgeSeconds: ASSISTANT_SESSION_SECONDS,
   }
-  const model = env.AIT_OPENAI_MODEL?.trim() || DEFAULT_AIT_ASSISTANT_MODEL
-  const models = [...new Set([model, ...split(env.AIT_OPENAI_MODELS)])].map(describeAitAssistantModel)
-  return { key, model, models, domain, cookie, db: env.MCP_DB, origin }
+  const configuredModel = env.AIT_OPENAI_MODEL?.trim()
+  const model = isValidAitModelId(configuredModel) ? configuredModel : DEFAULT_AIT_ASSISTANT_MODEL
+  return { key, model, domain, cookie, db: env.MCP_DB, origin }
 }
 
 type Config = NonNullable<ReturnType<typeof aitAssistantConfig>>

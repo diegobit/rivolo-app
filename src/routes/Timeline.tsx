@@ -569,9 +569,9 @@ export default function Timeline() {
     isProviderReady(llmProvider, llmProviderSettings, llmSecrets)) ? aitAssistant.model : null
   const activeLlmConfig = useMemo<ActiveLlmConfig>(() => {
     if (!managedModel) return resolveActiveLlmConfig(llmProvider, llmProviderSettings, llmSecrets)
-    const { model, thinking } = resolveAitAssistantOptions(managedModel, aitAssistant.models, aitAssistantOptions)
+    const { model, thinking } = resolveAitAssistantOptions(managedModel, aitAssistantOptions)
     return { provider: 'ait-assistant', model: model.id, reasoningEffort: thinking === 'default' ? undefined : thinking }
-  }, [managedModel, aitAssistant.models, aitAssistantOptions, llmProvider, llmProviderSettings, llmSecrets])
+  }, [managedModel, aitAssistantOptions, llmProvider, llmProviderSettings, llmSecrets])
   const loadSyncState = useSyncStore((state) => state.loadState)
   const syncStatus = useSyncStore((state) => state.status)
   const mode = useUIStore((state) => state.mode)

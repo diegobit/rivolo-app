@@ -158,7 +158,7 @@ export const normalizeProviderError = (
   }
 
   if (config.provider === 'ait-assistant' && status === 422) {
-    return 'AIT Assistant options changed. Check Model and Thinking in Settings, then try again.'
+    return 'Check the AIT Assistant model ID and thinking level in Settings, then try again.'
   }
 
   if (status === 429) {

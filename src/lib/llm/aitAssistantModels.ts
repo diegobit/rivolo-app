@@ -1,4 +1,8 @@
 export const DEFAULT_AIT_ASSISTANT_MODEL = 'gpt-6.1-terra'
+export const MAX_AIT_MODEL_ID_LENGTH = 256
+
+export const isValidAitModelId = (value: unknown): value is string =>
+  typeof value === 'string' && value.length <= MAX_AIT_MODEL_ID_LENGTH && /^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/.test(value)
 
 export const AIT_THINKING_LABELS = {
   default: 'Model default',
@@ -35,6 +39,10 @@ export const describeAitAssistantModel = (id: string): AitAssistantModel => ({
   ...(catalog.get(id) ?? { label: id, efforts: [] }),
 })
 
+// Older clients use this list to populate their model dropdown.
+export const legacyAitAssistantModels = (defaultModel: string) =>
+  [...new Set([defaultModel, ...catalog.keys()])].map(describeAitAssistantModel)
+
 export const supportsAitReasoningEffort = (
   model: AitAssistantModel, value: unknown,
 ): value is AitReasoningEffort => model.efforts.some((effort) => effort === value)
@@ -43,7 +51,7 @@ export const readAitAssistantOptions = (value: unknown): AitAssistantOptions => 
   const saved = value as { model?: unknown; thinking?: unknown } | null
   const thinking = saved?.thinking
   return {
-    model: typeof saved?.model === 'string' ? saved.model : null,
+    model: isValidAitModelId(saved?.model) ? saved.model : null,
     thinking: typeof thinking === 'string' && Object.hasOwn(AIT_THINKING_LABELS, thinking)
       ? thinking as AitThinking
       : 'default',
@@ -51,13 +59,11 @@ export const readAitAssistantOptions = (value: unknown): AitAssistantOptions => 
 }
 
 export const resolveAitAssistantOptions = (
-  defaultModel: string, models: readonly AitAssistantModel[], saved: AitAssistantOptions,
+  defaultModel: string, saved: AitAssistantOptions,
 ) => {
-  const selected = models.find(({ id }) => id === saved.model)
-  const model = selected ?? models.find(({ id }) => id === defaultModel) ?? describeAitAssistantModel(defaultModel)
+  const model = describeAitAssistantModel(saved.model ?? defaultModel)
   return {
     model,
     thinking: supportsAitReasoningEffort(model, saved.thinking) ? saved.thinking : 'default' as const,
-    modelUnavailable: Boolean(saved.model && saved.model !== defaultModel && !selected),
   }
 }
