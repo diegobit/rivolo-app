@@ -54,7 +54,7 @@ Settings → Appearance → App icon switches between Rivolo and Rivolo x AIT. I
 
 In the AIT build, the in-app branding follows the open workspace instead: Personal shows the Rivolo wordmark, and Team shows Rivolo × AIT with the AIT artwork on its badge. Team notes are shared, so a Team notebook connects to its cloud folder before anyone writes in it.
 
-### AIT Assistant
+### AIT OpenAI
 
 In Cloudflare Workers & Pages, open the `rivolo-app` Pages project and go to **Settings → Variables and Secrets**. Configure these values for Preview first, then for Production when promoting the feature.
 
@@ -70,9 +70,9 @@ Apply migration `0007_ait_assistant_usage.sql` to the environment’s `MCP_DB` b
 npx wrangler d1 migrations apply MCP_DB --remote --config wrangler.mcp.toml --env dev
 ```
 
-Open the corresponding AIT domain and connect OneDrive with your `@aitechnologies.it` Microsoft work account. Microsoft Graph checks the account email and confirms that the Microsoft tenant has verified the domain. Rivolo selects **AIT Assistant** automatically if you have no active custom provider. In **Settings → AI assistant**, you can enter any Responses API model ID available to the AIT OpenAI project. Leave the field blank to use the deployment default.
+Open the corresponding AIT domain and connect OneDrive with your `@aitechnologies.it` Microsoft work account. Microsoft Graph checks the account email and confirms that the Microsoft tenant has verified the domain. Rivolo selects **AIT OpenAI** automatically if you have no active custom provider. In **Settings → LLM Provider**, you can enter any Responses API model ID available to the AIT OpenAI project. Leave the field blank to use the deployment default.
 
-When you ask AIT Assistant, the browser sends the prompt and relevant context from the open notebook to a same-origin Pages Function, which forwards it to OpenAI. Personal prompts require a first-use confirmation on that browser. The service uses a 15-minute encrypted HttpOnly session and rechecks the verified Microsoft identity when renewing it. It enforces a UTC daily limit of 50 requests per person and 500 per deployment. D1 stores usage counters and active request leases. The route requests `store: false` from OpenAI and sends `Cache-Control: no-store` to the browser. Direct AI providers continue to send requests from the browser using their own credentials.
+When you ask AIT OpenAI, the browser sends the prompt and relevant context from the open notebook to a same-origin Pages Function, which forwards it to OpenAI. Personal prompts require a first-use confirmation on that browser. The service uses a 15-minute encrypted HttpOnly session and rechecks the verified Microsoft identity when renewing it. It enforces a UTC daily limit of 50 requests per person and 500 per deployment. D1 stores usage counters and active request leases. The route requests `store: false` from OpenAI and sends `Cache-Control: no-store` to the browser. Direct AI providers continue to send requests from the browser using their own credentials.
 
 This fork’s `.env.production` defaults production builds to AIT, so the initial HTML contains the company title, manifest, and home-screen icon before JavaScript runs. An explicit `VITE_APP_IDENTITY=rivolo` in the build environment produces a Rivolo build. To preview the company build locally:
 

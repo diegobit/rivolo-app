@@ -6,7 +6,7 @@ import { describeAitAssistantModel, isValidAitModelId, supportsAitReasoningEffor
 export const onRequestPost: PagesFunction<AitAssistantEnv> = async (context) => {
   const { request, env } = context
   const config = aitAssistantConfig(request, env)
-  if (!config) return assistantError(404, 'AIT Assistant is unavailable on this deployment.')
+  if (!config) return assistantError(404, 'AIT OpenAI is unavailable on this deployment.')
   if (validateMutationRequest(request, [])) return assistantError(403, 'Origin is not allowed.')
   const session = await readAssistantSession(request, config)
   if (!session) return assistantError(401, 'Connect OneDrive with your AIT work email.')
@@ -17,13 +17,13 @@ export const onRequestPost: PagesFunction<AitAssistantEnv> = async (context) => 
   const model = describeAitAssistantModel(modelId)
   const effort = input.reasoningEffort
   if (effort !== undefined && !supportsAitReasoningEffort(model, effort)) {
-    return assistantError(422, 'That thinking level is unavailable for the selected AIT Assistant model.')
+    return assistantError(422, 'That thinking level is unavailable for the selected AIT OpenAI model.')
   }
   const release = await reserveAssistantRequest(config.db, session.id).catch((error: unknown) => {
-    console.error('AIT Assistant could not reserve quota', error)
+    console.error('AIT OpenAI could not reserve quota', error)
   })
-  if (release === undefined) return assistantError(503, 'AIT Assistant is temporarily unavailable.')
-  if (!release) return assistantError(429, 'AIT Assistant is busy or has reached its daily limit.')
+  if (release === undefined) return assistantError(503, 'AIT OpenAI is temporarily unavailable.')
+  if (!release) return assistantError(429, 'AIT OpenAI is busy or has reached its daily limit.')
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(ASSISTANT_REQUEST_MS)])
   try {
     const upstream = await fetch('https://api.openai.com/v1/responses', {
@@ -55,6 +55,6 @@ export const onRequestPost: PagesFunction<AitAssistantEnv> = async (context) => 
     } })
   } catch {
     await release().catch(() => undefined)
-    return assistantError(signal.aborted ? 408 : 502, 'AIT Assistant could not complete the request.')
+    return assistantError(signal.aborted ? 408 : 502, 'AIT OpenAI could not complete the request.')
   }
 }

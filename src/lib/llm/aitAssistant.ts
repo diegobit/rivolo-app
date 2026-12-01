@@ -89,7 +89,7 @@ export const approvePersonalAitContext = () => {
   try {
     if (localStorage.getItem(key) === 'approved') return true
   } catch { /* Continue with a prompt if storage is unavailable. */ }
-  if (!window.confirm('AIT Assistant sends your prompt and relevant Personal notes through AIT’s service to OpenAI. Send this chat to AIT Assistant?')) return false
+  if (!window.confirm('AIT OpenAI sends your prompt and relevant Personal notes through AIT’s service to OpenAI. Send this chat to AIT OpenAI?')) return false
   try { localStorage.setItem(key, 'approved') } catch { /* This confirmation still applies to the current send. */ }
   return true
 }

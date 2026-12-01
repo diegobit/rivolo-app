@@ -49,7 +49,7 @@ export default function Privacy() {
             credential needed to authenticate with that provider; Anthropic requests also use Anthropic's required
             direct-browser access opt-in header.
           </p>
-          <p>When you use AIT Assistant, AIT’s Cloudflare service sends your prompt and relevant notes context to OpenAI.
+          <p>When you use AIT OpenAI, AIT’s Cloudflare service sends your prompt and relevant notes context to OpenAI.
             The service verifies your Microsoft account and records daily request counts to enforce usage limits.
             Rivolo asks before sending Personal context the first time on this browser.</p>
           <p>

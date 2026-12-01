@@ -194,18 +194,7 @@ export default function WorkspacesSection({ children, refreshKey, teamSetup, ope
                     <p className="text-sm text-slate-600">Personal notes stay on this device until you connect cloud sync.</p>
                   )}
                   {role === 'team' && teamSetup}
-                  {role === 'team' && teamSetup ? (
-                    // OneDrive is Team's way in; the rest stays one tap away.
-                    <details className="group">
-                      <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 rounded-xl px-1 text-sm font-medium text-slate-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[rgb(var(--theme-accent-rgb)/0.42)] [&::-webkit-details-marker]:hidden">
-                        Other options: Dropbox, Google Drive
-                        <svg className="h-4 w-4 shrink-0 text-slate-400 transition-transform group-open:rotate-180" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
-                          <path fillRule="evenodd" d="M5.23 7.21a.75.75 0 0 1 1.06.02L10 11.06l3.71-3.83a.75.75 0 1 1 1.08 1.04l-4.25 4.39a.75.75 0 0 1-1.08 0L5.21 8.27a.75.75 0 0 1 .02-1.06Z" clipRule="evenodd" />
-                        </svg>
-                      </summary>
-                      <div className="pt-1">{children}</div>
-                    </details>
-                  ) : children}
+                  {children}
                   {role === 'personal' && (
                     <>
                       <PersonalPalette

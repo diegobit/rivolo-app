@@ -69,6 +69,7 @@ test('provider activation survives immediate navigation and reaches its configur
   try {
     await startToday(page, origin)
     await openSettings(page)
+    await page.getByRole('button', { name: 'Advanced', exact: true }).click()
     await page.getByRole('button', { name: /OpenAI-compatible/ }).click()
     await page.getByLabel('Base URL', { exact: true }).fill(endpoint.url)
     await page.getByLabel('Base URL', { exact: true }).press('Enter')

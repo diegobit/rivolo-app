@@ -40,6 +40,7 @@ const TEAM_SYNC_NOTICE: SetupNotice = {
 
 type GetSetupNoticesOptions = {
   aiNeedsSetup: boolean
+  aiSetup?: 'onedrive' | 'advanced'
   syncNeedsSetup: boolean
   dismissed: DismissedSetupNotices
   syncNotice?: 'default' | 'team'
@@ -47,12 +48,18 @@ type GetSetupNoticesOptions = {
 
 export const getSetupNotices = ({
   aiNeedsSetup,
+  aiSetup,
   syncNeedsSetup,
   dismissed,
   syncNotice = 'default',
 }: GetSetupNoticesOptions): SetupNotice[] => {
   const notices: SetupNotice[] = []
-  if (aiNeedsSetup && !dismissed.ai) notices.push(SETUP_NOTICES.ai)
+  if (aiNeedsSetup && !dismissed.ai) {
+    const notice = SETUP_NOTICES.ai
+    const description = aiSetup === 'onedrive' ? 'Connect OneDrive with your AIT work email to use AIT OpenAI.'
+      : aiSetup === 'advanced' ? 'Open Advanced to configure an LLM provider.' : notice.description
+    notices.push({ ...notice, description })
+  }
   if (syncNeedsSetup && !dismissed.sync) notices.push(syncNotice === 'team' ? TEAM_SYNC_NOTICE : SETUP_NOTICES.sync)
   return notices
 }
