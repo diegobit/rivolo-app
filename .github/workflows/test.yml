@@ -15,13 +15,22 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: npm ci
-      - run: npx playwright install --with-deps chromium webkit
-      - run: npm run lint
-      - run: npm test
-      - run: npm run build
-      - run: npm run test:e2e:built
-      - run: npm run test:mcp-runtime
+      - name: Install npm dependencies
+        id: npm-dependencies
+        run: npm ci
+      - name: Lint
+        run: npm run lint
+      - name: Run Vitest contracts
+        run: npm test
+      - name: Build the app
+        run: npm run build
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium webkit
+      - name: Run Playwright journeys
+        run: npm run test:e2e:built
+      - name: Verify the MCP runtime
+        if: ${{ !cancelled() && steps.npm-dependencies.outcome == 'success' }}
+        run: npm run test:mcp-runtime
       - uses: actions/upload-artifact@v4
         if: always()
         with:

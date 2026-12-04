@@ -69,14 +69,19 @@ describe('tab sync coordinator', () => {
     })
   })
 
-  it('releases the pagehide lease idempotently', async () => {
+  it('only releases its own lease and can release it twice', async () => {
     const tab = await loadTab('tab-a')
     tab.startPrimaryTabCoordinator()
     expect(tab.isPrimaryTab()).toBe(true)
 
-    tab.releasePrimaryTabForPageHide()
-    tab.releasePrimaryTabForPageHide()
+    const other = await loadTab('tab-b')
+    other.releasePrimaryTab()
+    expect(tab.isPrimaryTab()).toBe(true)
+
+    tab.releasePrimaryTab()
+    tab.releasePrimaryTab()
     expect(localStorage.getItem(PRIMARY_LEASE_KEY)).toBeNull()
+    expect(other.claimPrimaryTab()).toBe(true)
   })
 
   it('marks a loaded snapshot stale when another tab persists', async () => {

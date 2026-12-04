@@ -12,7 +12,7 @@ const origin = `https://127.0.0.1:${port}`
 const certificateDir = mkdtempSync(join(tmpdir(), 'rivolo-browser-tls-'))
 execFileSync('openssl', ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=127.0.0.1', '-keyout', join(certificateDir, 'key.pem'), '-out', join(certificateDir, 'cert.pem')], { stdio: 'ignore' })
 const fixtures = new Map()
-const ssr = await createServer({ server: { middlewareMode: true }, appType: 'custom' })
+const ssr = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
 const { SqliteD1, closeTestDatabases } = await ssr.ssrLoadModule('/src/test/helpers/d1.ts')
 const key = randomBytes(32).toString('base64')
 const envFor = db => ({
