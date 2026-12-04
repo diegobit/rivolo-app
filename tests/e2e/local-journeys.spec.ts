@@ -271,8 +271,8 @@ test('J3: import, export, malformed import, and reopen preserve actual notes', a
   )
   await settings(page)
   const input = page.locator('input[type="file"]')
-  const markdown = '<!-- day:2024-01-03 -->\nJanuary 3\n---\n\nArchive café 100%\n[ ] keep me\n' +
-    Array.from({ length: 150 }, (_, index) => `Archive line ${index}\n`).join('')
+  const archiveNote = 'Archive café 100%\n[ ] keep me'
+  const markdown = '<!-- day:2024-01-03 -->\nJanuary 3\n---\n\n' + archiveNote + '\n'
   await input.setInputFiles({ name: 'archive.md', mimeType: 'text/markdown', buffer: Buffer.from(markdown) })
   await expect(page.getByText(/Imported 1 day/)).toBeVisible()
   const downloadPromise = page.waitForEvent('download')
@@ -289,15 +289,38 @@ test('J3: import, export, malformed import, and reopen preserve actual notes', a
   await page.goto('/')
   await page.reload()
   await waitForPersistedContent(page, ({ days }) =>
-    days.some(({ day_id, content_md }) => day_id === todayDayId && content_md === todayNote),
+    days.some(({ day_id, content_md }) => day_id === todayDayId && content_md === todayNote) &&
+    days.some(({ day_id, content_md }) => day_id === '2024-01-03' && content_md.trim() === archiveNote),
   )
   await expect(page.getByText('Archive café 100%', { exact: false }).first()).toBeVisible()
+})
+
+test('Scroll to Today stays reachable in the timeline and mobile search', async ({ page }) => {
+  await start(page)
+  const todayCard = page.locator('[data-scroll-target="today"]')
+  const todayText = 'Anchor fixture for today'
+  await note(page).fill(todayText)
+  await settings(page)
+  const archive = Array.from({ length: 24 }, (_, index) => {
+    const day = String(index + 1).padStart(2, '0')
+    const body = Array.from({ length: 15 }, (_, line) => 'Anchor fixture day ' + day + ', line ' + (line + 1))
+    return ['<!-- day:2024-01-' + day + ' -->', 'January ' + (index + 1), '---', '', ...body, ''].join('\n')
+  }).join('\n')
+  await page.locator('input[type="file"]').setInputFiles({
+    name: 'timeline.md', mimeType: 'text/markdown', buffer: Buffer.from(archive),
+  })
+  await expect(page.getByText(/Imported 24 day/)).toBeVisible()
+  await page.goto('/')
+  await expect(todayCard).toContainText(todayText)
+  await expect(page.getByText('Anchor fixture day 24, line 1', { exact: true })).toBeVisible()
+
   const returnToToday = page.getByRole('button', { name: 'Scroll to Today', exact: true })
   const checkReturnGeometry = async () => {
-    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
-    await expect.poll(() => todayCard.evaluate(element =>
-      element.getBoundingClientRect().bottom < 0,
-    )).toBe(true)
+    await expect.poll(() => todayCard.evaluate(element => {
+      // The timeline can grow as its notes come into view.
+      window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' })
+      return element.getBoundingClientRect().bottom <= 0
+    })).toBe(true)
     await insideViewport(page, returnToToday, mobile(page) ? 44 : 40)
     const button = await returnToToday.boundingBox()
     const icon = await returnToToday.locator('img').boundingBox()
@@ -321,13 +344,12 @@ test('J3: import, export, malformed import, and reopen preserve actual notes', a
     return bounds.top >= -1 && bounds.top < window.innerHeight / 2
   })).toBe(true)
   if (mobile(page)) {
-    await search(page, 'Archive')
-    // Both notes also exist in the unfiltered timeline. Wait for the actual
-    // search response before scrolling the newly rendered results.
-    await expect(page.getByRole('status')).toHaveText('2 days')
-    await expect(page.getByText(todayNote, { exact: false }).first()).toBeVisible()
-    await expect(page.getByText('Archive café 100%', { exact: false }).first()).toBeVisible()
+    await search(page, 'Anchor fixture')
+    await expect(page.getByRole('status')).toHaveText('25 days')
+    await expect(todayCard).toContainText(todayText)
     await checkReturnGeometry()
+    await returnToToday.tap()
+    await expect(todayCard).toBeInViewport()
   }
 })
 

@@ -22,7 +22,7 @@ vi.mock('../lib/tabSyncCoordinator', () => ({
     lifecycle.calls.push('claim')
     return null
   }),
-  releasePrimaryTabForPageHide: vi.fn(() => {
+  releasePrimaryTab: vi.fn(() => {
     lifecycle.calls.push('release')
   }),
 }))
