@@ -89,6 +89,47 @@ export const getWorkspaceStorage = (workspaceId: string): WorkspaceStorage => {
   return storage
 }
 
+// Appearance and assistant settings are app-wide, stored in the first
+// workspace's settings table so they never change with the Timeline.
+export const appSettingsHostId = (registry?: WorkspaceRegistry | null) => {
+  const current = registry === undefined ? useWorkspaceStore.getState().registry : registry
+  return current?.workspaces[0]?.id ?? LEGACY_WORKSPACE_ID
+}
+
+export const getAppSettingsStorage = () => getWorkspaceStorage(appSettingsHostId()).settings
+
+// Provider and sync bindings stay with their own workspace; everything else
+// (appearance, assistant, setup reminders) follows the app-settings host.
+const SYNC_SETTING_PREFIXES = [
+  'sync.',
+  'dropbox.',
+  'google_drive.',
+  'google-drive.',
+  'daily_sync.',
+  'daily-sync.',
+  'onedrive.',
+] as const
+
+export const isAppWideSetting = (key: string) =>
+  !SYNC_SETTING_PREFIXES.some((prefix) => key.startsWith(prefix))
+
+const copyAppWideSettings = async (fromId: string, toId: string) => {
+  if (fromId === toId) return
+  const source = getWorkspaceStorage(fromId).settings
+  const target = getWorkspaceStorage(toId).settings
+  const entries = (await source.listSettings()).filter(([key]) => isAppWideSetting(key))
+  await target.setSettings(entries)
+}
+
+const reloadSettingsStore = async () => {
+  try {
+    const { useSettingsStore } = await import('../store/useSettingsStore')
+    await useSettingsStore.getState().loadSettings()
+  } catch (error) {
+    console.error('[Workspaces] settings reload failed', { error })
+  }
+}
+
 const VIEW_STORAGE_KEY = 'rivolo.workspace.view'
 // The writable notebook behind All, so a reload keeps Settings on it.
 const ACTIVE_STORAGE_KEY = 'rivolo.workspace.activeId'
@@ -268,9 +309,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     },
 
     reorderWorkspaces: async (orderedIds) => {
-      requireReady(get())
+      const before = requireReady(get())
+      const previousHost = appSettingsHostId(before)
+      const nextHost = orderedIds[0] ?? previousHost
+      if (nextHost !== previousHost) await copyAppWideSettings(previousHost, nextHost)
       const registry = await reorderCustomWorkspaces(orderedIds)
       set({ registry })
+      if (nextHost !== previousHost) await reloadSettingsStore()
     },
 
     deleteWorkspace: async (id) => {
@@ -282,6 +327,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
 
       const wasActive = activeId === id
       const wasShown = view === id || view === 'all' || wasActive
+      const wasAppSettingsHost = appSettingsHostId(registry) === id
+      const survivor = registry.workspaces.find((workspace) => workspace.id !== id)
+      if (wasAppSettingsHost && survivor) await copyAppWideSettings(id, survivor.id)
 
       if (wasActive) await runWorkspaceLeaveHooks(id)
 
@@ -346,6 +394,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       writeTabView(nextView, nextActive)
       set({ registry: remaining, view: nextView, activeId: nextActive, switching: false, error: null })
       if (wasShown) emitWorkspaceSyncCompleted(id)
+      if (wasAppSettingsHost) await reloadSettingsStore()
     },
   }
 })
@@ -404,8 +453,10 @@ export const openWorkspaceForCallback = async (workspaceId: string) => {
 export const settingsPathForCallback = async (workspaceId: string) => {
   await useWorkspaceStore.getState().initialize()
   const { registry, status } = useWorkspaceStore.getState()
-  const exists = status === 'ready' && Boolean(findWorkspace(registry, workspaceId))
-  return exists ? `/settings?workspace=${encodeURIComponent(workspaceId)}#settings-sync` : '/settings#settings-sync'
+  const workspace = status === 'ready' ? findWorkspace(registry, workspaceId) : null
+  return workspace
+    ? `/settings?tab=workspaces&workspace=${encodeURIComponent(workspace.key)}#settings-sync`
+    : '/settings?tab=workspaces#settings-sync'
 }
 
 // Provider sign-ins are stored per workspace slot; disconnecting a notebook

@@ -32,7 +32,7 @@ test('a lost sign-in warns on the Timeline until the provider reconnects', async
   const warning = await openAttention(page, isMobile)
   await expect(warning).toBeVisible()
   await expect(warning).toContainText('Sign in to Dropbox again to sync. Until then, notes stay on this device.')
-  await expect(warning).toHaveAttribute('href', '/settings?syncProvider=dropbox#settings-sync')
+  await expect(warning).toHaveAttribute('href', '/settings?tab=workspaces&syncProvider=dropbox#settings-sync')
   if (isMobile) {
     // Neither direction runs without a sign-in, so the warning takes their place.
     await expect(page.getByRole('button', { name: /^Pull,/ })).toHaveCount(0)
@@ -45,6 +45,6 @@ test('a lost sign-in warns on the Timeline until the provider reconnects', async
   await expect(await openAttention(page, isMobile)).toBeVisible()
 
   await warning.click()
-  await expect(page).toHaveURL(/\/settings\?syncProvider=dropbox#settings-sync$/)
+  await expect(page).toHaveURL(/\/settings\?tab=workspaces&syncProvider=dropbox#settings-sync$/)
   await expect(page.getByRole('button', { name: 'Connect Dropbox', exact: true })).toBeVisible()
 })

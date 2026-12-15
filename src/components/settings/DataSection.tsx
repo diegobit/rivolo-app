@@ -1,12 +1,9 @@
 import { useEffect, useState } from 'react'
-import {
-  importMarkdownToDb,
-  listRollbackBackups,
-  type ImportRollbackBackup,
-} from '../../lib/importExport'
+import type { ImportRollbackBackup } from '../../lib/importExport'
 import { claimPrimaryTabForSync } from '../../lib/tabSyncCoordinator'
 import { buttonPrimary, buttonSecondary } from '../../lib/ui'
 import type { SyncProviderId } from '../../lib/syncState'
+import { getWorkspaceStorage } from '../../lib/workspaceRuntime'
 import AccordionRow from './AccordionRow'
 
 export type CloudVersionHistory = {
@@ -16,12 +13,17 @@ export type CloudVersionHistory = {
 }
 
 type DataSectionProps = {
+  // The notebook whose backups this panel lists and restores; Settings
+  // remounts the panel for another notebook.
+  workspaceId: string
   exportFileName: string
   importStatus: string | null
   onImport: (event: React.ChangeEvent<HTMLInputElement>) => void | Promise<void>
   onExport: () => void | Promise<void>
   onRestored: () => Promise<void> | void
   cloudHistory?: CloudVersionHistory | null
+  // Name the affected notebook in the restore confirmation.
+  targetName?: string | null
 }
 
 const formatBackupTime = (timestamp: number) => {
@@ -33,25 +35,31 @@ const formatBackupTime = (timestamp: number) => {
 }
 
 export default function DataSection({
+  workspaceId,
   exportFileName,
   importStatus,
   onImport,
   onExport,
   onRestored,
   cloudHistory,
+  targetName = null,
 }: DataSectionProps) {
   const [backups, setBackups] = useState<ImportRollbackBackup[]>([])
   const [status, setStatus] = useState<string | null>(null)
   const [restoring, setRestoring] = useState(false)
   const [backupsOpen, setBackupsOpen] = useState(false)
 
-  const loadBackups = async () => {
-    setBackups(await listRollbackBackups())
-  }
-
   useEffect(() => {
-    void loadBackups()
-  }, [])
+    let cancelled = false
+    void getWorkspaceStorage(workspaceId).backups.listRollbackBackups().then((loaded) => {
+      if (!cancelled) setBackups(loaded)
+    })
+    return () => { cancelled = true }
+  }, [workspaceId])
+
+  const loadBackups = async () => {
+    setBackups(await getWorkspaceStorage(workspaceId).backups.listRollbackBackups())
+  }
 
   const handleRestore = async (backup: ImportRollbackBackup) => {
     setStatus(null)
@@ -62,13 +70,13 @@ export default function DataSection({
     }
 
     const confirmed = window.confirm(
-      `Replace current notes with the backup from ${formatBackupTime(backup.createdAt)} (${backup.dayCount} day(s))? A backup of the current notes is saved first.`,
+      `Replace ${targetName ? `the ${targetName} notes` : 'current notes'} with the backup from ${formatBackupTime(backup.createdAt)} (${backup.dayCount} day(s))? A backup of the current notes is saved first.`,
     )
     if (!confirmed) return
 
     setRestoring(true)
     try {
-      await importMarkdownToDb(backup.contentMd, {
+      await getWorkspaceStorage(workspaceId).importer.importMarkdownToDb(backup.contentMd, {
         replace: true,
         markDirty: true,
         allowUnsafeImport: true,
@@ -86,15 +94,15 @@ export default function DataSection({
   const showBackupTools = backups.length > 0 || Boolean(cloudHistory)
 
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
-      <h2 className="text-lg font-bold text-slate-700">Data</h2>
+    <section className="settings-card">
+      <h2 className="settings-title">Data</h2>
       <p className="mt-1 text-xs text-slate-500">
         Import or export Rivolo Markdown (.md) files. Each entry/day must start with &lt;!-- day:YYYY-MM-DD --&gt;.
       </p>
 
       <div className="mt-4 grid gap-3 sm:grid-cols-2">
         <label
-          className={`${buttonSecondary} flex cursor-pointer items-center justify-center text-center`}
+          className={`${buttonSecondary} flex min-h-11 cursor-pointer items-center justify-center text-center has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-[var(--theme-accent-text)] has-[:focus-visible]:ring-offset-2 has-[:focus-visible]:ring-offset-[var(--theme-surface)]`}
         >
           <span>Import Markdown (.md)</span>
           <input
@@ -105,7 +113,7 @@ export default function DataSection({
           />
         </label>
         <button
-          className={`${buttonPrimary} flex min-w-0 items-center justify-center overflow-hidden`}
+          className={`${buttonPrimary} flex min-h-11 min-w-0 items-center justify-center overflow-hidden`}
           type="button"
           onClick={onExport}
           title={`Export ${exportFileName}`}

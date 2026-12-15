@@ -9,15 +9,30 @@ const syncActions = vi.hoisted(() => ({
   blockedPushMessage: vi.fn((reason: string) => `blocked: ${reason}`),
 }))
 
+const workspace = vi.hoisted(() => {
+  const providers = {
+    dropboxAuth: { startDropboxAuth: vi.fn() },
+    googleDriveAuth: { startGoogleDriveAuth: vi.fn() },
+    sync: { setActiveProviderId: vi.fn(), disconnectProvider: vi.fn() },
+  }
+  return {
+    providers,
+    getActiveWorkspaceId: vi.fn(() => 'legacy'),
+    getWorkspaceProviders: vi.fn(() => providers),
+    isActiveWorkspace: vi.fn((id: string) => id === 'legacy'),
+    isProviderAccountSharedWithOtherWorkspace: vi.fn(async () => false),
+  }
+})
+
 vi.mock('../../store/syncActions', () => syncActions)
-vi.mock('../../lib/dropbox', () => ({ startDropboxAuth: vi.fn() }))
+vi.mock('../../lib/workspaceRuntime', () => workspace)
 vi.mock('../../lib/googleDriveAuth', () => ({
   prepareGoogleDriveAuth: vi.fn(),
   startGoogleDriveAuth: vi.fn(),
 }))
 vi.mock('../../lib/sync', () => ({ disconnectProvider: vi.fn() }))
 
-const setupActions = (localDirty: boolean) => {
+const setupActions = (localDirty: boolean, workspaceId?: string) => {
   const setStatus = vi.fn()
   const loadProviderStates = vi.fn(async () => undefined)
   const loadSyncState = vi.fn(async () => undefined)
@@ -25,6 +40,7 @@ const setupActions = (localDirty: boolean) => {
   const { result, rerender } = renderHook(
     ({ provider }: { provider: SyncProviderId }) =>
       useSyncProviderActions({
+        workspaceId,
         provider,
         activeProvider: provider,
         connected: true,
@@ -85,6 +101,8 @@ describe('useSyncProviderActions', () => {
     expect(syncActions.pullFromSyncAndRefresh).toHaveBeenCalledExactlyOnceWith({
       force: false,
       allowUnsafeImport: false,
+      workspaceId: 'legacy',
+      quiet: false,
     })
     expect(setStatus).toHaveBeenLastCalledWith(
       'Import blocked: it would delete 2 local day(s). Use “Force pull (overwrite local)” to replace local notes anyway — a rollback backup is saved first.',
@@ -224,6 +242,8 @@ describe('useSyncProviderActions', () => {
     expect(syncActions.pullFromSyncAndRefresh).toHaveBeenCalledExactlyOnceWith({
       force: true,
       allowUnsafeImport: true,
+      workspaceId: 'legacy',
+      quiet: false,
     })
     expect(loadProviderStates).toHaveBeenCalledOnce()
     expect(setStatus).toHaveBeenLastCalledWith('Pulled and imported.')
@@ -237,6 +257,8 @@ describe('useSyncProviderActions', () => {
     expect(syncActions.pullFromSyncAndRefresh).toHaveBeenCalledExactlyOnceWith({
       force: true,
       allowUnsafeImport: true,
+      workspaceId: 'legacy',
+      quiet: false,
     })
     expect(setStatus).toHaveBeenLastCalledWith('Pulled and imported.')
   })
@@ -255,6 +277,23 @@ describe('useSyncProviderActions', () => {
     await act(() => clean.result.current.handlePush(true))
 
     expect(confirm).not.toHaveBeenCalled()
+  })
+
+  it('runs pull and push for the explicit hidden workspace quietly', async () => {
+    const { result } = setupActions(false, 'work')
+    workspace.isActiveWorkspace.mockImplementation((id: string) => id === 'legacy')
+
+    await act(() => result.current.handleForcePull())
+    expect(syncActions.pullFromSyncAndRefresh).toHaveBeenLastCalledWith({
+      force: true,
+      allowUnsafeImport: true,
+      workspaceId: 'work',
+      quiet: true,
+    })
+
+    syncActions.pushToSyncAndRefresh.mockResolvedValueOnce({ status: 'clean' })
+    await act(() => result.current.handlePush())
+    expect(syncActions.pushToSyncAndRefresh).toHaveBeenLastCalledWith(false, 'work', { quiet: true })
   })
 
   it('blocks manual pull when another tab owns the primary lease', async () => {

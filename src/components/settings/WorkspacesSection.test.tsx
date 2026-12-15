@@ -1,0 +1,293 @@
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import type { ReactNode } from 'react'
+import { MemoryRouter, useLocation } from 'react-router-dom'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { useWorkspaceStore } from '../../lib/workspaceRuntime'
+import type { WorkspaceRecord } from '../../lib/workspaceRegistry'
+import WorkspacesSection from './WorkspacesSection'
+
+const workspaceProviders = vi.hoisted(() => ({
+  getWorkspaceProviders: vi.fn(),
+}))
+
+vi.mock('../../lib/workspaceProviders', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../lib/workspaceProviders')>()
+  return {
+    ...actual,
+    getWorkspaceProviders: workspaceProviders.getWorkspaceProviders,
+  }
+})
+
+const personal: WorkspaceRecord = {
+  id: 'legacy',
+  key: 'personal',
+  name: 'Personal',
+  color: 'blue',
+  icon: 'book',
+  createdAt: 0,
+}
+
+const work: WorkspaceRecord = {
+  id: 'work-id',
+  key: 'work',
+  name: 'Work',
+  color: 'green',
+  icon: 'briefcase',
+  createdAt: 1,
+}
+
+type FakeProvider = {
+  sync: {
+    getActiveProviderId: ReturnType<typeof vi.fn>
+    getActiveProviderStatus: ReturnType<typeof vi.fn>
+  }
+}
+
+const makeProvider = (
+  provider: 'dropbox' | 'google-drive' | null,
+  options: { connected?: boolean; lastSyncAt?: number | null } = {},
+): FakeProvider => ({
+  sync: {
+    getActiveProviderId: vi.fn(async () => provider),
+    getActiveProviderStatus: vi.fn(async () => ({
+      connected: provider === null ? false : options.connected ?? true,
+      lastSyncAt: options.lastSyncAt ?? null,
+      targetName: provider ? '/inbox.md' : null,
+      localDirty: false,
+    })),
+  },
+})
+
+const createWorkspace = vi.fn()
+const updateWorkspace = vi.fn()
+const reorderWorkspaces = vi.fn()
+const deleteWorkspace = vi.fn()
+
+const registryOf = (workspaces: WorkspaceRecord[]) => ({ version: 2 as const, workspaces })
+
+const setWorkspaces = (workspaces: WorkspaceRecord[]) => {
+  useWorkspaceStore.setState({ registry: registryOf(workspaces) })
+}
+
+function Harness({ children }: { children?: ReactNode }) {
+  const location = useLocation()
+  const registry = useWorkspaceStore((state) => state.registry)
+  const key = new URLSearchParams(location.search).get('workspace')
+  const selected = registry?.workspaces.find((workspace) => workspace.key === key)?.id ??
+    registry?.workspaces[0]?.id ?? null
+  return (
+    <>
+      <output data-testid="location">{location.search}{location.hash}</output>
+      <WorkspacesSection selectedWorkspaceId={selected} refreshKey="0">
+        {children}
+      </WorkspacesSection>
+    </>
+  )
+}
+
+const renderSection = (initialEntry = '/settings?tab=workspaces', children?: ReactNode) =>
+  render(
+    <MemoryRouter initialEntries={[initialEntry]}>
+      <Harness>{children}</Harness>
+    </MemoryRouter>,
+  )
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  workspaceProviders.getWorkspaceProviders.mockImplementation((workspaceId: string) =>
+    workspaceId === work.id
+      ? makeProvider('google-drive', { connected: false })
+      : makeProvider(null))
+
+  createWorkspace.mockImplementation(async (input: { name: string; color: string; icon: string }) => {
+    const created: WorkspaceRecord = {
+      id: 'new-workspace',
+      key: input.name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'workspace',
+      name: input.name.trim(),
+      color: input.color as WorkspaceRecord['color'],
+      icon: input.icon as WorkspaceRecord['icon'],
+      createdAt: 2,
+    }
+    setWorkspaces([...(useWorkspaceStore.getState().registry?.workspaces ?? []), created])
+    return created
+  })
+  updateWorkspace.mockImplementation(async (id: string, patch: Partial<WorkspaceRecord>) => {
+    const registry = useWorkspaceStore.getState().registry!
+    const workspaces = registry.workspaces.map((workspace) =>
+      workspace.id === id ? { ...workspace, ...patch } : workspace)
+    setWorkspaces(workspaces)
+    return workspaces.find((workspace) => workspace.id === id)!
+  })
+  reorderWorkspaces.mockImplementation(async (orderedIds: string[]) => {
+    const registry = useWorkspaceStore.getState().registry!
+    const byId = new Map(registry.workspaces.map((workspace) => [workspace.id, workspace]))
+    setWorkspaces(orderedIds.map((id) => byId.get(id)!))
+  })
+  deleteWorkspace.mockImplementation(async (id: string) => {
+    const registry = useWorkspaceStore.getState().registry!
+    setWorkspaces(registry.workspaces.filter((workspace) => workspace.id !== id))
+  })
+
+  useWorkspaceStore.setState({
+    status: 'ready',
+    registry: registryOf([personal]),
+    view: 'legacy',
+    activeId: 'legacy',
+    switching: false,
+    error: null,
+    createWorkspace,
+    updateWorkspace,
+    reorderWorkspaces,
+    deleteWorkspace,
+  })
+})
+
+describe('WorkspacesSection', () => {
+  it('adds a second workspace from the inline form and selects it for setup', async () => {
+    const user = userEvent.setup()
+    renderSection('/settings?tab=workspaces')
+
+    expect(await screen.findByText('On this device only')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: 'Add workspace' }))
+
+    const nameInput = screen.getByLabelText('Name')
+    expect(nameInput).toHaveAttribute('placeholder', 'Work')
+    expect(screen.getByText('Green · Person')).toBeVisible()
+    await user.type(nameInput, 'Work')
+    await user.click(screen.getByRole('button', { name: 'Create workspace' }))
+
+    await waitFor(() => {
+      expect(createWorkspace).toHaveBeenCalledExactlyOnceWith({
+        name: 'Work',
+        color: 'green',
+        icon: 'person',
+      })
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent('tab=workspaces&workspace=work')
+    })
+    expect(screen.getByRole('heading', { name: 'Work' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Add workspace' })).not.toBeInTheDocument()
+  })
+
+  it('hides Add workspace once two workspaces exist', async () => {
+    setWorkspaces([personal, work])
+    renderSection('/settings?tab=workspaces&workspace=personal')
+
+    expect(await screen.findByRole('link', { name: /Personal/ })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Add workspace' })).not.toBeInTheDocument()
+  })
+
+  it('edits name, color and icon inline with friendly validation', async () => {
+    const user = userEvent.setup()
+    renderSection('/settings?tab=workspaces&workspace=personal')
+
+    await user.click(screen.getByRole('button', { name: 'Customize Personal' }))
+    const nameInput = screen.getByLabelText('Name')
+    expect(nameInput).toHaveValue('Personal')
+    expect(screen.getByRole('radio', { name: 'Blue' })).toBeChecked()
+    expect(screen.getByRole('radio', { name: 'Book' })).toBeChecked()
+
+    await user.clear(nameInput)
+    await user.tab()
+    expect(await screen.findByText('Enter a workspace name.')).toBeVisible()
+    expect(updateWorkspace).not.toHaveBeenCalled()
+
+    await user.type(nameInput, 'Studio')
+    await user.tab()
+    await waitFor(() => {
+      expect(updateWorkspace).toHaveBeenCalledWith('legacy', { name: 'Studio' })
+    })
+    expect(screen.getByRole('link', { name: /Studio/ })).toBeVisible()
+
+    await user.click(screen.getByRole('radio', { name: 'Purple' }))
+    await waitFor(() => {
+      expect(updateWorkspace).toHaveBeenLastCalledWith('legacy', { color: 'purple' })
+    })
+    expect(screen.getByRole('radio', { name: 'Purple' })).toBeChecked()
+
+    await user.click(screen.getByRole('radio', { name: 'Compass' }))
+    await waitFor(() => {
+      expect(updateWorkspace).toHaveBeenLastCalledWith('legacy', { icon: 'compass' })
+    })
+    expect(screen.getByRole('radio', { name: 'Compass' })).toBeChecked()
+  })
+
+  it('reorders the two workspaces with move buttons', async () => {
+    const user = userEvent.setup()
+    setWorkspaces([personal, work])
+    renderSection('/settings?tab=workspaces&workspace=personal')
+
+    await user.click(screen.getByRole('button', { name: 'Customize Personal' }))
+    expect(screen.getByRole('button', { name: 'Move Personal up' })).toBeDisabled()
+    const moveDown = screen.getByRole('button', { name: 'Move Personal down' })
+    expect(moveDown).toBeEnabled()
+
+    await user.click(moveDown)
+    await waitFor(() => {
+      expect(reorderWorkspaces).toHaveBeenCalledExactlyOnceWith(['work-id', 'legacy'])
+    })
+    const links = screen.getAllByRole('link')
+    expect(links[0]).toHaveTextContent('Work')
+    expect(links[1]).toHaveTextContent('Personal')
+  })
+
+  it('disables deleting the only workspace', async () => {
+    const user = userEvent.setup()
+    renderSection('/settings?tab=workspaces&workspace=personal')
+
+    await user.click(screen.getByRole('button', { name: 'Customize Personal' }))
+    expect(screen.getByRole('button', { name: 'Delete workspace' })).toBeDisabled()
+    expect(screen.getByText('At least one workspace is required.')).toBeVisible()
+  })
+
+  it('confirms deletion of a second workspace and selects the survivor', async () => {
+    const user = userEvent.setup()
+    setWorkspaces([personal, work])
+    renderSection('/settings?tab=workspaces&workspace=work')
+
+    await user.click(screen.getByRole('button', { name: 'Customize Work' }))
+    await user.click(screen.getByRole('button', { name: 'Delete workspace' }))
+    const dialog = screen.getByRole('alertdialog')
+    expect(dialog).toHaveTextContent('Local notes on this device will be removed')
+    expect(dialog).toHaveTextContent('Cloud files in Dropbox or Google Drive stay untouched')
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(deleteWorkspace).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('button', { name: 'Delete workspace' }))
+    await user.click(screen.getByRole('button', { name: 'Delete from this device' }))
+    await waitFor(() => {
+      expect(deleteWorkspace).toHaveBeenCalledExactlyOnceWith('work-id')
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent('workspace=personal')
+    })
+    expect(screen.getByRole('heading', { name: 'Personal' })).toBeVisible()
+  })
+
+  it('selects another workspace for the cards below without switching the Timeline', async () => {
+    const user = userEvent.setup()
+    setWorkspaces([personal, work])
+    renderSection(
+      '/settings?tab=workspaces&workspace=personal',
+      <p>Sync and data controls</p>,
+    )
+
+    expect(await screen.findByText('On this device only')).toBeVisible()
+    expect(await screen.findByText('Google Drive · Not connected')).toBeVisible()
+    expect(screen.getByRole('heading', { name: 'Personal' })).toBeVisible()
+
+    const workLink = screen.getAllByRole('link').find((link) => link.textContent?.includes('Work'))!
+    await user.click(workLink)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('location')).toHaveTextContent('workspace=work')
+    })
+    expect(screen.getByRole('heading', { name: 'Work' })).toBeVisible()
+    expect(screen.getByText('Sync and data controls')).toBeVisible()
+    expect(useWorkspaceStore.getState().activeId).toBe('legacy')
+  })
+})

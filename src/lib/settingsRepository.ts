@@ -8,14 +8,19 @@ type SettingRow = {
 
 export type SettingWriteOptions = { durable?: boolean }
 
-type SettingsDatabase = Pick<DatabaseRuntime, 'flushDatabaseSave' | 'queryOne' | 'runAtomicDatabaseMutation'>
+type SettingsDatabase = Pick<DatabaseRuntime, 'flushDatabaseSave' | 'queryAll' | 'queryOne' | 'runAtomicDatabaseMutation'>
 
 export const createSettingsRepository = (database: SettingsDatabase) => {
-  const { flushDatabaseSave, queryOne, runAtomicDatabaseMutation } = database
+  const { flushDatabaseSave, queryAll, queryOne, runAtomicDatabaseMutation } = database
 
   const getSetting = async (key: string) => {
     const row = await queryOne<SettingRow>('SELECT value FROM settings WHERE key = ? LIMIT 1', [key])
     return row?.value ?? null
+  }
+
+  const listSettings = async () => {
+    const rows = await queryAll<{ key: string; value: string }>('SELECT key, value FROM settings')
+    return rows.map((row): [string, string] => [row.key, row.value])
   }
 
   const setSettings = async (entries: Array<[string, string]>, options: SettingWriteOptions = {}) => {
@@ -78,6 +83,7 @@ export const createSettingsRepository = (database: SettingsDatabase) => {
 
   return {
     getSetting,
+    listSettings,
     setSettings,
     setSetting,
     getJsonSetting,
@@ -88,6 +94,7 @@ export const createSettingsRepository = (database: SettingsDatabase) => {
 
 export const {
   getSetting,
+  listSettings,
   setSettings,
   setSetting,
   getJsonSetting,

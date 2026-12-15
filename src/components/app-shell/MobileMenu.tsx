@@ -590,7 +590,7 @@ export default function MobileMenu({
               ) : (
                 syncAttentionItems.length === 0 && (
                   // The setup reminder was dismissed: keep a quiet way in.
-                  <Link to="/settings#settings-sync" className={menuCardClass} onClick={navigate}>
+                  <Link to="/settings?tab=workspaces#settings-sync" className={menuCardClass} onClick={navigate}>
                     <img src="/cloud-arrow-up.svg" alt="" className="h-6 w-6 shrink-0" />
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span className={menuTileLabelClass}>Set up cloud sync</span>

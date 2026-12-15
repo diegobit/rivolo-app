@@ -2167,18 +2167,6 @@ html[data-theme='dark'] .mobile-menu-scrim {
   border-color: var(--theme-border);
 }
 
-#bottom-tray.bottom-tray-shell[data-highlight-input='true'][data-mode='timeline']:focus-within {
-  border-color: #73cb01;
-}
-
-#bottom-tray.bottom-tray-shell[data-highlight-input='true'][data-mode='chat']:focus-within {
-  border-color: #22b3ff;
-}
-
-#bottom-tray.bottom-tray-shell[data-highlight-input='true'][data-mode='search']:focus-within {
-  border-color: #e1b737;
-}
-
 .scroll-anchor {
   scroll-margin-top: 80px;
 }
@@ -2378,4 +2366,142 @@ html[data-theme='dark'] .focus-visible\:ring-offset-2:focus-visible {
 .matched-result-row > div {
   min-width: 0;
   width: 100%;
+}
+
+/* Workspace accents. Each tone pairs a tint with text that keeps 4.5:1 on it.
+   Workspace colours and the merged All view share these tokens in both themes. */
+.workspace-tone {
+  --ws-bg: #eef2f6;
+  --ws-ink: #475569;
+  --ws-ring: #cbd5e1;
+}
+.workspace-tone[data-tone='green'] { --ws-bg: #e6f4ec; --ws-ink: #1d6142; --ws-ring: #a7d7bc; }
+.workspace-tone[data-tone='yellow'] { --ws-bg: #fbf3d3; --ws-ink: #5f4a00; --ws-ring: #e6cf74; }
+.workspace-tone[data-tone='orange'] { --ws-bg: #fdeadb; --ws-ink: #873b0a; --ws-ring: #f0b98f; }
+.workspace-tone[data-tone='purple'] { --ws-bg: #f1e9fb; --ws-ink: #5b3591; --ws-ring: #cdb6ee; }
+.workspace-tone[data-tone='teal'] { --ws-bg: #e2f4f3; --ws-ink: #11605d; --ws-ring: #9cd6d2; }
+.workspace-tone[data-tone='slate'] { --ws-bg: #edf0f4; --ws-ink: #3a4a5c; --ws-ring: #c2ccd8; }
+.workspace-tone[data-tone='blue'] { --ws-bg: #e7f1fc; --ws-ink: #1f5a8c; --ws-ring: #a9cdee; }
+
+/* Palette swatches show the colour itself, not the badge's dark text ink. */
+.workspace-tone { --ws-swatch: #64748b; --ws-swatch-mark: #ffffff; }
+.workspace-tone[data-tone='green'] { --ws-swatch: #2f9e63; }
+.workspace-tone[data-tone='yellow'] { --ws-swatch: #e2b203; --ws-swatch-mark: #3d3311; }
+.workspace-tone[data-tone='orange'] { --ws-swatch: #ef7d2d; }
+.workspace-tone[data-tone='purple'] { --ws-swatch: #8b5cd6; }
+.workspace-tone[data-tone='teal'] { --ws-swatch: #1f9e97; }
+.workspace-tone[data-tone='slate'] { --ws-swatch: #64748b; }
+.workspace-tone[data-tone='blue'] { --ws-swatch: #2f7fd0; }
+html[data-theme='dark'] .workspace-tone,
+html[data-theme='dark'] .workspace-tone[data-tone] { --ws-swatch: var(--ws-ink); --ws-swatch-mark: var(--ws-bg); }
+
+html[data-theme='dark'] .workspace-tone { --ws-bg: #20262f; --ws-ink: #cbd5e1; --ws-ring: #3b4654; }
+html[data-theme='dark'] .workspace-tone[data-tone='green'] { --ws-bg: #183a2b; --ws-ink: #a6e3c4; --ws-ring: #2f6249; }
+html[data-theme='dark'] .workspace-tone[data-tone='yellow'] { --ws-bg: #3d3311; --ws-ink: #f1d77a; --ws-ring: #6b5a20; }
+html[data-theme='dark'] .workspace-tone[data-tone='orange'] { --ws-bg: #43281a; --ws-ink: #f6bd94; --ws-ring: #74462d; }
+html[data-theme='dark'] .workspace-tone[data-tone='purple'] { --ws-bg: #2f2346; --ws-ink: #d6c1f5; --ws-ring: #54407a; }
+html[data-theme='dark'] .workspace-tone[data-tone='teal'] { --ws-bg: #123735; --ws-ink: #9fe0db; --ws-ring: #27605c; }
+html[data-theme='dark'] .workspace-tone[data-tone='slate'] { --ws-bg: #252d38; --ws-ink: #c3cedb; --ws-ring: #435063; }
+html[data-theme='dark'] .workspace-tone[data-tone='blue'] { --ws-bg: #1a3550; --ws-ink: #b0d6f5; --ws-ring: #31597f; }
+
+/* Workspace badge shell. Downstream deployments such as AIT can style
+   [data-artwork] here without changing the shared badge component. */
+.workspace-badge {
+  min-width: 0;
+}
+
+.workspace-badge-enter { animation: workspace-badge-enter 160ms ease-out; }
+@keyframes workspace-badge-enter { from { opacity: 0.55; transform: scale(0.85); } }
+@media (prefers-reduced-motion: reduce) { .workspace-badge-enter { animation: none; } }
+:root[data-animations='off'] .workspace-badge-enter { animation: none; }
+
+/* Settings pages share the timeline's surfaces (card colour, border and
+   shadow) but use the UI sans for titles: the title font stays on the days. */
+.settings-card {
+  border: 1px solid rgb(226 232 240 / 0.6);
+  border-radius: 0.75rem;
+  background: var(--theme-surface);
+  box-shadow: var(--theme-card-shadow);
+  padding: 1rem;
+}
+
+html[data-theme='dark'] .settings-card {
+  border-color: var(--theme-day-card-border);
+}
+
+/* Phones: the same 12px gutter and rounding as the attention banner, which
+   also keeps selection bars off the screen edge (iOS back gesture). */
+@media (max-width: 639px) {
+  .settings-card {
+    margin-left: 0.75rem;
+    margin-right: 0.75rem;
+  }
+  .settings-card.settings-card-inline {
+    margin-left: 0;
+    margin-right: 0;
+  }
+}
+
+.settings-title {
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: var(--theme-title);
+  font-size: 1.125rem;
+  line-height: 1.4;
+}
+
+.settings-masthead {
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--theme-title);
+  font-size: 1.75rem;
+  line-height: 1.2;
+}
+
+.settings-tab {
+  position: relative;
+  color: var(--theme-text-muted);
+}
+
+.settings-tab:hover {
+  color: var(--theme-text);
+}
+
+.settings-tab[aria-current='page'] {
+  color: var(--theme-title);
+}
+
+.settings-tab[aria-current='page']::after {
+  content: '';
+  position: absolute;
+  left: 18%;
+  right: 18%;
+  bottom: -1px;
+  height: 3px;
+  border-radius: 3px 3px 0 0;
+  background: var(--theme-accent-text);
+}
+
+/* Disclosure rows in Settings show a chevron that turns when open. */
+.settings-disclosure > summary {
+  list-style: none;
+}
+
+.settings-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+.settings-disclosure > summary .settings-chevron {
+  transition: transform 150ms ease;
+}
+
+.settings-disclosure[open] > summary .settings-chevron {
+  transform: rotate(180deg);
+}
+
+/* Markers people type literally: no ligatures turning --> into an arrow. */
+.settings-literal {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-ligatures: none;
+  font-feature-settings: 'liga' 0, 'calt' 0;
 }

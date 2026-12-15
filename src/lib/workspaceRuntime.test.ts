@@ -320,3 +320,61 @@ it('deletes the original notebook when a second exists, collapsing All and honor
     unregister()
   }
 })
+
+it('keeps app-wide settings when deleting the initial workspace and reloads the settings store', async () => {
+  const { useWorkspaceStore, getWorkspaceStorage } = await loadRuntime()
+  await useWorkspaceStore.getState().initialize()
+  const legacy = getWorkspaceStorage(legacyId)
+  await legacy.settings.setSettings([
+    ['appearance.theme', 'dark'],
+    ['appearance.wallpaper', 'none'],
+    ['llm.provider', 'anthropic'],
+    ['llm.secrets', JSON.stringify({ anthropic: { apiKey: 'sk-test' } })],
+    ['sync.state', JSON.stringify({ activeProvider: null })],
+    ['dropbox.state', JSON.stringify({ connected: false, filePath: '/legacy.md' })],
+    ['google-drive.state', JSON.stringify({ connected: false, fileName: 'legacy.md' })],
+    ['google_drive.extra', 'legacy-only'],
+    ['daily_sync.extra', 'legacy-only'],
+  ])
+  const work = await useWorkspaceStore.getState().createWorkspace({ name: 'Work' })
+  const workStorage = getWorkspaceStorage(work.id)
+  await workStorage.settings.setSettings([
+    ['sync.state', JSON.stringify({ activeProvider: null })],
+    ['dropbox.state', JSON.stringify({ connected: false, filePath: '/work.md' })],
+    ['google-drive.state', JSON.stringify({ connected: false, fileName: 'work.md' })],
+  ])
+
+  await useWorkspaceStore.getState().deleteWorkspace(legacyId)
+
+  expect(await workStorage.settings.getSetting('appearance.theme')).toBe('dark')
+  expect(await workStorage.settings.getSetting('appearance.wallpaper')).toBe('none')
+  expect(await workStorage.settings.getSetting('llm.provider')).toBe('anthropic')
+  expect(await workStorage.settings.getJsonSetting('llm.secrets')).toEqual({
+    anthropic: { apiKey: 'sk-test' },
+  })
+  // Sync bindings stay with their own notebook and are never copied.
+  expect(await workStorage.settings.getJsonSetting('dropbox.state')).toMatchObject({ filePath: '/work.md' })
+  expect(await workStorage.settings.getJsonSetting('google-drive.state')).toMatchObject({ fileName: 'work.md' })
+  expect(await workStorage.settings.getSetting('google_drive.extra')).toBeNull()
+  expect(await workStorage.settings.getSetting('daily_sync.extra')).toBeNull()
+
+  const { useSettingsStore } = await import('../store/useSettingsStore')
+  await vi.waitFor(() => {
+    expect(useSettingsStore.getState()).toMatchObject({
+      themePreference: 'dark',
+      wallpaper: 'none',
+      provider: 'anthropic',
+    })
+  })
+  expect(useSettingsStore.getState().llmSecrets.anthropic?.apiKey).toBe('sk-test')
+})
+
+it('sends an OAuth callback to the workspace Settings tab without switching the Timeline', async () => {
+  const { useWorkspaceStore, settingsPathForCallback } = await loadRuntime()
+  await useWorkspaceStore.getState().initialize()
+  const work = await useWorkspaceStore.getState().createWorkspace({ name: 'Work' })
+  expect(await settingsPathForCallback(work.id)).toBe(
+    '/settings?tab=workspaces&workspace=work#settings-sync',
+  )
+  expect(useWorkspaceStore.getState().activeId).toBe(legacyId)
+})

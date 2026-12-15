@@ -49,7 +49,6 @@ export default function AppShell() {
   const themePreference = useSettingsStore((state) => state.themePreference)
   const updateThemePreference = useSettingsStore((state) => state.updateThemePreference)
   const wallpaper = useSettingsStore((state) => state.wallpaper)
-  const highlightInputMode = useSettingsStore((state) => state.highlightInputMode)
   const loadSyncState = useSyncStore((state) => state.loadState)
   const syncStatus = useSyncStore((state) => state.status)
   const syncStatusWorkspaceId = useSyncStore((state) => state.statusWorkspaceId)
@@ -65,6 +64,8 @@ export default function AppShell() {
   const timelineEmpty = useUIStore((state) => state.timelineEmpty)
   const tabSync = useTabSyncState()
   const workspaceStatus = useWorkspaceStore((state) => state.status)
+  const workspaceRegistry = useWorkspaceStore((state) => state.registry)
+  const activeWorkspaceId = useWorkspaceStore((state) => state.activeId)
   const initializeWorkspaces = useWorkspaceStore((state) => state.initialize)
   useEffect(() => {
     void initializeWorkspaces()
@@ -123,12 +124,17 @@ export default function AppShell() {
         dismissed: dismissedSetupNotices,
       })
     : []
+  const shownWorkspace = workspaceRegistry && workspaceRegistry.workspaces.length >= 2
+    ? workspaceRegistry.workspaces.find((workspace) => workspace.id === activeWorkspaceId) ?? null
+    : null
   const attentionItems = buildAttentionItems({
     persistFailureMessage,
     syncAttentionMessage: syncAttention?.message ?? null,
     activeSyncProvider: activeProvider,
     syncConnected: syncStatus.connected,
     setupNotices,
+    workspaceKey: shownWorkspace?.key ?? null,
+    workspaceName: shownWorkspace?.name ?? null,
   })
   const isTimelineEmpty = timelineEmpty ?? !timelineHasNotes
   const isWelcomeVisible = timelineLoaded && !timelineLoading && isTimelineEmpty
@@ -226,7 +232,6 @@ export default function AppShell() {
       <div
         id="bottom-tray"
         data-mode={mode}
-        data-highlight-input={highlightInputMode}
         className="bottom-tray-shell hero-ui-fade-down flex-1 rounded-[2.5rem] border border-[var(--theme-border)] bg-[var(--theme-surface)] p-2 shadow-[0_6px_18px_rgb(var(--theme-shadow-color)/0.16)] transition duration-300 sm:p-3"
       />
     </div>

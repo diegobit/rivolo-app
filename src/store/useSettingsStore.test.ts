@@ -22,8 +22,31 @@ const settingsRepository = vi.hoisted(() => ({
   updateJsonSetting: vi.fn(),
 }))
 
+type RegistryState = {
+  version: 2
+  workspaces: Array<{
+    id: string
+    key: string
+    name: string
+    color: string
+    icon: string
+    createdAt: number
+  }>
+}
+
 const runtime = vi.hoisted(() => {
-  const state = { status: 'ready', activeId: 'legacy' }
+  const defaultRegistry = (): RegistryState => ({
+    version: 2,
+    workspaces: [
+      { id: 'legacy', key: 'personal', name: 'Personal', color: 'blue', icon: 'book', createdAt: 0 },
+      { id: 'work', key: 'work', name: 'Work', color: 'green', icon: 'briefcase', createdAt: 1 },
+    ],
+  })
+  const state: { status: string; activeId: string; registry: RegistryState } = {
+    status: 'ready',
+    activeId: 'legacy',
+    registry: defaultRegistry(),
+  }
   const listeners = new Set<(state: typeof state, previous: typeof state) => void>()
   return {
     state,
@@ -35,15 +58,27 @@ const runtime = vi.hoisted(() => {
         return () => { listeners.delete(listener) }
       },
     },
-    getActiveWorkspaceStorage: () => ({ settings: runtime.current }),
-    switchTo(activeId: string) {
-      const previous = { ...state }
+    appSettingsHostId: (registry?: RegistryState | null) =>
+      (registry === undefined ? state.registry : registry)?.workspaces[0]?.id ?? 'legacy',
+    getAppSettingsStorage: () => runtime.current,
+    switchActive(activeId: string) {
+      const previous = { ...state, registry: state.registry }
       state.activeId = activeId
-      for (const listener of listeners) listener({ ...state }, previous)
+      for (const listener of listeners) listener({ ...state, registry: state.registry }, previous)
+    },
+    changeHost(firstWorkspaceId: 'legacy' | 'work') {
+      const previous = { ...state, registry: state.registry }
+      state.registry = {
+        ...state.registry,
+        workspaces: [...state.registry.workspaces].sort((a, b) =>
+          a.id === firstWorkspaceId ? -1 : b.id === firstWorkspaceId ? 1 : 0),
+      }
+      for (const listener of listeners) listener({ ...state, registry: state.registry }, previous)
     },
     reset() {
       state.status = 'ready'
       state.activeId = 'legacy'
+      state.registry = defaultRegistry()
       runtime.current = settingsRepository
     },
   }
@@ -570,20 +605,51 @@ describe('useSettingsStore workspace scoping', () => {
     })
   })
 
-  it('reloads appearance and model settings from the active notebook and writes updates there', async () => {
+  it('keeps appearance and model settings on the app-settings host across workspace switches', async () => {
+    settingsRepository.getSetting.mockImplementation(async (key: string) => ({
+      'appearance.theme': 'dark',
+      'settings.view': 'advanced',
+      'llm.provider': 'anthropic',
+    }[key] ?? null))
+    const otherSettings = createOtherRepository()
+
+    await useSettingsStore.getState().loadSettings()
+    expect(useSettingsStore.getState()).toMatchObject({
+      provider: 'anthropic',
+      themePreference: 'dark',
+      settingsView: 'advanced',
+    })
+
+    const readsAfterLoad = settingsRepository.getSetting.mock.calls.length
+    runtime.switchActive('work')
+    await Promise.resolve()
+    expect(settingsRepository.getSetting.mock.calls.length).toBe(readsAfterLoad)
+    expect(useSettingsStore.getState()).toMatchObject({
+      provider: 'anthropic',
+      themePreference: 'dark',
+    })
+    expect(otherSettings.getSetting).not.toHaveBeenCalled()
+
+    settingsRepository.setSetting.mockClear()
+    await useSettingsStore.getState().updateWallpaper('none')
+    await useSettingsStore.getState().saveProviderKey('anthropic', 'sk-work')
+    expect(settingsRepository.setSetting).toHaveBeenCalledWith('appearance.wallpaper', 'none')
+    expect(settingsRepository.setJsonSetting).toHaveBeenCalledWith(
+      'llm.secrets',
+      expect.objectContaining({ anthropic: { apiKey: 'sk-work' } }),
+    )
+    expect(otherSettings.setSetting).not.toHaveBeenCalled()
+  })
+
+  it('reloads app-wide settings when the app-settings host changes', async () => {
     const otherSettings = createOtherRepository()
     runtime.current = otherSettings
-    runtime.switchTo('work')
-
+    runtime.changeHost('work')
     await vi.waitFor(() => expect(useSettingsStore.getState().themePreference).toBe('dark'))
     expect(useSettingsStore.getState()).toMatchObject({
       provider: 'anthropic',
       settingsView: 'advanced',
     })
     expect(otherSettings.getSetting).toHaveBeenCalledWith('appearance.theme')
-
-    await useSettingsStore.getState().updateWallpaper('none')
-    expect(otherSettings.setSetting).toHaveBeenCalledWith('appearance.wallpaper', 'none')
-    expect(settingsRepository.setSetting).not.toHaveBeenCalledWith('appearance.wallpaper', 'none')
   })
 })

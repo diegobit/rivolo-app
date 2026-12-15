@@ -14,7 +14,6 @@ const stores = vi.hoisted(() => ({
     themePreference: 'system' as 'system' | 'light' | 'dark',
     updateThemePreference: vi.fn().mockResolvedValue(undefined),
     wallpaper: 'thoughts-light',
-    highlightInputMode: false,
   },
   days: {
     loaded: true,

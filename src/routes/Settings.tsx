@@ -1,15 +1,15 @@
 import { moveAgentAccessToDailyNotebook } from '../lib/agentAccess'
-import { migrateActiveNotebookAndRefresh } from '../store/syncActions'
-import { useEffect, useMemo, useState } from 'react'
+import { migrateActiveNotebookAndRefresh, runSyncTargetChange } from '../store/syncActions'
+import { useCallback, useEffect, useReducer, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import SegmentedControl from '../components/SegmentedControl'
 import AppearanceSection from '../components/settings/AppearanceSection'
 import DataSection, { type CloudVersionHistory } from '../components/settings/DataSection'
 import LlmSection from '../components/settings/LlmSection'
 import AttentionBanner from '../components/settings/AttentionBanner'
 import McpOAuthPendingBanner from '../components/settings/McpOAuthPendingBanner'
 import SyncSection from '../components/settings/SyncSection'
-import { exportMarkdownFromDb, importMarkdownToDb } from '../lib/importExport'
+import WorkspacesSection from '../components/settings/WorkspacesSection'
+import AgentAccessPanel from '../components/settings/AgentAccessPanel'
 import { getBodyFontChoice, getFontPreset } from '../lib/fonts'
 import { shareOrDownload } from '../lib/share'
 import { DEFAULT_DROPBOX_PATH } from '../lib/dropbox'
@@ -19,8 +19,6 @@ import { getSetupNotices } from '../lib/setupAttention'
 import { buildAttentionItems, getAttentionSettingsHref } from '../lib/attention'
 import { DEFAULT_GOOGLE_DRIVE_FILE_NAME, getGoogleDrivePath } from '../lib/googleDriveState'
 import { claimPrimaryTabForSync } from '../lib/tabSyncCoordinator'
-import type { SyncProviderId } from '../lib/sync'
-import { isSyncProviderId } from '../lib/syncState'
 import { useTabSyncState } from '../hooks/useTabSyncState'
 import {
   agentAccessDisableWarning,
@@ -31,9 +29,24 @@ import {
 import { useDatabasePersistFailure } from '../hooks/useDatabasePersistFailure'
 import { useMcpOAuthPending } from './settings/useMcpOAuthPending'
 import { useSyncProviderActions } from './settings/useSyncProviderActions'
+import { useSyncPanelNavigation } from './settings/useSyncPanelNavigation'
+import {
+  NOTEBOOK_PROGRESS_EVENTS,
+  readNotebookSyncView,
+  useNotebookSyncView,
+  type NotebookSyncView,
+} from './settings/useNotebookSyncView'
+import {
+  findNotebookTargetConflict,
+  getWorkspaceProviders,
+  getWorkspaceStorage,
+  isActiveWorkspace,
+  useWorkspaceStore,
+  workspaceByKey,
+} from '../lib/workspaceRuntime'
 import { useDaysStore } from '../store/useDaysStore'
-import { useDropboxStore } from '../store/useDropboxStore'
-import { useGoogleDriveStore } from '../store/useGoogleDriveStore'
+import { updateDropboxTarget, useDropboxStore } from '../store/useDropboxStore'
+import { updateGoogleDriveTarget, useGoogleDriveStore } from '../store/useGoogleDriveStore'
 import { useSettingsStore } from '../store/useSettingsStore'
 import { useSyncStore } from '../store/useSyncStore'
 
@@ -45,212 +58,184 @@ const formatSyncTime = (timestamp: number | null) => {
   }).format(new Date(timestamp))
 }
 
-export default function Settings() {
-  const location = useLocation()
+type SettingsTab = 'workspaces' | 'appearance' | 'assistant'
+
+const settingsTabs = ['workspaces', 'appearance', 'assistant'] as const
+const workspaceDeepLinks = ['#settings-sync', '#settings-data']
+const assistantDeepLinks = ['#settings-ai', '#settings-agent-access']
+
+function getSettingsTab(search: string, hash: string): SettingsTab {
+  if (assistantDeepLinks.includes(hash)) return 'assistant'
+  if (workspaceDeepLinks.includes(hash)) return 'workspaces'
+  const params = new URLSearchParams(search)
+  const requested = params.get('tab')
+  return settingsTabs.find((tab) => tab === requested) ??
+    (params.has('mcp_oauth') ? 'assistant' : 'workspaces')
+}
+
+// Banners for the whole page. Sync problems and setup reminders describe the
+// notebook the Timeline shows, whichever notebook Settings has selected.
+function SettingsNotices({ ready, oauthPending }: {
+  ready: boolean
+  oauthPending: ReturnType<typeof useMcpOAuthPending>
+}) {
   const navigate = useNavigate()
-  const loadTimeline = useDaysStore((state) => state.loadTimeline)
-  const loadSettings = useSettingsStore((state) => state.loadSettings)
-  const selectProvider = useSettingsStore((state) => state.selectProvider)
-  const saveProviderSettings = useSettingsStore((state) => state.saveProviderSettings)
-  const saveProviderKey = useSettingsStore((state) => state.saveProviderKey)
-  const clearProviderKey = useSettingsStore((state) => state.clearProviderKey)
-  const updateAllowWebSearch = useSettingsStore((state) => state.updateAllowWebSearch)
-  const updateAiLanguage = useSettingsStore((state) => state.updateAiLanguage)
-  const updateThemePreference = useSettingsStore((state) => state.updateThemePreference)
-  const updateWallpaper = useSettingsStore((state) => state.updateWallpaper)
-  const updateHighlightInputMode = useSettingsStore((state) => state.updateHighlightInputMode)
-  const updateAutocorrection = useSettingsStore((state) => state.updateAutocorrection)
-  const updateAnimations = useSettingsStore((state) => state.updateAnimations)
-  const updateFontPreset = useSettingsStore((state) => state.updateFontPreset)
-  const updateTitleFont = useSettingsStore((state) => state.updateTitleFont)
-  const updateBodyFontChoice = useSettingsStore((state) => state.updateBodyFontChoice)
   const dismissSetupNotice = useSettingsStore((state) => state.dismissSetupNotice)
   const provider = useSettingsStore((state) => state.provider)
   const providerSettings = useSettingsStore((state) => state.providerSettings)
   const llmSecrets = useSettingsStore((state) => state.llmSecrets)
-  const settingsError = useSettingsStore((state) => state.settingsError)
-  const allowWebSearch = useSettingsStore((state) => state.allowWebSearch)
-  const aiLanguage = useSettingsStore((state) => state.aiLanguage)
-  const themePreference = useSettingsStore((state) => state.themePreference)
-  const wallpaper = useSettingsStore((state) => state.wallpaper)
-  const highlightInputMode = useSettingsStore((state) => state.highlightInputMode)
-  const autocorrection = useSettingsStore((state) => state.autocorrection)
-  const animations = useSettingsStore((state) => state.animations)
-  const fontPreference = useSettingsStore((state) => state.fontPreference)
-  const bodyFont = useSettingsStore((state) => state.bodyFont)
-  const monospaceFont = useSettingsStore((state) => state.monospaceFont)
-  const titleFont = useSettingsStore((state) => state.titleFont)
   const dismissedSetupNotices = useSettingsStore((state) => state.dismissedSetupNotices)
-  const dropboxFilePath = useDropboxStore((state) => state.filePath)
-  const dropboxRemoteRev = useDropboxStore((state) => state.lastRemoteRev)
-  const dropboxLastSyncAt = useDropboxStore((state) => state.lastSyncAt)
-  const dropboxLocalDirty = useDropboxStore((state) => state.localDirty)
-  const dropboxHasAuth = useDropboxStore((state) => state.hasAuth)
-  const dropboxAccountEmail = useDropboxStore((state) => state.accountEmail)
-  const dropboxAccountName = useDropboxStore((state) => state.accountName)
-  const loadDropboxState = useDropboxStore((state) => state.loadState)
-  const updateFilePath = useDropboxStore((state) => state.updateFilePath)
-  const googleDriveConnected = useGoogleDriveStore((state) => state.connected)
-  const googleDriveFileId = useGoogleDriveStore((state) => state.fileId)
-  const googleDriveFolderId = useGoogleDriveStore((state) => state.folderId)
-  const googleDriveFileName = useGoogleDriveStore((state) => state.fileName)
-  const googleDriveRemoteVersion = useGoogleDriveStore((state) => state.lastRemoteVersion)
-  const googleDriveLastSyncAt = useGoogleDriveStore((state) => state.lastSyncAt)
-  const googleDriveLocalDirty = useGoogleDriveStore((state) => state.localDirty)
-  const googleDriveAccountEmail = useGoogleDriveStore((state) => state.accountEmail)
-  const googleDriveAccountName = useGoogleDriveStore((state) => state.accountName)
-  const loadGoogleDriveState = useGoogleDriveStore((state) => state.loadState)
-  const updateGoogleDriveFileName = useGoogleDriveStore((state) => state.updateFileName)
   const activeProvider = useSyncStore((state) => state.activeProvider)
-  const activeSyncStatus = useSyncStore((state) => state.status)
-  const loadSyncState = useSyncStore((state) => state.loadState)
-  const setActiveSyncProvider = useSyncStore((state) => state.setActiveProvider)
-  const syncing = useSyncStore((state) => state.syncing)
   const syncAttention = useSyncStore((state) => state.syncAttention)
+  const syncConnected = useSyncStore((state) => state.status.connected)
   const persistFailureMessage = useDatabasePersistFailure()
+  const workspaceRegistry = useWorkspaceStore((state) => state.registry)
+  const activeId = useWorkspaceStore((state) => state.activeId)
+  const shownWorkspace = workspaceRegistry && workspaceRegistry.workspaces.length >= 2
+    ? workspaceRegistry.workspaces.find((workspace) => workspace.id === activeId) ?? null
+    : null
+
+  const setupNotices = getSetupNotices({
+    aiNeedsSetup: !isProviderReady(provider, providerSettings, llmSecrets),
+    syncNeedsSetup: activeProvider === null,
+    dismissed: dismissedSetupNotices,
+  })
+  const attentionItems = buildAttentionItems({
+    persistFailureMessage,
+    syncAttentionMessage: syncAttention?.message ?? null,
+    activeSyncProvider: activeProvider,
+    syncConnected,
+    setupNotices,
+    workspaceKey: shownWorkspace?.key ?? null,
+    workspaceName: shownWorkspace?.name ?? null,
+  })
+
+  return (
+    <>
+      {(oauthPending.view.state === 'pending' ||
+        oauthPending.view.state === 'restart' ||
+        oauthPending.view.state === 'error') && (
+        <McpOAuthPendingBanner
+          view={oauthPending.view}
+          onContinue={oauthPending.continueNow}
+          onCancel={oauthPending.cancel}
+          onRetry={() => {
+            void oauthPending.load()
+          }}
+        />
+      )}
+
+      {ready &&
+        attentionItems.map((item) => (
+          <AttentionBanner
+            key={item.id}
+            item={item}
+            // Opens the named workspace's sync or data, selecting it in
+            // Settings; the Timeline stays as it is.
+            onOpen={() => navigate(getAttentionSettingsHref(item), { replace: true })}
+            onDismiss={
+              item.dismissibleSetupNoticeId
+                ? () => {
+                    void dismissSetupNotice(item.dismissibleSetupNoticeId!).catch((error) => {
+                      console.error('[Setup reminder dismissal failed]', error)
+                    })
+                  }
+                : undefined
+            }
+          />
+        ))}
+    </>
+  )
+}
+
+type NotebookSettingsProps = {
+  // The notebook these controls read and change, named by ID. It may be one
+  // the Timeline does not show.
+  workspaceId: string
+  workspaceName: string | null
+  online: boolean
+  agentAccess: ReturnType<typeof useAgentAccess>
+  oauthPending: ReturnType<typeof useMcpOAuthPending>
+  disableAgentAccess: () => Promise<void>
+  onChanged: () => void
+}
+
+// Cloud sync and Data for one notebook. Settings remounts it for another
+// notebook, so drafts and statuses never carry over.
+function NotebookSettings(props: NotebookSettingsProps) {
+  const { view, refresh } = useNotebookSyncView(props.workspaceId, props.onChanged)
+  if (!view) return <p role="status" className="mx-3 text-sm text-slate-500 sm:mx-0">Loading notebook settings…</p>
+  return <LoadedNotebookSettings {...props} notebook={view} refresh={refresh} />
+}
+
+function LoadedNotebookSettings({
+  workspaceId: settingsWorkspaceId,
+  workspaceName,
+  online,
+  agentAccess,
+  oauthPending,
+  disableAgentAccess,
+  notebook,
+  refresh,
+}: NotebookSettingsProps & { notebook: NotebookSyncView; refresh: () => Promise<void> }) {
+  const location = useLocation()
+  const { dropbox, googleDrive, activeProvider, status: activeSyncStatus } = notebook
+  const [running, setRunning] = useState(false)
+  // Only the shown notebook drives the Timeline's sync indicator and
+  // attention; another notebook reports its own runs here.
+  const shown = useWorkspaceStore((state) => state.activeId === settingsWorkspaceId)
+  const shownSyncing = useSyncStore((state) => state.syncing)
+  const shownAttention = useSyncStore((state) => state.syncAttention)
+  const syncAttention = shown ? shownAttention : null
+  const syncing = (shown && shownSyncing) || running
   const tabSync = useTabSyncState()
 
-  const [importStatus, setImportStatus] = useState<string | null>(null)
-
   const [syncStatus, setSyncStatus] = useState<string | null>(null)
-  const [online, setOnline] = useState(navigator.onLine)
-  const [syncProviderDraft, setSyncProviderDraft] = useState<SyncProviderId | null>(null)
   const [dropboxPathDraft, setDropboxPathDraft] = useState<string | null>(null)
   const [googleDriveFileNameDraft, setGoogleDriveFileNameDraft] = useState<string | null>(null)
-  const [initialLoadDone, setInitialLoadDone] = useState(false)
-  const agentAccess = useAgentAccess(online)
-  const oauthPending = useMcpOAuthPending(online)
 
-  const selectedSyncProvider = syncProviderDraft ?? activeProvider ?? 'dropbox'
-  const settingsView = useSettingsStore((state) => state.settingsView)
-  const updateSettingsView = useSettingsStore((state) => state.updateSettingsView)
-  const showAdvanced = settingsView === 'advanced'
-  const savedDropboxPath = dropboxFilePath || DEFAULT_DROPBOX_PATH
+  const { provider: selectedSyncProvider, selectProvider: setSyncProviderDraft, openRequest: syncOpenRequest } =
+    useSyncPanelNavigation(activeProvider, true, 'dropbox')
+
+  const savedDropboxPath = dropbox.filePath || DEFAULT_DROPBOX_PATH
   const dropboxPath = dropboxPathDraft ?? savedDropboxPath
   const isDropboxPathDirty = dropboxPath.trim() !== savedDropboxPath
-  const savedGoogleDriveFileName = googleDriveFileName || DEFAULT_GOOGLE_DRIVE_FILE_NAME
+  const savedGoogleDriveFileName = googleDrive.fileName || DEFAULT_GOOGLE_DRIVE_FILE_NAME
   const googleFileName = googleDriveFileNameDraft ?? savedGoogleDriveFileName
   const isGoogleFileNameDirty = googleFileName.trim() !== savedGoogleDriveFileName
-
-  const cloudHistory: CloudVersionHistory | null =
-    activeProvider === 'dropbox' && dropboxHasAuth
-      ? {
-          provider: 'dropbox',
-          fileName: savedDropboxPath.split('/').pop() || DEFAULT_DROPBOX_PATH.slice(1),
-          url: 'https://www.dropbox.com/home',
-        }
-      : activeProvider === 'google-drive' && googleDriveConnected
-        ? {
-            provider: 'google-drive',
-            fileName: savedGoogleDriveFileName,
-            url: googleDriveFolderId
-              ? `https://drive.google.com/drive/folders/${googleDriveFolderId}`
-              : 'https://drive.google.com/drive/my-drive',
-          }
-        : null
-
-  useEffect(() => {
-    window.scrollTo(0, 0)
-  }, [])
-
-  useEffect(() => {
-    void Promise.all([
-      loadSettings(),
-      loadDropboxState(),
-      loadGoogleDriveState(),
-      loadSyncState(),
-    ]).finally(() => setInitialLoadDone(true))
-  }, [loadDropboxState, loadGoogleDriveState, loadSettings, loadSyncState])
 
   useEffect(() => {
     if (selectedSyncProvider !== 'google-drive') return
     void prepareGoogleDriveAuth().catch(() => undefined)
   }, [selectedSyncProvider])
 
-  // Attention links open the panel for the provider they name once state loads.
-  useEffect(() => {
-    if (!initialLoadDone) return
-    const requested = new URLSearchParams(location.search).get('syncProvider')
-    if (isSyncProviderId(requested)) setSyncProviderDraft(requested)
-  }, [initialLoadDone, location.key, location.search])
+  const accountLabel = (name: string | null, email: string | null) =>
+    name && email ? `${name} · ${email}` : email ?? name ?? '—'
 
-  useEffect(() => {
-    const handleStatus = () => setOnline(navigator.onLine)
-    window.addEventListener('online', handleStatus)
-    window.addEventListener('offline', handleStatus)
-    return () => {
-      window.removeEventListener('online', handleStatus)
-      window.removeEventListener('offline', handleStatus)
-    }
-  }, [])
+  const dropboxSummary = {
+    connected: dropbox.hasAuth,
+    lastSync: formatSyncTime(dropbox.lastSyncAt),
+    remoteVersion: dropbox.lastRemoteRev ?? '—',
+    dirty: dropbox.localDirty,
+    account: accountLabel(dropbox.accountName, dropbox.accountEmail),
+    target: activeProvider === 'dropbox' && activeSyncStatus.daily ? activeSyncStatus.targetName ?? savedDropboxPath : savedDropboxPath,
+  }
 
-  const fontPreset = getFontPreset(fontPreference, bodyFont, monospaceFont, titleFont)
-  const bodyFontChoice = getBodyFontChoice(fontPreference, monospaceFont)
-  const dropboxAccount = useMemo(() => {
-    if (dropboxAccountName && dropboxAccountEmail) {
-      return `${dropboxAccountName} · ${dropboxAccountEmail}`
-    }
-    return dropboxAccountEmail ?? dropboxAccountName ?? '—'
-  }, [dropboxAccountEmail, dropboxAccountName])
-
-  const dropboxSummary = useMemo(
-    () => ({
-      connected: dropboxHasAuth,
-      lastSync: formatSyncTime(dropboxLastSyncAt),
-      remoteVersion: dropboxRemoteRev ?? '—',
-      dirty: dropboxLocalDirty,
-      account: dropboxAccount,
-      target: activeProvider === 'dropbox' && activeSyncStatus.daily ? activeSyncStatus.targetName ?? savedDropboxPath : savedDropboxPath,
-    }),
-    [
-      activeProvider, activeSyncStatus.daily, activeSyncStatus.targetName,
-      dropboxAccount,
-      dropboxHasAuth,
-      dropboxLastSyncAt,
-      dropboxLocalDirty,
-      dropboxRemoteRev,
-      savedDropboxPath,
-    ],
-  )
-
-  const googleDriveAccount = useMemo(() => {
-    if (googleDriveAccountName && googleDriveAccountEmail) {
-      return `${googleDriveAccountName} · ${googleDriveAccountEmail}`
-    }
-    return googleDriveAccountEmail ?? googleDriveAccountName ?? '—'
-  }, [googleDriveAccountEmail, googleDriveAccountName])
-
-  const googleDriveSummary = useMemo(
-    () => ({
-      connected: googleDriveConnected,
-      lastSync: formatSyncTime(googleDriveLastSyncAt),
-      remoteVersion: googleDriveRemoteVersion ?? '—',
-      dirty: googleDriveLocalDirty,
-      account: googleDriveAccount,
-      target: activeProvider === 'google-drive' && activeSyncStatus.daily ? activeSyncStatus.targetName ?? getGoogleDrivePath(savedGoogleDriveFileName) : getGoogleDrivePath(savedGoogleDriveFileName),
-    }),
-    [
-      activeProvider, activeSyncStatus.daily, activeSyncStatus.targetName,
-      googleDriveAccount,
-      googleDriveConnected,
-      googleDriveLastSyncAt,
-      googleDriveLocalDirty,
-      googleDriveRemoteVersion,
-      savedGoogleDriveFileName,
-    ],
-  )
+  const googleDriveSummary = {
+    connected: googleDrive.connected,
+    lastSync: formatSyncTime(googleDrive.lastSyncAt),
+    remoteVersion: googleDrive.lastRemoteVersion ?? '—',
+    dirty: googleDrive.localDirty,
+    account: accountLabel(googleDrive.accountName, googleDrive.accountEmail),
+    target: activeProvider === 'google-drive' && activeSyncStatus.daily ? activeSyncStatus.targetName ?? getGoogleDrivePath(savedGoogleDriveFileName) : getGoogleDrivePath(savedGoogleDriveFileName),
+  }
 
   const selectedSummary = selectedSyncProvider === 'dropbox' ? dropboxSummary : googleDriveSummary
   const selectedTarget = selectedSyncProvider === 'dropbox' ? dropboxPath : googleFileName
-  const selectedTargetDirty =
-    selectedSyncProvider === 'dropbox' ? isDropboxPathDirty : isGoogleFileNameDirty
+  const selectedTargetDirty = selectedSyncProvider === 'dropbox' ? isDropboxPathDirty : isGoogleFileNameDirty
   const agentAccessBoundToSelectedProvider =
     agentAccess.view.state === 'enabled' &&
     agentAccess.view.profile.provider === selectedSyncProvider
-
-  const loadProviderStates = async () => {
-    await Promise.all([loadDropboxState(), loadGoogleDriveState()])
-  }
 
   const runWithAgentSafety = async (
     actionLabel: string,
@@ -282,35 +267,6 @@ export default function Settings() {
     return true
   }
 
-  const handleImport = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0]
-    if (!file) return
-    const blockedReason = claimPrimaryTabForSync()
-    if (blockedReason) {
-      setImportStatus(blockedReason)
-      event.target.value = ''
-      return
-    }
-
-    const content = await file.text()
-    try {
-      const result = await importMarkdownToDb(content)
-      await loadTimeline()
-      const warningText = result.warnings.length ? ` Warnings: ${result.warnings.join(' ')}` : ''
-      setImportStatus(`Imported ${result.imported} day(s).${warningText}`)
-    } catch (error) {
-      setImportStatus(error instanceof Error ? error.message : 'Import failed.')
-    }
-    event.target.value = ''
-  }
-
-  const handleExport = async () => {
-    const content = await exportMarkdownFromDb()
-    const filename =
-      (activeSyncStatus.targetName || savedDropboxPath).split('/').pop() || 'inbox.md'
-    await shareOrDownload(filename, content)
-  }
-
   const handleSaveSyncTarget = async () => {
     setSyncStatus(null)
     const blockedReason = claimPrimaryTabForSync()
@@ -321,12 +277,15 @@ export default function Settings() {
 
     if (selectedSyncProvider === 'dropbox') {
       const nextPath = dropboxPath.trim() || DEFAULT_DROPBOX_PATH
+      const conflict = await findNotebookTargetConflict('dropbox', nextPath, settingsWorkspaceId)
+      if (conflict) {
+        setSyncStatus(conflict)
+        return
+      }
       if (
         !(await runWithAgentSafety(
           'change the sync target',
-          async () => {
-            await updateFilePath(nextPath)
-          },
+          () => runSyncTargetChange(() => updateDropboxTarget(settingsWorkspaceId, nextPath)),
           agentAccessBoundToSelectedProvider && selectedTargetDirty,
         ))
       ) {
@@ -339,12 +298,15 @@ export default function Settings() {
         setSyncStatus('Google Drive file name must be a Markdown file name without folders.')
         return
       }
+      const conflict = await findNotebookTargetConflict('google-drive', nextFileName, settingsWorkspaceId)
+      if (conflict) {
+        setSyncStatus(conflict)
+        return
+      }
       if (
         !(await runWithAgentSafety(
           'change the sync target',
-          async () => {
-            await updateGoogleDriveFileName(nextFileName)
-          },
+          () => runSyncTargetChange(() => updateGoogleDriveTarget(settingsWorkspaceId, nextFileName)),
           agentAccessBoundToSelectedProvider && selectedTargetDirty,
         ))
       ) {
@@ -352,8 +314,12 @@ export default function Settings() {
       }
       setGoogleDriveFileNameDraft(null)
     }
-    await loadProviderStates()
-    await loadSyncState()
+    await refresh()
+  }
+
+  const setActiveProvider = async (providerId: typeof activeProvider) => {
+    await getWorkspaceProviders(settingsWorkspaceId).sync.setActiveProviderId(providerId)
+    await refresh()
   }
 
   const {
@@ -366,25 +332,37 @@ export default function Settings() {
     pullRefused,
     pushBlocked,
   } = useSyncProviderActions({
-      provider: selectedSyncProvider,
-      activeProvider,
-      connected: selectedSummary.connected,
-      localDirty: selectedSummary.dirty,
-      daily: activeProvider === selectedSyncProvider && activeSyncStatus.daily,
-      online,
-      setStatus: setSyncStatus,
-      loadProviderStates,
-      loadSyncState,
-      setActiveProvider: setActiveSyncProvider,
-      onConnected: async () => {
-        await oauthPending.continueAfterEnable()
-      },
-    })
+    workspaceId: settingsWorkspaceId,
+    provider: selectedSyncProvider,
+    activeProvider,
+    connected: selectedSummary.connected,
+    localDirty: selectedSummary.dirty,
+    daily: activeProvider === selectedSyncProvider && activeSyncStatus.daily,
+    online,
+    setStatus: setSyncStatus,
+    loadProviderStates: refresh,
+    loadSyncState: refresh,
+    setActiveProvider,
+    onConnected: async () => {
+      await oauthPending.continueAfterEnable()
+    },
+  })
+
+  // Runs for a notebook the Timeline does not show have no header indicator;
+  // this keeps its buttons busy while they run.
+  const whileRunning = (action: () => Promise<void>) => async () => {
+    setRunning(true)
+    try {
+      await action()
+    } finally {
+      setRunning(false)
+    }
+  }
 
   const finishAgentUpgrade = async () => {
-    const { activeProvider: active, status } = useSyncStore.getState()
+    const { activeProvider: active, status } = await readNotebookSyncView(settingsWorkspaceId)
     if (!active || active !== selectedSyncProvider ||
-        !status.daily || !status.notebookChannel) return
+      !status.daily || !status.notebookChannel) return
     if (status.localDirty || !status.offlineReady) throw new Error('Finish syncing your days before moving Agent access.')
     await moveAgentAccessToDailyNotebook(active, status.notebookChannel)
     await agentAccess.load()
@@ -394,7 +372,10 @@ export default function Settings() {
     if (activeProvider !== selectedSyncProvider || !online) return
     setSyncStatus(null)
     try {
-      const result = await migrateActiveNotebookAndRefresh()
+      const result = await migrateActiveNotebookAndRefresh({
+        workspaceId: settingsWorkspaceId,
+        quiet: !isActiveWorkspace(settingsWorkspaceId),
+      })
       if (result.status === 'pushed' && result.attention) {
         setSyncStatus(result.attention)
         return
@@ -403,7 +384,7 @@ export default function Settings() {
     } catch (error) {
       setSyncStatus(error instanceof Error ? error.message : 'Daily sync upgrade failed. Retry when online.')
     } finally {
-      await loadProviderStates()
+      await refresh()
     }
   }
 
@@ -434,7 +415,7 @@ export default function Settings() {
 
   const handleEnableAgentAccess = async () => {
     const dailyFolderId = activeSyncStatus.daily ? activeSyncStatus.notebookChannel ?? undefined : undefined
-    const googleFile = googleDriveFileId ?? dailyFolderId
+    const googleFile = googleDrive.fileId ?? dailyFolderId
     const enabled = selectedSyncProvider === 'dropbox'
       ? await agentAccess.enable({ provider: 'dropbox', path: savedDropboxPath, dailyFolderId })
       : selectedSyncProvider === 'google-drive' && googleFile
@@ -443,115 +424,24 @@ export default function Settings() {
     if (enabled) await oauthPending.continueAfterEnable()
   }
 
-  const handleDisableAgentAccess = async () => {
-    await runConfirmedAgentAccessDisable({
-      confirmDisable: window.confirm,
-      disable: agentAccess.disable,
-    })
-  }
-
-  // Sync attention belongs to the active provider; only surface it (and the
-  // force action it calls for) while that provider's panel is the one shown.
+  // Sync attention belongs to the active provider of the shown notebook; only
+  // surface it (and the force action it calls for) while that provider's
+  // panel is the one shown.
   const selectedAttention = activeProvider === selectedSyncProvider ? syncAttention : null
 
-  const setupNotices = getSetupNotices({
-    aiNeedsSetup: !isProviderReady(provider, providerSettings, llmSecrets),
-    syncNeedsSetup: activeProvider === null,
-    dismissed: dismissedSetupNotices,
-  })
-  const attentionItems = buildAttentionItems({
-    persistFailureMessage,
-    syncAttentionMessage: syncAttention?.message ?? null,
-    activeSyncProvider: activeProvider,
-    syncConnected: activeSyncStatus.connected,
-    setupNotices,
-  })
-
+  // Deep links to this notebook's sections land once its controls exist.
   useEffect(() => {
-    if (!initialLoadDone) return
     const sectionId = location.hash.slice(1)
-    if (sectionId !== 'settings-ai' && sectionId !== 'settings-sync' && sectionId !== 'settings-data') return
+    if (sectionId !== 'settings-sync' && sectionId !== 'settings-data') return
     const frame = window.requestAnimationFrame(() => {
       document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [initialLoadDone, location.hash, location.key])
+  }, [location.hash, location.key, syncOpenRequest])
 
   return (
-    <div className="space-y-4">
-      <div className="space-y-4">
-        <header className="flex items-center justify-between px-3 pt-1">
-          <h1 className="text-2xl font-bold tracking-normal text-slate-700">Settings</h1>
-          <SegmentedControl
-            options={[
-              { value: 'basic', label: 'Basic' },
-              { value: 'advanced', label: 'Advanced' },
-            ]}
-            value={settingsView}
-            onChange={(next) => {
-              void updateSettingsView(next)
-            }}
-          />
-        </header>
-
-        {(oauthPending.view.state === 'pending' ||
-          oauthPending.view.state === 'restart' ||
-          oauthPending.view.state === 'error') && (
-          <McpOAuthPendingBanner
-            view={oauthPending.view}
-            onContinue={oauthPending.continueNow}
-            onCancel={oauthPending.cancel}
-            onRetry={() => {
-              void oauthPending.load()
-            }}
-          />
-        )}
-
-        {initialLoadDone &&
-          attentionItems.map((item) => (
-            <AttentionBanner
-              key={item.id}
-              item={item}
-              // Opens the named provider and section without leaving Settings.
-              onOpen={() => navigate(getAttentionSettingsHref(item), { replace: true })}
-              onDismiss={
-                item.dismissibleSetupNoticeId
-                  ? () => {
-                      void dismissSetupNotice(item.dismissibleSetupNoticeId!).catch((error) => {
-                        console.error('[Setup reminder dismissal failed]', error)
-                      })
-                    }
-                  : undefined
-              }
-            />
-          ))}
-      </div>
-
-      <div id="settings-ai" className="mx-3 scroll-mt-2 sm:mx-0 sm:scroll-mt-20">
-        <LlmSection
-          provider={provider}
-          providerSettings={providerSettings}
-          llmSecrets={llmSecrets}
-          aiLanguage={aiLanguage}
-          allowWebSearch={allowWebSearch}
-          settingsError={settingsError}
-          advanced={showAdvanced}
-          onSelectProvider={selectProvider}
-          onSaveProviderSettings={saveProviderSettings}
-          onSaveProviderKey={saveProviderKey}
-          onClearProviderKey={clearProviderKey}
-          onFollowLanguage={() => {
-            void updateAiLanguage('follow')
-          }}
-          onAiLanguageChange={(value) => {
-            const nextValue = value.trim()
-            void updateAiLanguage(nextValue || 'follow')
-          }}
-          onAllowWebSearchChange={updateAllowWebSearch}
-        />
-      </div>
-
-      <div id="settings-sync" className="mx-3 scroll-mt-2 sm:mx-0 sm:scroll-mt-20">
+    <>
+      <div id="settings-sync" className="scroll-mt-24 space-y-3">
         <SyncSection
           activeProvider={activeProvider}
           provider={selectedSyncProvider}
@@ -566,9 +456,10 @@ export default function Settings() {
           targetDirty={selectedTargetDirty}
           syncBusy={syncing}
           status={syncStatus}
-          advanced={showAdvanced}
+          advanced
           daily={activeProvider === selectedSyncProvider && activeSyncStatus.daily}
-          onMigrate={handleDailyUpgrade}
+          openRequest={syncOpenRequest}
+          onMigrate={whileRunning(handleDailyUpgrade)}
           onMigrateAgent={activeSyncStatus.daily && agentAccessBoundToSelectedProvider &&
             agentAccess.view.state === 'enabled' && !agentAccess.view.profile.dailyFolderId ? handleAgentUpgrade : undefined}
           showForcePull={pullRefused || selectedAttention?.operation === 'pull'}
@@ -584,10 +475,16 @@ export default function Settings() {
             if (selectedSyncProvider === 'dropbox') setDropboxPathDraft(value)
             else setGoogleDriveFileNameDraft(value)
           }}
-          onSaveTarget={handleSaveSyncTarget}
-          onPull={handlePull}
-          onForcePull={handleForcePull}
-          onPush={handlePush}
+          onSaveTarget={whileRunning(async () => {
+            try {
+              await handleSaveSyncTarget()
+            } catch (error) {
+              setSyncStatus(error instanceof Error ? error.message : 'Could not save the sync target.')
+            }
+          })}
+          onPull={whileRunning(handlePull)}
+          onForcePull={whileRunning(handleForcePull)}
+          onPush={(force?: boolean) => whileRunning(() => handlePush(force))()}
           agentAccess={{
             view: agentAccess.view,
             busy: agentAccess.busy,
@@ -595,96 +492,461 @@ export default function Settings() {
             targetReady:
               selectedSyncProvider === 'dropbox'
                 ? Boolean(savedDropboxPath.trim())
-                : Boolean(googleDriveFileId || activeSyncStatus.daily && activeSyncStatus.notebookChannel),
+                : Boolean(googleDrive.fileId || activeSyncStatus.daily && activeSyncStatus.notebookChannel),
             statusKnown: agentAccess.statusKnown,
             enabled: agentAccess.enabled,
             boundToProvider: agentAccessBoundToSelectedProvider,
+            hidePanel: true,
             onEnable: handleEnableAgentAccess,
-            onDisable: handleDisableAgentAccess,
+            onDisable: disableAgentAccess,
             onRetry: agentAccess.load,
           }}
         />
       </div>
+      <NotebookDataSettings
+        workspaceId={settingsWorkspaceId}
+        workspaceName={workspaceName}
+        notebook={notebook}
+        refresh={refresh}
+      />
+    </>
+  )
+}
 
-      <div className="mx-3 sm:mx-0">
-        <AppearanceSection
-          advanced={showAdvanced}
-          themePreference={themePreference}
-          wallpaper={wallpaper}
-          highlightInputMode={highlightInputMode}
-          autocorrection={autocorrection}
-          animations={animations}
-          fontPreset={fontPreset}
-          titleFont={titleFont}
-          bodyFontChoice={bodyFontChoice}
-          onThemePreferenceChange={(value) => {
-            void updateThemePreference(value)
-          }}
-          onWallpaperChange={(value) => {
-            void updateWallpaper(value)
-          }}
-          onHighlightInputModeChange={(enabled) => {
-            void updateHighlightInputMode(enabled)
-          }}
-          onAutocorrectionChange={(enabled) => {
-            void updateAutocorrection(enabled)
-          }}
-          onAnimationsChange={(enabled) => {
-            void updateAnimations(enabled)
-          }}
-          onFontPresetChange={(value) => {
-            void updateFontPreset(value)
-          }}
-          onTitleFontChange={(value) => {
-            void updateTitleFont(value)
-          }}
-          onBodyFontChoiceChange={(value) => {
-            void updateBodyFontChoice(value)
-          }}
-        />
-      </div>
-
-      <div id="settings-data" className="mx-3 scroll-mt-2 sm:mx-0 sm:scroll-mt-20">
-        <DataSection
-          exportFileName={
-            (activeSyncStatus.targetName || savedDropboxPath).split('/').pop() || 'inbox.md'
+function NotebookDataSettings({ workspaceId: settingsWorkspaceId, workspaceName, notebook, refresh }: {
+  workspaceId: string
+  workspaceName: string | null
+  notebook: NotebookSyncView
+  refresh: () => Promise<void>
+}) {
+  const [importStatus, setImportStatus] = useState<string | null>(null)
+  const loadTimeline = useDaysStore((state) => state.loadTimeline)
+  const { dropbox, googleDrive, activeProvider, status: activeSyncStatus } = notebook
+  const savedDropboxPath = dropbox.filePath || DEFAULT_DROPBOX_PATH
+  const savedGoogleDriveFileName = googleDrive.fileName || DEFAULT_GOOGLE_DRIVE_FILE_NAME
+  const cloudHistory: CloudVersionHistory | null =
+    activeProvider === 'dropbox' && dropbox.hasAuth
+      ? {
+          provider: 'dropbox',
+          fileName: savedDropboxPath.split('/').pop() || DEFAULT_DROPBOX_PATH.slice(1),
+          url: 'https://www.dropbox.com/home',
+        }
+      : activeProvider === 'google-drive' && googleDrive.connected
+        ? {
+            provider: 'google-drive',
+            fileName: savedGoogleDriveFileName,
+            url: googleDrive.folderId
+              ? `https://drive.google.com/drive/folders/${googleDrive.folderId}`
+              : 'https://drive.google.com/drive/my-drive',
           }
-          importStatus={importStatus}
-          onImport={handleImport}
-          onExport={handleExport}
-          cloudHistory={cloudHistory}
-          onRestored={async () => {
-            await loadTimeline()
-            await loadProviderStates()
-            await loadSyncState()
-          }}
+        : null
+
+  // The Timeline reloads only when it shows the notebook that changed.
+  const reloadShownTimeline = async () => {
+    if (isActiveWorkspace(settingsWorkspaceId)) await loadTimeline()
+  }
+
+  const handleImport = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    if (!file) return
+    const blockedReason = claimPrimaryTabForSync()
+    if (blockedReason) {
+      setImportStatus(blockedReason)
+      event.target.value = ''
+      return
+    }
+
+    const content = await file.text()
+    try {
+      const workspace = getWorkspaceStorage(settingsWorkspaceId)
+      const result = await workspace.importer.importMarkdownToDb(content)
+      await reloadShownTimeline()
+      await refresh()
+      const warningText = result.warnings.length ? ` Warnings: ${result.warnings.join(' ')}` : ''
+      setImportStatus(`Imported ${result.imported} day(s).${warningText}`)
+    } catch (error) {
+      setImportStatus(error instanceof Error ? error.message : 'Import failed.')
+    }
+    event.target.value = ''
+  }
+
+  const exportFileName =
+    activeSyncStatus.targetName?.startsWith('https://')
+      ? 'rivolo-notes.md'
+      : (activeSyncStatus.targetName || savedDropboxPath).split('/').pop() || 'inbox.md'
+
+  const handleExport = async () => {
+    const content = await getWorkspaceStorage(settingsWorkspaceId).importer.exportMarkdownFromDb()
+    await shareOrDownload(exportFileName, content)
+  }
+
+  return (
+    <div id="settings-data" className="scroll-mt-24">
+      <DataSection
+        workspaceId={settingsWorkspaceId}
+        exportFileName={exportFileName}
+        importStatus={importStatus}
+        onImport={handleImport}
+        onExport={handleExport}
+        cloudHistory={cloudHistory}
+        targetName={workspaceName}
+        onRestored={async () => {
+          await reloadShownTimeline()
+          await refresh()
+        }}
+      />
+    </div>
+  )
+}
+
+function AssistantAgentAccess({ workspaceId, workspaceName, online, agentAccess, oauthPending }: {
+  workspaceId: string
+  workspaceName: string | null
+  online: boolean
+  agentAccess: ReturnType<typeof useAgentAccess>
+  oauthPending: ReturnType<typeof useMcpOAuthPending>
+}) {
+  const { view } = useNotebookSyncView(workspaceId)
+  if (!view) {
+    return (
+      <section id="settings-agent-access" className="settings-card scroll-mt-24" aria-label="Agent access">
+        <p role="status" className="text-sm text-slate-500">Loading notebook settings…</p>
+      </section>
+    )
+  }
+  const provider = view.activeProvider ?? 'dropbox'
+  const savedDropboxPath = view.dropbox.filePath || DEFAULT_DROPBOX_PATH
+  const connected = provider === 'dropbox' ? view.dropbox.hasAuth : view.googleDrive.connected
+  const targetReady = connected && (provider === 'dropbox'
+    ? Boolean(savedDropboxPath.trim())
+    : Boolean(view.googleDrive.fileId || view.status.daily && view.status.notebookChannel))
+
+  const handleEnable = async () => {
+    const dailyFolderId = view.activeProvider === provider && view.status.daily
+      ? view.status.notebookChannel ?? undefined
+      : undefined
+    const googleFile = view.googleDrive.fileId ?? dailyFolderId
+    const enabled = provider === 'dropbox'
+      ? await agentAccess.enable({ provider: 'dropbox', path: savedDropboxPath, dailyFolderId })
+      : googleFile
+        ? await agentAccess.enable({ provider: 'google-drive', fileId: googleFile, dailyFolderId })
+        : false
+    if (enabled) await oauthPending.continueAfterEnable()
+  }
+
+  const handleDisable = async () => {
+    await runConfirmedAgentAccessDisable({
+      confirmDisable: window.confirm,
+      disable: agentAccess.disable,
+    })
+  }
+
+  return (
+    <section id="settings-agent-access" className="settings-card scroll-mt-24" aria-label="Agent access">
+      <p className="text-xs text-slate-500">
+        {workspaceName ? `${workspaceName}: ` : ''}Let connected agents read and write this
+        notebook through its cloud sync.
+      </p>
+      <div className="mt-3">
+        <AgentAccessPanel
+          provider={provider}
+          view={agentAccess.view}
+          busy={agentAccess.busy}
+          online={online}
+          targetReady={targetReady}
+          advanced
+          onEnable={handleEnable}
+          onDisable={handleDisable}
+          onRetry={agentAccess.load}
         />
       </div>
+    </section>
+  )
+}
 
-      <p className="text-center text-xs text-slate-400">
-        Rivolo v{__APP_VERSION__} •{' '}
-        <Link to="/privacy" className="underline hover:text-slate-600">
-          Privacy Policy
-        </Link>{' '}
-        •{' '}
-        <a
-          href="https://github.com/diegobit/rivolo-app"
-          target="_blank"
-          rel="noreferrer"
-          className="underline hover:text-slate-600"
-        >
-          Open source
-        </a>{' '}
-        • Made by{' '}
-        <a
-          href="https://diegobit.com"
-          target="_blank"
-          rel="noreferrer"
-          className="underline hover:text-slate-600"
-        >
-          diegobit
-        </a>
-      </p>
+// Agent access manages the cloud notebook and stays mounted when the selection
+// or the Timeline changes. Sync drafts and data controls reset with their
+// notebook.
+export default function Settings() {
+  const location = useLocation()
+  const tab = getSettingsTab(location.search, location.hash)
+  const requestedKey = new URLSearchParams(location.search).get('workspace')
+  const workspaceView = useWorkspaceStore((state) => state.view)
+  const workspaceStatus = useWorkspaceStore((state) => state.status)
+  const workspaceRegistry = useWorkspaceStore((state) => state.registry)
+  const activeId = useWorkspaceStore((state) => state.activeId)
+  const workspacesReady = workspaceStatus === 'ready' && Boolean(workspaceRegistry)
+  const requestedWorkspace = requestedKey && workspaceRegistry
+    ? workspaceByKey(workspaceRegistry, requestedKey)
+    : null
+  const selectedWorkspace = workspacesReady && workspaceRegistry
+    ? requestedWorkspace ??
+      workspaceRegistry.workspaces.find((workspace) => workspace.id === activeId) ??
+      workspaceRegistry.workspaces[0] ??
+      null
+    : null
+  // The notebook Settings edits: the selected one with workspaces, the only
+  // one otherwise. It need not be the one the Timeline shows.
+  const settingsWorkspaceId = workspacesReady
+    ? selectedWorkspace?.id ?? null
+    : activeId
+  const [online, setOnline] = useState(navigator.onLine)
+  const [initialLoadDone, setInitialLoadDone] = useState(false)
+  const [notebookVersion, notebookChanged] = useReducer((version: number) => version + 1, 0)
+  const onNotebookChanged = useCallback(() => notebookChanged(), [])
+  const agentAccess = useAgentAccess(online)
+  const oauthPending = useMcpOAuthPending(online)
+
+  const loadSettings = useSettingsStore((state) => state.loadSettings)
+  const activeProvider = useSyncStore((state) => state.activeProvider)
+  const loadSyncState = useSyncStore((state) => state.loadState)
+  const syncing = useSyncStore((state) => state.syncing)
+  const activeSyncStatus = useSyncStore((state) => state.status)
+  const loadDropboxState = useDropboxStore((state) => state.loadState)
+  const loadGoogleDriveState = useGoogleDriveStore((state) => state.loadState)
+
+  useEffect(() => {
+    window.scrollTo(0, 0)
+  }, [])
+
+  // The visible stores describe the Timeline's notebook for the banners and
+  // the app shell.
+  useEffect(() => {
+    void Promise.all([
+      loadSettings(),
+      loadDropboxState(),
+      loadGoogleDriveState(),
+      loadSyncState(),
+    ]).finally(() => setInitialLoadDone(true))
+  }, [loadDropboxState, loadGoogleDriveState, loadSettings, loadSyncState])
+
+  // A notebook the Timeline does not show syncs quietly; its progress still
+  // refreshes the workspace rows.
+  useEffect(() => {
+    let timer: number | undefined
+    const changed = () => {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(notebookChanged, 300)
+    }
+    const events = [...NOTEBOOK_PROGRESS_EVENTS, 'rivolo:workspace-sync-completed']
+    for (const event of events) window.addEventListener(event, changed)
+    return () => {
+      window.clearTimeout(timer)
+      for (const event of events) window.removeEventListener(event, changed)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!initialLoadDone) return
+    const sectionId = location.hash.slice(1)
+    if (sectionId !== 'settings-ai' && sectionId !== 'settings-agent-access') return
+    const frame = window.requestAnimationFrame(() => {
+      document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [initialLoadDone, location.hash, location.key])
+
+  useEffect(() => {
+    const handleStatus = () => setOnline(navigator.onLine)
+    window.addEventListener('online', handleStatus)
+    window.addEventListener('offline', handleStatus)
+    return () => {
+      window.removeEventListener('online', handleStatus)
+      window.removeEventListener('offline', handleStatus)
+    }
+  }, [])
+
+  const handleDisableAgentAccess = async () => {
+    await runConfirmedAgentAccessDisable({
+      confirmDisable: window.confirm,
+      disable: agentAccess.disable,
+    })
+  }
+
+  return (
+    <div className="w-full space-y-4">
+      {/* A centred masthead; the tabs read as page navigation (text and an
+          underline), so they never look like the capsule controls below. */}
+      <header className="mx-3 pt-2 text-center sm:mx-0">
+        <h1 className="settings-masthead sm:text-[2rem]">Settings</h1>
+        <nav aria-label="Settings" className="mx-auto mt-2 grid max-w-sm grid-cols-3 gap-1 border-b border-[var(--theme-border)]">
+          {settingsTabs.map((item) => (
+            <Link
+              key={item}
+              replace
+              to={item === 'workspaces' ? '/settings?tab=workspaces' : `/settings?tab=${item}`}
+              aria-current={tab === item ? 'page' : undefined}
+              className="settings-tab group flex min-h-11 items-center justify-center px-0.5 text-center text-[13px] font-semibold outline-none sm:text-sm"
+            >
+              {/* The focus ring hugs the label, clear of the active underline. */}
+              <span className="rounded-md px-1.5 py-1 group-focus-visible:ring-2 group-focus-visible:ring-[var(--theme-accent-text)]">
+                {item === 'workspaces' ? 'Workspaces' : item === 'appearance' ? 'Appearance' : 'Assistant'}
+              </span>
+            </Link>
+          ))}
+        </nav>
+      </header>
+      <SettingsNotices ready={initialLoadDone} oauthPending={oauthPending} />
+      {tab === 'workspaces' && (() => {
+        const notebookSettings = settingsWorkspaceId && (
+          <NotebookSettings
+            key={settingsWorkspaceId}
+            workspaceId={settingsWorkspaceId}
+            workspaceName={selectedWorkspace?.name ?? null}
+            online={online}
+            agentAccess={agentAccess}
+            oauthPending={oauthPending}
+            disableAgentAccess={handleDisableAgentAccess}
+            onChanged={onNotebookChanged}
+          />
+        )
+        return workspacesReady ? (
+          <WorkspacesSection
+            selectedWorkspaceId={selectedWorkspace?.id ?? null}
+            refreshKey={`${notebookVersion}:${activeId}:${syncing}:${activeSyncStatus.lastSyncAt ?? ''}:${activeProvider ?? ''}:${workspaceView}`}
+          >
+            {notebookSettings}
+          </WorkspacesSection>
+        ) : <div className="space-y-4">{notebookSettings}</div>
+      })()}
+      {tab === 'assistant' && (
+        <div className="space-y-4">
+          <LlmSettings />
+          <AssistantAgentAccess
+            workspaceId={settingsWorkspaceId ?? activeId}
+            workspaceName={selectedWorkspace?.name ?? null}
+            online={online}
+            agentAccess={agentAccess}
+            oauthPending={oauthPending}
+          />
+        </div>
+      )}
+      {tab === 'appearance' && <AppearanceSettings />}
+      <SettingsFooter />
     </div>
+  )
+}
+
+function LlmSettings() {
+  const selectProvider = useSettingsStore((state) => state.selectProvider)
+  const saveProviderSettings = useSettingsStore((state) => state.saveProviderSettings)
+  const saveProviderKey = useSettingsStore((state) => state.saveProviderKey)
+  const clearProviderKey = useSettingsStore((state) => state.clearProviderKey)
+  const updateAllowWebSearch = useSettingsStore((state) => state.updateAllowWebSearch)
+  const updateAiLanguage = useSettingsStore((state) => state.updateAiLanguage)
+  const provider = useSettingsStore((state) => state.provider)
+  const providerSettings = useSettingsStore((state) => state.providerSettings)
+  const llmSecrets = useSettingsStore((state) => state.llmSecrets)
+  const settingsError = useSettingsStore((state) => state.settingsError)
+  const allowWebSearch = useSettingsStore((state) => state.allowWebSearch)
+  const aiLanguage = useSettingsStore((state) => state.aiLanguage)
+
+  return (
+    <div id="settings-ai" className="scroll-mt-24">
+      <LlmSection
+        provider={provider}
+        providerSettings={providerSettings}
+        llmSecrets={llmSecrets}
+        aiLanguage={aiLanguage}
+        allowWebSearch={allowWebSearch}
+        settingsError={settingsError}
+        advanced
+        onSelectProvider={selectProvider}
+        onSaveProviderSettings={saveProviderSettings}
+        onSaveProviderKey={saveProviderKey}
+        onClearProviderKey={clearProviderKey}
+        onFollowLanguage={() => {
+          void updateAiLanguage('follow')
+        }}
+        onAiLanguageChange={(value) => {
+          const nextValue = value.trim()
+          void updateAiLanguage(nextValue || 'follow')
+        }}
+        onAllowWebSearchChange={updateAllowWebSearch}
+      />
+    </div>
+  )
+}
+
+function AppearanceSettings() {
+  const updateThemePreference = useSettingsStore((state) => state.updateThemePreference)
+  const updateWallpaper = useSettingsStore((state) => state.updateWallpaper)
+  const updateAutocorrection = useSettingsStore((state) => state.updateAutocorrection)
+  const updateAnimations = useSettingsStore((state) => state.updateAnimations)
+  const updateFontPreset = useSettingsStore((state) => state.updateFontPreset)
+  const updateTitleFont = useSettingsStore((state) => state.updateTitleFont)
+  const updateBodyFontChoice = useSettingsStore((state) => state.updateBodyFontChoice)
+  const themePreference = useSettingsStore((state) => state.themePreference)
+  const wallpaper = useSettingsStore((state) => state.wallpaper)
+  const autocorrection = useSettingsStore((state) => state.autocorrection)
+  const animations = useSettingsStore((state) => state.animations)
+  const fontPreference = useSettingsStore((state) => state.fontPreference)
+  const bodyFont = useSettingsStore((state) => state.bodyFont)
+  const monospaceFont = useSettingsStore((state) => state.monospaceFont)
+  const titleFont = useSettingsStore((state) => state.titleFont)
+  const fontPreset = getFontPreset(fontPreference, bodyFont, monospaceFont, titleFont)
+  const bodyFontChoice = getBodyFontChoice(fontPreference, monospaceFont)
+
+  return (
+    <AppearanceSection
+      advanced
+      themePreference={themePreference}
+      wallpaper={wallpaper}
+      autocorrection={autocorrection}
+      animations={animations}
+      fontPreset={fontPreset}
+      titleFont={titleFont}
+      bodyFontChoice={bodyFontChoice}
+      onThemePreferenceChange={(value) => {
+        void updateThemePreference(value)
+      }}
+      onWallpaperChange={(value) => {
+        void updateWallpaper(value)
+      }}
+      onAutocorrectionChange={(enabled) => {
+        void updateAutocorrection(enabled)
+      }}
+      onAnimationsChange={(enabled) => {
+        void updateAnimations(enabled)
+      }}
+      onFontPresetChange={(value) => {
+        void updateFontPreset(value)
+      }}
+      onTitleFontChange={(value) => {
+        void updateTitleFont(value)
+      }}
+      onBodyFontChoiceChange={(value) => {
+        void updateBodyFontChoice(value)
+      }}
+    />
+  )
+}
+
+function SettingsFooter() {
+  return (
+    <p className="mx-3 text-center text-xs text-slate-400 sm:mx-0">
+      Rivolo v{__APP_VERSION__} •{' '}
+      <Link to="/privacy" className="underline hover:text-slate-600">
+        Privacy Policy
+      </Link>{' '}
+      •{' '}
+      <a
+        href="https://github.com/diegobit/rivolo-app"
+        target="_blank"
+        rel="noreferrer"
+        className="underline hover:text-slate-600"
+      >
+        Open source
+      </a>{' '}
+      • Made by{' '}
+      <a
+        href="https://diegobit.com"
+        target="_blank"
+        rel="noreferrer"
+        className="underline hover:text-slate-600"
+      >
+        diegobit
+      </a>
+    </p>
   )
 }

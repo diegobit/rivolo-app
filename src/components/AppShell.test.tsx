@@ -16,7 +16,6 @@ const stores = vi.hoisted(() => ({
     themePreference: 'system' as 'system' | 'light' | 'dark',
     updateThemePreference: vi.fn().mockResolvedValue(undefined),
     wallpaper: 'thoughts-light',
-    highlightInputMode: false,
   },
   days: {
     loaded: true,
@@ -216,7 +215,7 @@ describe('AppShell attention and stale tab states', () => {
     expect(screen.getByRole('dialog', { name: 'Items needing attention' })).toBeVisible()
     expect(screen.getByRole('link', { name: /Sync needs attention/ })).toHaveAttribute(
       'href',
-      '/settings?syncProvider=google-drive#settings-sync',
+      '/settings?tab=workspaces&syncProvider=google-drive#settings-sync',
     )
   })
 
@@ -232,7 +231,7 @@ describe('AppShell attention and stale tab states', () => {
 
     await userEvent.click(screen.getByRole('button', { name: '1 item needs attention' }))
     expect(screen.getByRole('link', { name: /Dropbox is disconnected/ })).toHaveAttribute(
-      'href', '/settings?syncProvider=dropbox#settings-sync',
+      'href', '/settings?tab=workspaces&syncProvider=dropbox#settings-sync',
     )
     stores.sync.status.connected = true
     rerender(<MemoryRouter initialEntries={['/']}><Routes><Route path="/" element={<AppShell />} /></Routes></MemoryRouter>)
@@ -260,7 +259,7 @@ describe('AppShell attention and stale tab states', () => {
     )
     expect(screen.getByRole('link', { name: /Cloud sync is off/ })).toHaveAttribute(
       'href',
-      '/settings#settings-sync',
+      '/settings?tab=workspaces#settings-sync',
     )
 
     await userEvent.keyboard('{Escape}')

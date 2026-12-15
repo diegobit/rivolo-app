@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { LEGACY_WORKSPACE_ID } from '../lib/workspaceIds'
-import { getPendingAuthWorkspaceId, getWorkspaceProviders } from '../lib/workspaceProviders'
+import { getPendingAuthWorkspaceId } from '../lib/workspaceProviders'
+import { getWorkspaceProviders, isActiveWorkspace, settingsPathForCallback } from '../lib/workspaceRuntime'
 import { useDropboxStore } from '../store/useDropboxStore'
 import { useSyncStore } from '../store/useSyncStore'
 
@@ -26,15 +26,17 @@ export default function DropboxCallback() {
 
     void (async () => {
       try {
-        const providers = getWorkspaceProviders(workspaceId)
-        await providers.dropboxAuth.completeDropboxAuth(code, state)
-        await providers.sync.setActiveProviderId('dropbox')
-        if (workspaceId === LEGACY_WORKSPACE_ID) {
+        // Dropbox is connected from Settings only. The callback returns to
+        // that workspace's Settings without changing the Timeline's notebook.
+        const returnPath = await settingsPathForCallback(workspaceId)
+        await getWorkspaceProviders(workspaceId).dropboxAuth.completeDropboxAuth(code, state)
+        await getWorkspaceProviders(workspaceId).sync.setActiveProviderId('dropbox')
+        if (isActiveWorkspace(workspaceId)) {
           await loadDropboxState()
           await loadSyncState()
         }
         setStatus('Dropbox connected. Redirecting...')
-        navigate('/settings', { replace: true })
+        navigate(returnPath, { replace: true })
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Dropbox connect failed.')
       }
@@ -42,7 +44,7 @@ export default function DropboxCallback() {
   }, [code, initialError, loadDropboxState, loadSyncState, navigate, state, workspaceId])
 
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+    <section className="settings-card mx-3 sm:mx-0">
       <h2 className="text-sm font-semibold text-slate-600">Dropbox Connect</h2>
       <p className="mt-3 text-sm text-slate-500">{error ?? status}</p>
       {!error && (

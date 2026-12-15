@@ -197,7 +197,7 @@ describe('Mobile menu quick actions', () => {
 
   it('keeps a quiet setup link once the sync reminder is dismissed', () => {
     openMenu()
-    expect(screen.getByRole('link', { name: /Set up cloud sync/ })).toHaveAttribute('href', '/settings#settings-sync')
+    expect(screen.getByRole('link', { name: /Set up cloud sync/ })).toHaveAttribute('href', '/settings?tab=workspaces#settings-sync')
   })
 
   it('puts a refused push in place of pull and push when neither can run', () => {
@@ -233,7 +233,7 @@ describe('Mobile menu quick actions', () => {
     ])
     const sync = within(screen.getByRole('region', { name: 'Sync • Dropbox' }))
     expect(sync.getByRole('link', { name: /Dropbox is disconnected/ }))
-      .toHaveAttribute('href', '/settings?syncProvider=dropbox#settings-sync')
+      .toHaveAttribute('href', '/settings?tab=workspaces&syncProvider=dropbox#settings-sync')
     expect(screen.queryByRole('button', { name: /^Pull/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Push/ })).not.toBeInTheDocument()
   })

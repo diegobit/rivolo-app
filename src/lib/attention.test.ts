@@ -16,8 +16,8 @@ describe('buildAttentionItems', () => {
       ['sync-attention', 'Sync needs attention', 'Dropbox authorization failed.'],
     ])
     expect(items.map(getAttentionSettingsHref)).toEqual([
-      '/settings?syncProvider=dropbox#settings-sync',
-      '/settings?syncProvider=dropbox#settings-sync',
+      '/settings?tab=workspaces&syncProvider=dropbox#settings-sync',
+      '/settings?tab=workspaces&syncProvider=dropbox#settings-sync',
     ])
   })
 
@@ -44,5 +44,25 @@ describe('buildAttentionItems', () => {
       activeSyncProvider: null,
       syncConnected: false,
     })).toEqual([])
+  })
+
+  it('links a named workspace to its Settings workspace tab and names it in the warning', () => {
+    const items = buildAttentionItems({
+      persistFailureMessage: null,
+      syncAttentionMessage: 'Dropbox authorization failed.',
+      setupNotices: [],
+      activeSyncProvider: 'dropbox',
+      syncConnected: false,
+      workspaceKey: 'work',
+      workspaceName: 'Work',
+    })
+    expect(items.map((item) => [item.id, item.title, item.description])).toEqual([
+      ['sync-disconnected', 'Work notebook is disconnected', 'Sign in to Dropbox again to sync. Until then, notes stay on this device.'],
+      ['sync-attention', 'Sync needs attention', 'Work: Dropbox authorization failed.'],
+    ])
+    expect(items.map(getAttentionSettingsHref)).toEqual([
+      '/settings?tab=workspaces&workspace=work&syncProvider=dropbox#settings-sync',
+      '/settings?tab=workspaces&workspace=work&syncProvider=dropbox#settings-sync',
+    ])
   })
 })
