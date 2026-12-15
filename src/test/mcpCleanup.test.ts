@@ -338,7 +338,7 @@ describe('runMcpD1Cleanup', () => {
 
     await worker.scheduled!(controller, env, ctx)
 
-    expect(ctx.waitUntil).toHaveBeenCalledTimes(1)
+    expect(ctx.waitUntil).toHaveBeenCalledTimes(2)
     await Promise.all(waitUntilPromises)
     expect(db.all('SELECT operation_id FROM mcp_write_operations')).toEqual([{ operation_id: 'live-write' }])
 
@@ -376,7 +376,7 @@ it("logs errors when runMcpD1Cleanup rejects in Worker scheduled handler", async
 
     await worker.scheduled!(controller, env, ctx)
 
-    expect(ctx.waitUntil).toHaveBeenCalledTimes(1)
+    expect(ctx.waitUntil).toHaveBeenCalledTimes(2)
     await Promise.all(waitUntilPromises)
 
     expect(errorSpy).toHaveBeenCalledWith(
