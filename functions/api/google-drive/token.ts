@@ -11,13 +11,15 @@ import {
   jsonResponse,
   readStoredToken,
   validateMutationRequest,
+  requestCookieConfig,
 } from '../../_lib/tokenCookie'
 
 export const onRequestPost: PagesFunction<GoogleOAuthEnv> = async ({ request, env }) => {
   const validationError = validateMutationRequest(request, googleAllowedOrigins(env))
   if (validationError) return jsonResponse({ code: 'INVALID_REQUEST', message: validationError }, 403)
 
-  const config = googleCookieConfig(env)
+  const config = requestCookieConfig(request, googleCookieConfig(env))
+  if (config instanceof Response) return config
   const refreshToken = await readStoredToken(request, config)
   if (!refreshToken) {
     return jsonResponse({ code: 'AUTH_REQUIRED', message: 'Connect Google Drive to sync.' }, 401, {

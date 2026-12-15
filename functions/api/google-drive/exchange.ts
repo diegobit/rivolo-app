@@ -1,6 +1,7 @@
 import {
   exchangeGoogleCode,
   googleAllowedOrigins,
+  refreshGoogleAccessToken,
   googleCookieConfig,
   toPublicOAuthError,
   type GoogleOAuthEnv,
@@ -11,7 +12,25 @@ import {
   jsonResponse,
   readStoredToken,
   validateMutationRequest,
+  requestCookieConfig,
 } from '../../_lib/tokenCookie'
+import { fetchGoogleDriveAccount } from '../../_lib/providerAccess'
+
+// Google omits the refresh token when the account already granted access. The
+// stored one is reused only when it belongs to the account that just signed
+// in; otherwise the access token and the stored grant would name two accounts.
+const storedGrantForSameAccount = async (stored: string, accessToken: string, env: GoogleOAuthEnv) => {
+  try {
+    const refreshed = await refreshGoogleAccessToken(stored, env)
+    const [signedIn, storedAccount] = await Promise.all([
+      fetchGoogleDriveAccount(accessToken),
+      fetchGoogleDriveAccount(refreshed.access_token),
+    ])
+    return signedIn.accountId === storedAccount.accountId
+  } catch {
+    return false
+  }
+}
 
 export const onRequestPost: PagesFunction<GoogleOAuthEnv> = async ({ request, env }) => {
   const validationError = validateMutationRequest(request, googleAllowedOrigins(env))
@@ -22,10 +41,13 @@ export const onRequestPost: PagesFunction<GoogleOAuthEnv> = async ({ request, en
     return jsonResponse({ code: 'INVALID_REQUEST', message: 'Missing Google authorization code.' }, 400)
   }
 
-  const config = googleCookieConfig(env)
+  const config = requestCookieConfig(request, googleCookieConfig(env))
+  if (config instanceof Response) return config
   try {
     const token = await exchangeGoogleCode(body.code, new URL(request.url).origin, env)
-    const refreshToken = token.refresh_token ?? (await readStoredToken(request, config))
+    const stored = token.refresh_token ? null : await readStoredToken(request, config)
+    const refreshToken = token.refresh_token ??
+      (stored && await storedGrantForSameAccount(stored, token.access_token, env) ? stored : null)
     if (!refreshToken) {
       return jsonResponse(
         { code: 'CONSENT_REQUIRED', message: 'Google must grant offline access. Try connecting again.' },

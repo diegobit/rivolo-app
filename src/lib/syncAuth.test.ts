@@ -81,7 +81,9 @@ describe('createAuthorizedFetch', () => {
 })
 
 it('discards a late refresh after the sign-in changes', async () => {
-  const cache = createAccessTokenCache('dropbox', { label: 'Dropbox', disconnect: vi.fn() })
+  const cache = createAccessTokenCache('dropbox', undefined, {
+    label: 'Dropbox', recordedAccount: async () => null, accountOf: async () => null, disconnect: vi.fn(),
+  })
   const token = (accessToken: string) => ({ accessToken, expiresAt: Date.now() + 3600_000 })
   vi.stubGlobal('fetch', async () => Response.json(token('late refresh')))
   try {

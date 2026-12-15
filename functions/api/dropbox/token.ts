@@ -11,13 +11,15 @@ import {
   jsonResponse,
   readStoredToken,
   validateMutationRequest,
+  requestCookieConfig,
 } from '../../_lib/tokenCookie'
 
 export const onRequestPost: PagesFunction<DropboxOAuthEnv> = async ({ request, env }) => {
   const validationError = validateMutationRequest(request, dropboxAllowedOrigins(env))
   if (validationError) return jsonResponse({ code: 'INVALID_REQUEST', message: validationError }, 403)
 
-  const config = dropboxCookieConfig(env)
+  const config = requestCookieConfig(request, dropboxCookieConfig(env))
+  if (config instanceof Response) return config
   const refreshToken = await readStoredToken(request, config)
   if (!refreshToken) {
     return jsonResponse({ code: 'AUTH_REQUIRED', message: 'Connect Dropbox to sync.' }, 401, {

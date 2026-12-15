@@ -1,3 +1,6 @@
+import { connectionHeaders } from './connectionSlot'
+import { createSignInAccountCheck } from './signInAccountCheck'
+
 type ApiErrorPayload = {
   code?: string
   message?: string
@@ -14,11 +17,12 @@ export const parseApiError = async (response: Response, fallback: string) => {
 
 export type TokenPayload = { accessToken: string; expiresAt: number }
 
-// One cache per provider. Replacing the sign-in invalidates outstanding
-// requests, including their cleanup handlers.
+// One cache per provider and workspace. Replacing the sign-in invalidates
+// outstanding requests, including their account checks and cleanup handlers.
 export const createAccessTokenCache = (
   provider: 'dropbox' | 'google-drive',
-  { label, disconnect }: { label: string; disconnect: () => Promise<unknown> },
+  workspaceId: string | undefined,
+  account: Parameters<typeof createSignInAccountCheck>[0],
 ) => {
   let token: TokenPayload | null = null
   let pending: Promise<string> | null = null
@@ -30,23 +34,25 @@ export const createAccessTokenCache = (
   }
   const refresh = async (started: number) => {
     const assertCurrent = () => {
-      if (started !== generation) throw new Error(`${label} sign-in changed during refresh.`)
+      if (started !== generation) throw new Error(`${account.label} sign-in changed during refresh.`)
     }
-    const disconnectIfCurrent = async () => {
+    const disconnect = async () => {
       assertCurrent()
       token = null
-      await disconnect()
+      await account.disconnect()
     }
     const response = await fetch(`/api/${provider}/token`, {
       method: 'POST',
       credentials: 'include',
-      headers: { 'X-Requested-With': 'XmlHttpRequest' },
+      headers: { 'X-Requested-With': 'XmlHttpRequest', ...connectionHeaders(workspaceId) },
     })
     if (!response.ok) {
-      if (response.status === 401) await disconnectIfCurrent()
-      throw await parseApiError(response, `${label} authorization failed.`)
+      if (response.status === 401) await disconnect()
+      throw await parseApiError(response, `${account.label} authorization failed.`)
     }
     const next = await response.json() as TokenPayload
+    assertCurrent()
+    await createSignInAccountCheck({ ...account, disconnect })(next.accessToken)
     assertCurrent()
     token = next
     return next.accessToken
@@ -63,9 +69,6 @@ export const createAccessTokenCache = (
   return { getAccessToken, setToken }
 }
 
-// Shared by dropboxAuth.ts and googleDriveAuth.ts: both wrap every API call
-// with a bearer token and retry exactly once on a 401 after a forced token
-// refresh. Only the token getter differs between providers.
 export const createAuthorizedFetch = (getAccessToken: (forceRefresh?: boolean) => Promise<string>) => {
   return async (input: string, init: RequestInit = {}, retry = true): Promise<Response> => {
     const token = await getAccessToken()
