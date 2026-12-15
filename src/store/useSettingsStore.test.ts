@@ -4,6 +4,15 @@ import { DEFAULT_LLM_PROVIDER_SETTINGS } from '../lib/llm/types'
 import { THEME_STORAGE_KEY } from '../lib/theme'
 import { ANIMATIONS_STORAGE_KEY } from '../lib/animations'
 
+type SettingsRepoMock = {
+  getSetting: ReturnType<typeof vi.fn>
+  setSetting: ReturnType<typeof vi.fn>
+  getJsonSetting: ReturnType<typeof vi.fn>
+  setJsonSetting: ReturnType<typeof vi.fn>
+  setSettings: ReturnType<typeof vi.fn>
+  updateJsonSetting: ReturnType<typeof vi.fn>
+}
+
 const settingsRepository = vi.hoisted(() => ({
   getSetting: vi.fn(),
   setSetting: vi.fn(),
@@ -13,7 +22,38 @@ const settingsRepository = vi.hoisted(() => ({
   updateJsonSetting: vi.fn(),
 }))
 
+const runtime = vi.hoisted(() => {
+  const state = { status: 'ready', activeId: 'legacy' }
+  const listeners = new Set<(state: typeof state, previous: typeof state) => void>()
+  return {
+    state,
+    current: null as SettingsRepoMock | null,
+    useWorkspaceStore: {
+      getState: () => state,
+      subscribe: (listener: (state: typeof state, previous: typeof state) => void) => {
+        listeners.add(listener)
+        return () => { listeners.delete(listener) }
+      },
+    },
+    getActiveWorkspaceStorage: () => ({ settings: runtime.current }),
+    switchTo(activeId: string) {
+      const previous = { ...state }
+      state.activeId = activeId
+      for (const listener of listeners) listener({ ...state }, previous)
+    },
+    reset() {
+      state.status = 'ready'
+      state.activeId = 'legacy'
+      runtime.current = settingsRepository
+    },
+  }
+})
+
 vi.mock('../lib/settingsRepository', () => settingsRepository)
+vi.mock('../lib/workspaceRuntime', () => runtime)
+beforeEach(() => {
+  runtime.reset()
+})
 
 const installMatchMedia = (matches: boolean) => {
   Object.defineProperty(window, 'matchMedia', {
@@ -494,5 +534,56 @@ describe('useSettingsStore loading saved settings', () => {
     expect(state.settingsView).toBe('advanced')
     expect(state.animations).toBe(false)
     expect(state.loading).toBe(false)
+  })
+})
+
+describe('useSettingsStore workspace scoping', () => {
+  const createOtherRepository = (): SettingsRepoMock => ({
+    getSetting: vi.fn(async (key: string) => ({
+      'appearance.theme': 'dark',
+      'settings.view': 'advanced',
+      'llm.provider': 'anthropic',
+    }[key] ?? null)),
+    setSetting: vi.fn(async () => undefined),
+    getJsonSetting: vi.fn(async () => null),
+    setJsonSetting: vi.fn(async () => undefined),
+    setSettings: vi.fn(async () => undefined),
+    updateJsonSetting: vi.fn(async (_key: string, update: (current: unknown) => unknown) => update(null)),
+  })
+
+  beforeEach(() => {
+    installMatchMedia(false)
+    window.localStorage.clear()
+    settingsRepository.setSetting.mockReset().mockResolvedValue(undefined)
+    settingsRepository.getSetting.mockReset()
+    settingsRepository.getJsonSetting.mockReset()
+    settingsRepository.setSettings.mockReset()
+    settingsRepository.updateJsonSetting.mockReset()
+    installRepositoryMutationMocks()
+    useSettingsStore.setState({
+      provider: 'gemini',
+      themePreference: 'system',
+      settingsView: 'basic',
+      wallpaper: 'thoughts-light',
+      loading: false,
+      settingsError: null,
+    })
+  })
+
+  it('reloads appearance and model settings from the active notebook and writes updates there', async () => {
+    const otherSettings = createOtherRepository()
+    runtime.current = otherSettings
+    runtime.switchTo('work')
+
+    await vi.waitFor(() => expect(useSettingsStore.getState().themePreference).toBe('dark'))
+    expect(useSettingsStore.getState()).toMatchObject({
+      provider: 'anthropic',
+      settingsView: 'advanced',
+    })
+    expect(otherSettings.getSetting).toHaveBeenCalledWith('appearance.theme')
+
+    await useSettingsStore.getState().updateWallpaper('none')
+    expect(otherSettings.setSetting).toHaveBeenCalledWith('appearance.wallpaper', 'none')
+    expect(settingsRepository.setSetting).not.toHaveBeenCalledWith('appearance.wallpaper', 'none')
   })
 })

@@ -2,6 +2,7 @@ import { useCallback } from 'react'
 import { EditorView } from '@codemirror/view'
 import { getCitationIndexFromTarget } from '../../lib/assistantMarkdown'
 import { isNarrowViewport } from '../../lib/viewport'
+import { isActiveWorkspace } from '../../lib/workspaceRuntime'
 import type { Day } from '../../lib/dayRepository'
 import type { ChatCitation as Citation, ChatUiMessage } from '../../store/useChatStore'
 import type { EditorPinReason } from './useEditorMountWindow'
@@ -10,6 +11,12 @@ type UseCitationNavigationParams = {
   days: Day[]
   editorRefs: React.MutableRefObject<Map<string, EditorView>>
   loadDay: (dayId: string) => Promise<unknown>
+  // False where no day may be created.
+  canCreateDay?: () => boolean
+  // The workspace this citation view was opened for. A citation followed after
+  // a fast switch never reveals or scrolls the other notebook.
+  workspaceId?: string
+  isWorkspaceActive?: () => boolean
   pinDayForEditorMount: (dayId: string, reason: EditorPinReason, recompute?: boolean) => void
   revealDay: (
     dayId: string,
@@ -73,6 +80,9 @@ export const useCitationNavigation = ({
   days,
   editorRefs,
   loadDay,
+  canCreateDay,
+  workspaceId,
+  isWorkspaceActive,
   pinDayForEditorMount,
   revealDay,
   setHighlightedQuote,
@@ -130,9 +140,17 @@ export const useCitationNavigation = ({
 
   const handleCitationClick = useCallback(
     async (citation: CitationTarget) => {
+      const stillActive = () => (isWorkspaceActive
+        ? isWorkspaceActive()
+        : !workspaceId || isActiveWorkspace(workspaceId))
+      if (!stillActive()) return
+
       const wasLoaded = days.some((day) => day.dayId === citation.day)
       if (!wasLoaded) {
+        // Opening a missing day creates it.
+        if (canCreateDay && !canCreateDay()) return
         await loadDay(citation.day)
+        if (!stillActive()) return
       }
 
       pinDayForEditorMount(citation.day, 'citation')
@@ -149,6 +167,7 @@ export const useCitationNavigation = ({
             })
           })
         })
+        if (!stillActive()) return
       }
 
       revealDay(citation.day, undefined, 'start', false, 'auto')
@@ -156,14 +175,17 @@ export const useCitationNavigation = ({
 
       if (!jumpedToQuote && !wasLoaded) {
         window.setTimeout(() => {
+          if (!stillActive()) return
           revealDay(citation.day, undefined, 'start', false, 'auto')
           void scrollToCitationQuote(citation)
         }, 220)
       }
     },
     [
+      canCreateDay,
       days,
       isNarrowViewportMode,
+      isWorkspaceActive,
       loadDay,
       pinDayForEditorMount,
       revealDay,
@@ -171,6 +193,7 @@ export const useCitationNavigation = ({
       setChatPanelOpen,
       setMode,
       setHighlightedQuote,
+      workspaceId,
     ],
   )
 

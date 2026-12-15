@@ -1,7 +1,12 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useDaySaveQueue } from './useDaySaveQueue'
-import { getEditorRevision, getPendingEditorDayIds } from '../../lib/pendingEditorSaves'
+import {
+  createPendingEditorSaves,
+  getEditorRevision,
+  getPendingEditorDayIds,
+} from '../../lib/pendingEditorSaves'
+import { runWorkspaceLeaveHooks } from '../../lib/workspaceLeaveHooks'
 import { acknowledgePendingDayDraft } from '../../lib/db'
 
 // Keep the real draft registry; only the IndexedDB snapshot is stubbed.
@@ -37,6 +42,50 @@ describe('editor drafts during daily sync', () => {
     expect(getPendingEditorDayIds().has('2026-09-30')).toBe(true)
     await act(async () => { finishSave() })
     expect(getPendingEditorDayIds().size).toBe(0)
+    unmount()
+  })
+
+  it('flushes pending saves for the notebook being left and not another one', async () => {
+    vi.useFakeTimers()
+    const drafts = new Map<string, { contentMd: string; generation: number }>()
+    let latest = 0
+    const flushDatabaseSave = vi.fn(async () => undefined)
+    const database = {
+      flushDatabaseSave,
+      getCommittedDayDraftGeneration: () => 0,
+      getPendingDayDraft: (dayId: string) => drafts.get(dayId) ?? null,
+      invalidatePendingDayDraft: (dayId: string) => {
+        drafts.delete(dayId)
+        latest += 1
+        return latest
+      },
+      registerPendingDayDraft: (dayId: string, contentMd: string) => {
+        latest += 1
+        drafts.set(dayId, { contentMd, generation: latest })
+        return latest
+      },
+    }
+    const workspace = {
+      id: 'custom-workspace',
+      database: database as never,
+      editor: createPendingEditorSaves(() => [...drafts.keys()]),
+    }
+    const updateDayContent = vi.fn(async () => true)
+    const { result, unmount } = renderHook(() => useDaySaveQueue({
+      workspace,
+      canSync: false,
+      updateDayContent,
+      onAutoPush: vi.fn(),
+    }))
+
+    act(() => result.current.scheduleSave('2026-09-30', 'Typing in custom'))
+    await act(async () => { await runWorkspaceLeaveHooks('another-workspace') })
+    expect(updateDayContent).not.toHaveBeenCalled()
+    expect(flushDatabaseSave).not.toHaveBeenCalled()
+
+    await act(async () => { await runWorkspaceLeaveHooks('custom-workspace') })
+    expect(updateDayContent).toHaveBeenCalledWith('2026-09-30', 'Typing in custom', expect.any(Number))
+    expect(flushDatabaseSave).toHaveBeenCalledOnce()
     unmount()
   })
 })

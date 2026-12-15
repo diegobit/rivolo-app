@@ -13,6 +13,7 @@ import { useDatabasePersistFailure } from '../hooks/useDatabasePersistFailure'
 import { useDatabaseLifecycle } from '../hooks/useDatabaseLifecycle'
 import { useKeyboardOffsetCssVar } from '../hooks/useKeyboardOffsetCssVar'
 import { useAutoSync } from './app-shell/useAutoSync'
+import { useWorkspaceStore } from '../lib/workspaceRuntime'
 import { isProviderReady } from '../lib/llm/readiness'
 import { getSetupNotices } from '../lib/setupAttention'
 import { buildAttentionItems } from '../lib/attention'
@@ -32,6 +33,7 @@ const backButtonClass =
 const MIN_BOTTOM_TRAY_HEIGHT_PX = 56
 const ATTENTION_AFTER_WELCOME_DELAY_MS = 3000
 const LOGO_FAST_CURRENT_RESET_MS = 900
+const DISCONNECTED_SYNC_STATUS = { connected: false, targetName: null, localDirty: false }
 
 export default function AppShell() {
   const location = useLocation()
@@ -50,6 +52,7 @@ export default function AppShell() {
   const highlightInputMode = useSettingsStore((state) => state.highlightInputMode)
   const loadSyncState = useSyncStore((state) => state.loadState)
   const syncStatus = useSyncStore((state) => state.status)
+  const syncStatusWorkspaceId = useSyncStore((state) => state.statusWorkspaceId)
   const syncing = useSyncStore((state) => state.syncing)
   const syncOperation = useSyncStore((state) => state.syncOperation)
   const syncAttention = useSyncStore((state) => state.syncAttention)
@@ -61,6 +64,11 @@ export default function AppShell() {
   const desktopPanelExpanded = useUIStore((state) => state.desktopPanelExpanded)
   const timelineEmpty = useUIStore((state) => state.timelineEmpty)
   const tabSync = useTabSyncState()
+  const workspaceStatus = useWorkspaceStore((state) => state.status)
+  const initializeWorkspaces = useWorkspaceStore((state) => state.initialize)
+  useEffect(() => {
+    void initializeWorkspaces()
+  }, [initializeWorkspaces])
   useDatabaseLifecycle()
   const [showShortcuts, setShowShortcuts] = useState(false)
   const [isScrolled, setIsScrolled] = useState(false)
@@ -385,7 +393,14 @@ export default function AppShell() {
   }, [isMobileHome, mode, setMode])
 
   useKeyboardOffsetCssVar()
-  useAutoSync(syncStatus, activeProvider)
+  // Without an open workspace registry, nothing syncs: the notebook behind the
+  // shell may not be the one the person expects.
+  const workspaceSyncBlocked = workspaceStatus === 'loading' || workspaceStatus === 'error'
+  useAutoSync(
+    workspaceSyncBlocked ? DISCONNECTED_SYNC_STATUS : syncStatus,
+    workspaceSyncBlocked ? null : activeProvider,
+    syncStatusWorkspaceId ?? null,
+  )
 
   useEffect(() => {
     if (!showShortcuts) return

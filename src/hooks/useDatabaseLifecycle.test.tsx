@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useDatabaseLifecycle } from './useDatabaseLifecycle'
-import { checkpointDatabaseSynchronously } from '../lib/db'
+import { checkpointDatabaseSynchronously, flushDatabaseSave, listWorkspaceDatabaseRuntimes } from '../lib/db'
 
 const lifecycle = vi.hoisted(() => ({ calls: [] as string[] }))
 
@@ -11,6 +11,7 @@ vi.mock('../lib/db', () => ({
     return true
   }),
   flushDatabaseSave: vi.fn(async () => undefined),
+  listWorkspaceDatabaseRuntimes: vi.fn(() => []),
   warmDatabaseForVisiblePage: vi.fn(async () => {
     lifecycle.calls.push('warm')
     return {}
@@ -30,6 +31,8 @@ vi.mock('../lib/tabSyncCoordinator', () => ({
 describe('app database lifecycle', () => {
   beforeEach(() => {
     lifecycle.calls.length = 0
+    vi.mocked(listWorkspaceDatabaseRuntimes).mockReturnValue([])
+    vi.mocked(flushDatabaseSave).mockClear()
   })
 
   it('submits the synchronous checkpoint before releasing the pagehide lease', async () => {
@@ -73,5 +76,27 @@ describe('app database lifecycle', () => {
     await waitFor(() => expect(lifecycle.calls).toContain('claim'))
 
     expect(lifecycle.calls).toEqual(['warm', 'claim'])
+  })
+
+  it('checkpoints and flushes notebooks opened alongside the original one', async () => {
+    const other = {
+      checkpointDatabaseSynchronously: vi.fn(() => { lifecycle.calls.push('other-checkpoint') }),
+      flushDatabaseSave: vi.fn(async () => { lifecycle.calls.push('other-flush') }),
+    }
+    vi.mocked(listWorkspaceDatabaseRuntimes).mockReturnValue([other] as never)
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    renderHook(() => useDatabaseLifecycle())
+    await waitFor(() => expect(lifecycle.calls).toContain('warm'))
+    lifecycle.calls.length = 0
+
+    act(() => window.dispatchEvent(new Event('pagehide')))
+    expect(lifecycle.calls).toEqual(['checkpoint', 'other-checkpoint', 'release'])
+
+    lifecycle.calls.length = 0
+    act(() => window.dispatchEvent(new Event('pageshow')))
+    await waitFor(() => expect(other.flushDatabaseSave).toHaveBeenCalled())
+    expect(flushDatabaseSave).toHaveBeenCalled()
+    expect(lifecycle.calls).toContain('claim')
+    expect(lifecycle.calls).toContain('other-flush')
   })
 })

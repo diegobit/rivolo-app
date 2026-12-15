@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const sync = vi.hoisted(() => ({
+  getActiveProviderId: vi.fn(async () => null),
   getActiveProviderStatus: vi.fn(),
   pullFromSync: vi.fn(),
   pushToSync: vi.fn(),
@@ -16,11 +17,28 @@ const stores = vi.hoisted(() => ({
   setSyncAttention: vi.fn(),
   syncAttention: null as { operation: string; message: string; at: number } | null,
 }))
+const runtime = vi.hoisted(() => {
+  const state = { activeId: 'legacy' }
+  const providers = new Map<string, { sync: typeof sync }>()
+  const storages = new Map<string, { editor: unknown }>()
+  return {
+    state,
+    providers,
+    storages,
+    getActiveWorkspaceId: () => state.activeId,
+    isActiveWorkspace: (workspaceId: string) => state.activeId === workspaceId,
+    getWorkspaceProviders: (workspaceId: string) => ({ sync: providers.get(workspaceId) ?? sync }),
+    getWorkspaceStorage: (workspaceId: string) =>
+      storages.get(workspaceId) ?? { editor: { getPendingEditorDayIds: () => new Set<string>() } },
+    assertWorkspaceCanSync: vi.fn(async () => undefined),
+    registerWorkspaceLeaveHook: vi.fn(() => () => undefined),
+  }
+})
 
-vi.mock('../lib/sync', () => sync)
 vi.mock('../lib/tabSyncCoordinator', () => ({
   ...coordinator,
 }))
+vi.mock('../lib/workspaceRuntime', () => runtime)
 vi.mock('./useDaysStore', () => ({
   useDaysStore: { getState: () => ({ loadTimeline: stores.loadTimeline }) },
 }))
@@ -38,12 +56,17 @@ vi.mock('./useSyncStore', () => ({
 }))
 
 import {
+  flushAutoPushToSync,
   pullFromSyncAndRefresh,
+  pullHiddenWorkspace,
   pushToSyncAndRefresh,
   recordSyncAttention,
+  runSyncTargetChange,
   scheduleAutoPushToSync,
 } from './syncActions'
+import { subscribeWorkspaceSyncCompleted } from '../lib/workspaceEvents'
 import { registerPendingEditorSaves } from '../lib/pendingEditorSaves'
+import * as pendingEditor from '../lib/pendingEditorSaves'
 
 describe('sync action tab coordination', () => {
   beforeEach(() => {
@@ -52,9 +75,15 @@ describe('sync action tab coordination', () => {
     stores.syncAttention = null
     coordinator.claimPrimaryTabForSync.mockReturnValue(null)
     coordinator.getTabSyncBlockReason.mockReturnValue(null)
+    sync.getActiveProviderStatus.mockResolvedValue({ localDirty: false })
     sync.pullFromSync.mockResolvedValue({ status: 'noop' })
     sync.pushToSync.mockResolvedValue({ status: 'pushed' })
-    sync.getActiveProviderStatus.mockResolvedValue({ localDirty: false })
+    runtime.state.activeId = 'legacy'
+    runtime.providers.clear()
+    runtime.providers.set('legacy', sync)
+    runtime.storages.clear()
+    runtime.storages.set('legacy', { editor: pendingEditor })
+    runtime.assertWorkspaceCanSync.mockResolvedValue(undefined)
   })
 
   afterEach(() => {
@@ -71,6 +100,23 @@ describe('sync action tab coordination', () => {
     )
     expect(sync.pullFromSync).not.toHaveBeenCalled()
     expect(coordinator.claimPrimaryTabForSync).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a settings target change behind an in-flight push', async () => {
+    let finishPush!: () => void
+    const upload = new Promise((resolve) => { finishPush = () => resolve({ status: 'pushed' }) })
+    sync.pushToSync.mockReturnValueOnce(upload)
+    const push = pushToSyncAndRefresh()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(sync.pushToSync).toHaveBeenCalledOnce()
+    const saveTarget = vi.fn(async () => undefined)
+    const change = runSyncTargetChange(saveTarget)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(saveTarget).not.toHaveBeenCalled()
+
+    finishPush()
+    await Promise.all([push, change])
+    expect(saveTarget).toHaveBeenCalledOnce()
   })
 
   it('does not schedule auto-push in a secondary tab', () => {
@@ -120,6 +166,112 @@ describe('sync action tab coordination', () => {
     await pushToSyncAndRefresh()
     expect(stores.loadTimeline).toHaveBeenCalledWith({ preserveWindow: true })
     expect(stores.loadSyncState).toHaveBeenCalled()
+  })
+
+  it('pushes the notebook that scheduled a delayed push after another one is shown', async () => {
+    sync.pushToSync.mockResolvedValue({ status: 'clean' })
+    scheduleAutoPushToSync()
+    // Team is now shown; its providers are not the original notebook's.
+    runtime.state.activeId = 'team-workspace'
+    try {
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(sync.pushToSync).toHaveBeenCalledWith(false)
+      expect(stores.loadSyncState).not.toHaveBeenCalled()
+    } finally {
+      runtime.state.activeId = 'legacy'
+    }
+  })
+
+  it('pushes the notebook an old editor names even when another one is shown', async () => {
+    sync.pushToSync.mockResolvedValue({ status: 'clean' })
+    runtime.state.activeId = 'team-workspace'
+    try {
+      scheduleAutoPushToSync('legacy')
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(sync.pushToSync).toHaveBeenCalledWith(false)
+    } finally {
+      runtime.state.activeId = 'legacy'
+    }
+  })
+
+  it('flushes only after a push requested during the running one has finished', async () => {
+    const releases: Array<() => void> = []
+    sync.pushToSync.mockImplementation(() => new Promise((resolve) => {
+      releases.push(() => resolve({ status: 'clean' }))
+    }))
+    scheduleAutoPushToSync('legacy')
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(releases).toHaveLength(1)
+
+    // A second edit's timer fires while the first upload is still running.
+    scheduleAutoPushToSync('legacy')
+    await vi.advanceTimersByTimeAsync(10_000)
+    let flushed = false
+    const flush = flushAutoPushToSync('legacy').then(() => { flushed = true })
+
+    releases[0]()
+    await vi.waitFor(() => expect(releases).toHaveLength(2))
+    expect(flushed).toBe(false)
+    releases[1]()
+    await flush
+    expect(flushed).toBe(true)
+  })
+
+  it('syncs an explicit non-shown workspace without mutating the shown stores', async () => {
+    const otherSync = {
+      getActiveProviderId: vi.fn(async () => null),
+      getActiveProviderStatus: vi.fn(async () => ({ localDirty: false, daily: false })),
+      pullFromSync: vi.fn(async () => ({ status: 'pulled' })),
+      pushToSync: vi.fn(async () => ({ status: 'pushed', attention: 'Remote changed.' })),
+    }
+    runtime.providers.set('other', otherSync)
+    runtime.storages.set('other', { editor: pendingEditor })
+    const completed = vi.fn()
+    const stop = subscribeWorkspaceSyncCompleted(completed)
+    try {
+      await pushToSyncAndRefresh(false, 'other')
+      expect(otherSync.pushToSync).toHaveBeenCalledWith(false)
+      expect(sync.pushToSync).not.toHaveBeenCalled()
+      expect(stores.setSyncing).not.toHaveBeenCalled()
+      expect(stores.setSyncAttention).not.toHaveBeenCalled()
+      expect(stores.loadSyncState).not.toHaveBeenCalled()
+      expect(stores.loadTimeline).not.toHaveBeenCalled()
+      expect(completed).toHaveBeenCalledWith({ workspaceId: 'other' })
+
+      completed.mockClear()
+      await pullFromSyncAndRefresh({ workspaceId: 'other' })
+      expect(otherSync.pullFromSync).toHaveBeenCalled()
+      expect(sync.pullFromSync).not.toHaveBeenCalled()
+      expect(stores.loadTimeline).not.toHaveBeenCalled()
+      expect(stores.loadSyncState).not.toHaveBeenCalled()
+      expect(completed).toHaveBeenCalledWith({ workspaceId: 'other' })
+    } finally {
+      stop()
+    }
+  })
+
+  it('pulls a hidden workspace quietly and announces it without touching the shown stores', async () => {
+    const otherSync = {
+      getActiveProviderId: vi.fn(async () => null),
+      getActiveProviderStatus: vi.fn(async () => ({ localDirty: false, daily: false })),
+      pullFromSync: vi.fn(async () => ({ status: 'pulled' })),
+      pushToSync: vi.fn(async () => ({ status: 'pushed' })),
+    }
+    runtime.providers.set('other', otherSync)
+    runtime.storages.set('other', { editor: pendingEditor })
+    const completed = vi.fn()
+    const stop = subscribeWorkspaceSyncCompleted(completed)
+    try {
+      await expect(pullHiddenWorkspace('other', ['2026-09-30'])).resolves.toBe(true)
+      expect(otherSync.pullFromSync).toHaveBeenCalledWith({ force: false, dayIds: ['2026-09-30'] })
+      expect(sync.pullFromSync).not.toHaveBeenCalled()
+      expect(stores.setSyncing).not.toHaveBeenCalled()
+      expect(stores.loadTimeline).not.toHaveBeenCalled()
+      expect(stores.loadSyncState).not.toHaveBeenCalled()
+      expect(completed).toHaveBeenCalledWith({ workspaceId: 'other' })
+    } finally {
+      stop()
+    }
   })
 
   it('clears attention after a successful automatic push', async () => {

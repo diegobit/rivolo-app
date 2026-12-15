@@ -6,7 +6,15 @@ import { useAutoSync } from './useAutoSync'
 import { registerPendingEditorSaves } from '../../lib/pendingEditorSaves'
 
 const provider = vi.hoisted(() => ({ getActiveProviderStatus: vi.fn() }))
-const actions = vi.hoisted(() => ({ blockedPushMessage: vi.fn(), pullFromSyncAndRefresh: vi.fn(), pushToSyncAndRefresh: vi.fn(), recordSyncAttention: vi.fn() }))
+const actions = vi.hoisted(() => ({
+  blockedPushMessage: vi.fn(),
+  clearSyncIssue: vi.fn(),
+  pullFromSyncAndRefresh: vi.fn(),
+  pushToSyncAndRefresh: vi.fn(),
+  recordSyncAttention: vi.fn(),
+  pullHiddenWorkspace: vi.fn(async () => true),
+  catchUpWorkspace: vi.fn(async () => true),
+}))
 vi.mock('../../lib/sync', () => provider)
 vi.mock('../../lib/tabSyncCoordinator', () => ({ getTabSyncBlockReason: () => null }))
 vi.mock('../../store/syncActions', () => actions)
@@ -36,12 +44,12 @@ describe('daily auto-sync audit', () => {
     actions.pullFromSyncAndRefresh.mockResolvedValue({ status: 'pulled', deferredDayIds: ['2026-09-30'] })
     const { hook } = await start()
     try {
-      expect(actions.pullFromSyncAndRefresh).toHaveBeenCalledWith({ force: false, skipDirty: true })
+      expect(actions.pullFromSyncAndRefresh).toHaveBeenCalledWith({ force: false, workspaceId: 'legacy', skipDirty: true })
       await act(async () => { await vi.advanceTimersByTimeAsync(9_000) })
       expect(actions.pushToSyncAndRefresh).toHaveBeenCalledTimes(1)
       await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
       expect(actions.pullFromSyncAndRefresh).toHaveBeenLastCalledWith({
-        force: false, skipDirty: true, dayIds: ['2026-09-30'],
+        force: false, workspaceId: 'legacy', skipDirty: true, dayIds: ['2026-09-30'],
       })
       expect(actions.pushToSyncAndRefresh).toHaveBeenCalledTimes(2)
     } finally { hook.unmount() }

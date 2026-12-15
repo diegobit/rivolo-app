@@ -1,7 +1,8 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { useAutoSync } from './useAutoSync'
+import { setWorkspaceLiveRelayHook, useAutoSync, type WorkspaceLiveRelaySubscription } from './useAutoSync'
 import { registerPendingEditorSaves } from '../../lib/pendingEditorSaves'
+import { useWorkspaceStore } from '../../lib/workspaceRuntime'
 
 const coordinator = vi.hoisted(() => ({
   getTabSyncBlockReason: vi.fn(),
@@ -13,6 +14,9 @@ const syncActions = vi.hoisted(() => ({
   pushToSyncAndRefresh: vi.fn(),
   recordBlockedPush: vi.fn(),
   recordSyncAttention: vi.fn(),
+  clearSyncIssue: vi.fn(),
+  pullHiddenWorkspace: vi.fn(async () => true),
+  catchUpWorkspace: vi.fn(async () => true),
 }))
 
 vi.mock('../../lib/tabSyncCoordinator', () => coordinator)
@@ -50,8 +54,10 @@ describe('useAutoSync tab coordination', () => {
       pending = []
       providerState.getActiveProviderStatus.mockResolvedValue({ localDirty: true })
       await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
-      expect(syncActions.pushToSyncAndRefresh).toHaveBeenCalledWith(false)
-      expect(syncActions.pullFromSyncAndRefresh).toHaveBeenLastCalledWith({ force: false, dayIds: ['2026-10-01'] })
+      expect(syncActions.pushToSyncAndRefresh).toHaveBeenCalledWith(false, 'legacy')
+      expect(syncActions.pullFromSyncAndRefresh).toHaveBeenLastCalledWith({
+        force: false, workspaceId: 'legacy', dayIds: ['2026-10-01'],
+      })
     } finally { unregister(); hook.unmount(); vi.restoreAllMocks() }
   })
 
@@ -138,7 +144,7 @@ describe('useAutoSync tab coordination', () => {
     )
 
     await waitFor(() => {
-      expect(syncActions.pushToSyncAndRefresh).toHaveBeenCalledWith(false)
+      expect(syncActions.pushToSyncAndRefresh).toHaveBeenCalledWith(false, 'legacy')
     })
     expect(syncActions.pullFromSyncAndRefresh).not.toHaveBeenCalled()
   })
@@ -149,7 +155,7 @@ describe('useAutoSync tab coordination', () => {
     )
 
     await waitFor(() => {
-      expect(syncActions.pullFromSyncAndRefresh).toHaveBeenCalledWith({ force: false })
+      expect(syncActions.pullFromSyncAndRefresh).toHaveBeenCalledWith({ force: false, workspaceId: 'legacy' })
     })
     expect(syncActions.pushToSyncAndRefresh).not.toHaveBeenCalled()
   })
@@ -387,5 +393,75 @@ describe('useAutoSync tab coordination', () => {
     })
 
     expect(syncActions.pullFromSyncAndRefresh).toHaveBeenCalledTimes(2)
+  })
+
+  it('waits for the switched notebook’s own sync status before starting', async () => {
+    renderHook(() =>
+      useAutoSync({ connected: true, targetName: '/inbox.md', localDirty: false }, 'dropbox', 'another-workspace'),
+    )
+
+    await act(async () => Promise.resolve())
+    expect(syncActions.pullFromSyncAndRefresh).not.toHaveBeenCalled()
+    expect(syncActions.pushToSyncAndRefresh).not.toHaveBeenCalled()
+  })
+
+  it('refreshes the other connected notebooks while All is shown', async () => {
+    const previous = useWorkspaceStore.getState()
+    useWorkspaceStore.setState({
+      status: 'ready',
+      view: 'all',
+      activeId: 'legacy',
+      registry: {
+        version: 2,
+        workspaces: [
+          { id: 'legacy', key: 'personal', name: 'Personal', color: 'blue', icon: 'book', createdAt: 0 },
+          { id: 'work', key: 'work', name: 'Work', color: 'green', icon: 'briefcase', createdAt: 1 },
+        ],
+      },
+    })
+    try {
+      renderHook(() =>
+        useAutoSync({ connected: true, targetName: '/inbox.md', localDirty: false }, 'dropbox', 'legacy'),
+      )
+      await waitFor(() => expect(syncActions.catchUpWorkspace).toHaveBeenCalledWith('work'))
+      expect(syncActions.pullFromSyncAndRefresh).toHaveBeenCalledWith({ force: false, workspaceId: 'legacy' })
+    } finally {
+      useWorkspaceStore.setState({
+        status: previous.status,
+        view: previous.view,
+        activeId: previous.activeId,
+        registry: previous.registry,
+      })
+    }
+  })
+
+  it('passes live relay events into the shared auto-sync loop', async () => {
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+    let subscription: WorkspaceLiveRelaySubscription | null = null
+    const stop = vi.fn()
+    setWorkspaceLiveRelayHook((next) => {
+      subscription = next
+      return stop
+    })
+    const { unmount } = renderHook(() =>
+      useAutoSync(daily, 'dropbox', 'legacy'),
+    )
+    try {
+      await waitFor(() => expect(subscription).not.toBeNull())
+      await act(async () => {
+        subscription!.onEvent({ type: 'day-changed', dayId: '2026-10-02' })
+      })
+      await waitFor(() =>
+        expect(syncActions.pullFromSyncAndRefresh).toHaveBeenCalledWith({
+          force: false, workspaceId: 'legacy', dayIds: ['2026-10-02'],
+        }),
+      )
+      unmount()
+      expect(stop).toHaveBeenCalledOnce()
+    } finally {
+      setWorkspaceLiveRelayHook(null)
+      vi.restoreAllMocks()
+    }
   })
 })

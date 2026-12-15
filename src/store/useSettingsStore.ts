@@ -27,7 +27,8 @@ import {
   type DismissedSetupNotices,
   type SetupNoticeId,
 } from '../lib/setupAttention'
-import { getJsonSetting, getSetting, setSetting, setSettings, updateJsonSetting } from '../lib/settingsRepository'
+import type { createSettingsRepository } from '../lib/settingsRepository'
+import { getActiveWorkspaceStorage, useWorkspaceStore } from '../lib/workspaceRuntime'
 import {
   getLocalThemePreference,
   normalizeThemePreference,
@@ -93,9 +94,26 @@ type NativeLlmProviderId = Exclude<LlmProviderId, 'openai-compatible'>
 type ModelSource = 'default' | 'custom'
 
 let settingsOperationQueue: Promise<void> = Promise.resolve()
+type SettingsRepository = ReturnType<typeof createSettingsRepository>
+// Each queued action reads and writes the notebook active when it starts, so
+// a switch mid-operation cannot split a read from its write.
+let operationSettings: SettingsRepository | null = null
+
+const activeSettings = () => operationSettings ?? getActiveWorkspaceStorage().settings
+
+const getSetting = (key: string) => activeSettings().getSetting(key)
+const getJsonSetting = <T,>(key: string) => activeSettings().getJsonSetting<T>(key)
+const setSetting = (key: string, value: string) => activeSettings().setSetting(key, value)
+const setSettings = (entries: Array<[string, string]>) => activeSettings().setSettings(entries)
+const updateJsonSetting = <T,>(key: string, update: (current: T | null) => T) =>
+  activeSettings().updateJsonSetting<T>(key, update)
 
 const serializeSettingsOperation = <T>(operation: () => Promise<T>) => {
-  const queued = settingsOperationQueue.then(operation, operation)
+  const run = () => {
+    operationSettings = getActiveWorkspaceStorage().settings
+    return operation().finally(() => { operationSettings = null })
+  }
+  const queued = settingsOperationQueue.then(run, run)
   settingsOperationQueue = queued.then(() => undefined, () => undefined)
   return queued
 }
@@ -213,6 +231,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
 
   loadSettings: async () => {
     return serializeSettingsOperation(async () => {
+    const workspaceId = useWorkspaceStore.getState().activeId
     set({ loading: true, settingsError: null })
 
     try {
@@ -355,6 +374,10 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         migrations.push(['appearance.monospaceFont', monospaceFont])
       }
       if (!storedTitleFont || !isTitleFont(storedTitleFont)) migrations.push(['appearance.titleFont', titleFont])
+
+      // The active notebook changed while this load was in flight; its own
+      // load is queued after this one and owns the state.
+      if (useWorkspaceStore.getState().activeId !== workspaceId) return
 
       syncThemePreference(themePreference)
       syncAnimationsPreference(animations)
@@ -581,3 +604,9 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     })
   },
 }))
+
+// Appearance and model preferences belong to the notebook they were set in.
+useWorkspaceStore.subscribe((state, previous) => {
+  if (state.activeId === previous.activeId || state.status !== 'ready') return
+  void useSettingsStore.getState().loadSettings()
+})
