@@ -290,4 +290,67 @@ describe('WorkspacesSection', () => {
     expect(screen.getByText('Sync and data controls')).toBeVisible()
     expect(useWorkspaceStore.getState().activeId).toBe('legacy')
   })
+
+  it('warns and removes a workspace from Agent access before deleting it', async () => {
+    const user = userEvent.setup()
+    setWorkspaces([personal, work])
+    const onBeforeDeleteWorkspace = vi.fn(async () => undefined)
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=workspaces&workspace=work']}>
+        <WorkspacesSection
+          selectedWorkspaceId={work.id}
+          refreshKey="0"
+          isWorkspaceInAgentAccess={(workspaceKey) => workspaceKey === 'work'}
+          onBeforeDeleteWorkspace={onBeforeDeleteWorkspace}
+        />
+      </MemoryRouter>,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Customize Work' }))
+    await user.click(screen.getByRole('button', { name: 'Delete workspace' }))
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(
+      '“Work” is included in Agent access',
+    )
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(
+      'removes it from Agent access',
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Delete from this device' }))
+    await waitFor(() =>
+      expect(onBeforeDeleteWorkspace).toHaveBeenCalledExactlyOnceWith(work),
+    )
+    await waitFor(() =>
+      expect(deleteWorkspace).toHaveBeenCalledExactlyOnceWith('work-id'),
+    )
+    expect(onBeforeDeleteWorkspace.mock.invocationCallOrder[0]).toBeLessThan(
+      deleteWorkspace.mock.invocationCallOrder[0],
+    )
+  })
+
+  it('keeps the workspace when removing its Agent access fails before deletion', async () => {
+    const user = userEvent.setup()
+    setWorkspaces([personal, work])
+    const onBeforeDeleteWorkspace = vi.fn(async () => {
+      throw new Error('Agent access could not be updated. The workspace was not deleted.')
+    })
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=workspaces&workspace=work']}>
+        <WorkspacesSection
+          selectedWorkspaceId={work.id}
+          isWorkspaceInAgentAccess={(workspaceKey) => workspaceKey === 'work'}
+          onBeforeDeleteWorkspace={onBeforeDeleteWorkspace}
+        />
+      </MemoryRouter>,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Customize Work' }))
+    await user.click(screen.getByRole('button', { name: 'Delete workspace' }))
+    await user.click(screen.getByRole('button', { name: 'Delete from this device' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Agent access could not be updated. The workspace was not deleted.',
+    )
+    expect(deleteWorkspace).not.toHaveBeenCalled()
+    expect(useWorkspaceStore.getState().registry?.workspaces).toHaveLength(2)
+  })
 })

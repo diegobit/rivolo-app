@@ -1,0 +1,261 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { AgentAccessProfile } from './agentAccess'
+import {
+  claimAgentAccessWorkspace,
+  loadWorkspaceAgentCandidates,
+  resolveLegacyProfileWorkspaceKey,
+  retireAgentAccessWorkspaceMarker,
+  storedAgentAccessWorkspaceMarker,
+  workspaceHasActiveAgentAccess,
+  workspaceSyncSettingsUrl,
+  type WorkspaceAgentCandidate,
+} from './workspaceAgentAccess'
+import type { WorkspaceRegistry } from './workspaceRegistry'
+
+const workspaceProviders = vi.hoisted(() => ({
+  getWorkspaceProviders: vi.fn(),
+}))
+
+vi.mock('./workspaceProviders', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./workspaceProviders')>()
+  return {
+    ...actual,
+    getWorkspaceProviders: workspaceProviders.getWorkspaceProviders,
+  }
+})
+
+const profile: AgentAccessProfile = {
+  profileId: '00000000-0000-4000-8000-000000000001',
+  provider: 'dropbox',
+  providerAccountId: 'dbid:p',
+  providerEmail: 'person@example.test',
+  providerName: 'Person',
+  target: { path: '/Personal/inbox.md' },
+  timeZone: 'Europe/Rome',
+  createdAt: '2026-10-01T00:00:00.000Z',
+  updatedAt: '2026-10-01T00:00:00.000Z',
+  revokedAt: null,
+}
+
+const candidate = (
+  overrides: Partial<WorkspaceAgentCandidate> = {},
+): WorkspaceAgentCandidate => ({
+  workspaceId: 'legacy',
+  workspaceKey: 'personal',
+  label: 'Personal',
+  color: 'blue',
+  icon: 'book',
+  displayOrder: 0,
+  provider: 'dropbox',
+  connected: true,
+  accountId: 'dbid:p',
+  accountLabel: 'person@example.test',
+  targetLabel: '/Personal/inbox.md',
+  daily: false,
+  dailyFolderId: null,
+  offlineReady: true,
+  localDirty: false,
+  enableTarget: { provider: 'dropbox', path: '/Personal/inbox.md' },
+  ready: true,
+  notReadyReason: null,
+  ...overrides,
+})
+
+const registryWithPersonalAndStudio: WorkspaceRegistry = {
+  version: 2,
+  workspaces: [
+    {
+      id: 'legacy',
+      key: 'personal',
+      name: 'Personal',
+      color: 'blue',
+      icon: 'book',
+      createdAt: 0,
+    },
+    {
+      id: 'studio-id',
+      key: 'studio',
+      name: 'Studio',
+      color: 'purple',
+      icon: 'compass',
+      createdAt: 1,
+    },
+  ],
+}
+
+afterEach(() => {
+  vi.clearAllMocks()
+  window.localStorage.clear()
+})
+
+describe('workspace Agent access markers', () => {
+  it('claims ownership and restores the previous marker when enabling fails', () => {
+    window.localStorage.setItem('rivolo.agent-access-workspace', 'personal')
+    const restore = claimAgentAccessWorkspace('studio')
+    expect(storedAgentAccessWorkspaceMarker()).toBe('studio')
+    restore()
+    expect(storedAgentAccessWorkspaceMarker()).toBe('personal')
+
+    const retireRestore = claimAgentAccessWorkspace('studio')
+    retireAgentAccessWorkspaceMarker()
+    expect(storedAgentAccessWorkspaceMarker()).toBeNull()
+    retireRestore()
+    expect(storedAgentAccessWorkspaceMarker()).toBe('personal')
+  })
+
+  it('resolves a legacy profile by its target or by the stored marker', () => {
+    const personal = candidate()
+    const studio = candidate({
+      workspaceId: 'studio-id',
+      workspaceKey: 'studio',
+      label: 'Studio',
+      color: 'purple',
+      icon: 'compass',
+      displayOrder: 1,
+      targetLabel: '/Studio/inbox.md',
+      enableTarget: { provider: 'dropbox', path: '/Studio/inbox.md' },
+    })
+
+    expect(resolveLegacyProfileWorkspaceKey(profile, [personal, studio], null)).toBe(
+      'personal',
+    )
+    expect(
+      resolveLegacyProfileWorkspaceKey(
+        { ...profile, target: { path: '/moved.md' } },
+        [personal, studio],
+        'studio-id',
+      ),
+    ).toBe('studio')
+    expect(
+      resolveLegacyProfileWorkspaceKey(
+        { ...profile, target: { path: '/moved.md' } },
+        [personal, studio],
+        null,
+      ),
+    ).toBe('ambiguous')
+  })
+
+  it('recognizes active connection members and ambiguous legacy ownership', () => {
+    expect(
+      workspaceHasActiveAgentAccess(
+        {
+          state: 'enabled',
+          mode: 'connection',
+          connectionId: 'conn-1',
+          profile,
+          members: [
+            {
+              workspaceKey: 'studio',
+              workspaceLabel: 'Studio',
+              displayOrder: 0,
+              profile,
+            },
+          ],
+          message: null,
+        },
+        'studio',
+      ),
+    ).toBe(true)
+    expect(
+      workspaceHasActiveAgentAccess(
+        {
+          state: 'enabled',
+          mode: 'connection',
+          connectionId: 'conn-1',
+          profile,
+          members: [
+            {
+              workspaceKey: 'personal',
+              workspaceLabel: 'Personal',
+              displayOrder: 0,
+              profile,
+            },
+          ],
+          message: null,
+        },
+        'studio',
+      ),
+    ).toBe(false)
+    expect(
+      workspaceHasActiveAgentAccess(
+        { state: 'enabled', mode: 'profile', profile, message: null },
+        'studio',
+        'ambiguous',
+      ),
+    ).toBe(true)
+  })
+
+  it('builds the workspace sync settings link from the workspace key', () => {
+    expect(workspaceSyncSettingsUrl('studio')).toBe(
+      '/settings?tab=workspaces&workspace=studio#settings-sync',
+    )
+  })
+})
+
+describe('loadWorkspaceAgentCandidates', () => {
+  it('reads each workspace provider state and enforces the Dropbox target', async () => {
+    workspaceProviders.getWorkspaceProviders.mockImplementation((workspaceId: string) =>
+      workspaceId === 'legacy'
+        ? {
+            sync: {
+              getActiveProviderId: vi.fn(async () => 'dropbox'),
+              getActiveProviderStatus: vi.fn(async () => ({
+                connected: false,
+                lastSyncAt: null,
+                localDirty: false,
+                offlineReady: false,
+              })),
+            },
+            dropboxState: {
+              getDropboxState: vi.fn(async () => ({
+                connected: true,
+                filePath: '/Personal/inbox.md',
+                accountId: 'dbid:p',
+                accountEmail: 'person@example.test',
+                accountName: 'Person',
+                lastSyncAt: null,
+                localDirty: false,
+              })),
+            },
+          }
+        : {
+            sync: {
+              getActiveProviderId: vi.fn(async () => null),
+              getActiveProviderStatus: vi.fn(),
+            },
+          })
+
+    const candidates = await loadWorkspaceAgentCandidates(registryWithPersonalAndStudio)
+
+    expect(candidates.map((entry) => entry.workspaceKey)).toEqual(['personal', 'studio'])
+    expect(candidates[0]).toMatchObject({
+      workspaceId: 'legacy',
+      workspaceKey: 'personal',
+      label: 'Personal',
+      color: 'blue',
+      icon: 'book',
+      displayOrder: 0,
+      provider: 'dropbox',
+      connected: true,
+      accountLabel: 'Person · person@example.test',
+      targetLabel: '/Personal/inbox.md',
+      ready: true,
+      notReadyReason: null,
+    })
+    expect(candidates[0].enableTarget).toEqual({
+      provider: 'dropbox',
+      path: '/Personal/inbox.md',
+    })
+    expect(candidates[1]).toMatchObject({
+      workspaceId: 'studio-id',
+      workspaceKey: 'studio',
+      label: 'Studio',
+      color: 'purple',
+      icon: 'compass',
+      displayOrder: 1,
+      provider: null,
+      ready: false,
+      notReadyReason: 'Connect cloud sync before including Studio.',
+    })
+  })
+})

@@ -15,6 +15,7 @@ import {
   type WorkspaceRecord,
 } from '../../lib/workspaceRegistry'
 import { buttonDanger, buttonPrimary, buttonSecondary } from '../../lib/ui'
+import { workspaceAgentAccessDeleteWarning } from '../../lib/workspaceAgentAccess'
 import WorkspaceBadge from '../workspaces/WorkspaceBadge'
 
 const COLOR_NAMES: Record<WorkspaceColor, string> = {
@@ -113,6 +114,8 @@ type WorkspaceEditorProps = {
   index: number
   selectedWorkspaceId: string | null
   onClose: () => void
+  isWorkspaceInAgentAccess?: (workspaceKey: string) => boolean
+  onBeforeDeleteWorkspace?: (workspace: WorkspaceRecord) => Promise<void>
 }
 
 function WorkspaceEditor({
@@ -121,6 +124,8 @@ function WorkspaceEditor({
   index,
   selectedWorkspaceId,
   onClose,
+  isWorkspaceInAgentAccess,
+  onBeforeDeleteWorkspace,
 }: WorkspaceEditorProps) {
   const navigate = useNavigate()
   const { search, hash } = useLocation()
@@ -189,8 +194,11 @@ function WorkspaceEditor({
     void run(() => reorderWorkspaces(orderedIds))
   }
 
+  const inAgentAccess = isWorkspaceInAgentAccess?.(workspace.key) ?? false
+
   const handleDelete = async () => {
     await run(async () => {
+      if (inAgentAccess) await onBeforeDeleteWorkspace?.(workspace)
       await deleteWorkspace(workspace.id)
       const remaining = useWorkspaceStore.getState().registry?.workspaces ?? []
       if (selectedWorkspaceId === workspace.id && remaining[0]) {
@@ -364,6 +372,11 @@ function WorkspaceEditor({
                 Local notes on this device will be removed. Cloud files in Dropbox or Google
                 Drive stay untouched.
               </p>
+              {inAgentAccess && (
+                <p className="mt-2 rounded-lg border border-rose-200 bg-rose-100 px-2.5 py-2 text-xs font-semibold text-rose-800">
+                  {workspaceAgentAccessDeleteWarning(workspace.name)}
+                </p>
+              )}
               <div className="mt-3 flex flex-wrap gap-2">
                 <button
                   type="button"
@@ -395,12 +408,16 @@ type WorkspacesSectionProps = {
   // never changes the Timeline; its own chooser does.
   selectedWorkspaceId: string | null
   refreshKey?: string
+  isWorkspaceInAgentAccess?: (workspaceKey: string) => boolean
+  onBeforeDeleteWorkspace?: (workspace: WorkspaceRecord) => Promise<void>
   children?: ReactNode
 }
 
 export default function WorkspacesSection({
   selectedWorkspaceId,
   refreshKey = '',
+  isWorkspaceInAgentAccess,
+  onBeforeDeleteWorkspace,
   children,
 }: WorkspacesSectionProps) {
   const { search, hash } = useLocation()
@@ -517,6 +534,8 @@ export default function WorkspacesSection({
                       workspaces={workspaces}
                       index={index}
                       selectedWorkspaceId={selectedWorkspaceId}
+                      isWorkspaceInAgentAccess={isWorkspaceInAgentAccess}
+                      onBeforeDeleteWorkspace={onBeforeDeleteWorkspace}
                       onClose={() => setExpandedId(null)}
                     />
                   </div>

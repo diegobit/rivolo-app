@@ -1,6 +1,6 @@
 import { moveAgentAccessToDailyNotebook } from '../lib/agentAccess'
 import { migrateActiveNotebookAndRefresh, runSyncTargetChange } from '../store/syncActions'
-import { useCallback, useEffect, useReducer, useState } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import AppearanceSection from '../components/settings/AppearanceSection'
 import DataSection, { type CloudVersionHistory } from '../components/settings/DataSection'
@@ -9,6 +9,7 @@ import AttentionBanner from '../components/settings/AttentionBanner'
 import McpOAuthPendingBanner from '../components/settings/McpOAuthPendingBanner'
 import SyncSection from '../components/settings/SyncSection'
 import WorkspacesSection from '../components/settings/WorkspacesSection'
+import WorkspaceAgentAccessSection from '../components/settings/WorkspaceAgentAccessSection'
 import AgentAccessPanel from '../components/settings/AgentAccessPanel'
 import { getBodyFontChoice, getFontPreset } from '../lib/fonts'
 import { shareOrDownload } from '../lib/share'
@@ -22,10 +23,20 @@ import { claimPrimaryTabForSync } from '../lib/tabSyncCoordinator'
 import { useTabSyncState } from '../hooks/useTabSyncState'
 import {
   agentAccessDisableWarning,
+  agentAccessRemoveNotebookWarning,
   runConfirmedAgentAccessDisable,
   runWithAgentAccessSafety,
   useAgentAccess,
 } from './settings/useAgentAccess'
+import {
+  claimAgentAccessWorkspace,
+  loadWorkspaceAgentCandidates,
+  resolveLegacyProfileWorkspaceKey,
+  storedAgentAccessWorkspaceMarker,
+  workspaceHasActiveAgentAccess,
+  type LegacyProfileWorkspaceResolution,
+  type WorkspaceAgentCandidate,
+} from '../lib/workspaceAgentAccess'
 import { useDatabasePersistFailure } from '../hooks/useDatabasePersistFailure'
 import { useMcpOAuthPending } from './settings/useMcpOAuthPending'
 import { useSyncProviderActions } from './settings/useSyncProviderActions'
@@ -152,7 +163,10 @@ type NotebookSettingsProps = {
   // The notebook these controls read and change, named by ID. It may be one
   // the Timeline does not show.
   workspaceId: string
+  workspaceKey: string | null
   workspaceName: string | null
+  workspaceCount: number
+  resolvedLegacyWorkspaceKey: LegacyProfileWorkspaceResolution
   online: boolean
   agentAccess: ReturnType<typeof useAgentAccess>
   oauthPending: ReturnType<typeof useMcpOAuthPending>
@@ -170,7 +184,10 @@ function NotebookSettings(props: NotebookSettingsProps) {
 
 function LoadedNotebookSettings({
   workspaceId: settingsWorkspaceId,
+  workspaceKey,
   workspaceName,
+  workspaceCount,
+  resolvedLegacyWorkspaceKey,
   online,
   agentAccess,
   oauthPending,
@@ -180,6 +197,7 @@ function LoadedNotebookSettings({
 }: NotebookSettingsProps & { notebook: NotebookSyncView; refresh: () => Promise<void> }) {
   const location = useLocation()
   const { dropbox, googleDrive, activeProvider, status: activeSyncStatus } = notebook
+  const workspaceRegistry = useWorkspaceStore((state) => state.registry)
   const [running, setRunning] = useState(false)
   // Only the shown notebook drives the Timeline's sync indicator and
   // attention; another notebook reports its own runs here.
@@ -233,23 +251,71 @@ function LoadedNotebookSettings({
   const selectedSummary = selectedSyncProvider === 'dropbox' ? dropboxSummary : googleDriveSummary
   const selectedTarget = selectedSyncProvider === 'dropbox' ? dropboxPath : googleFileName
   const selectedTargetDirty = selectedSyncProvider === 'dropbox' ? isDropboxPathDirty : isGoogleFileNameDirty
-  const agentAccessBoundToSelectedProvider =
-    agentAccess.view.state === 'enabled' &&
-    agentAccess.view.profile.provider === selectedSyncProvider
+
+  const activeMember = useMemo(() => {
+    if (agentAccess.view.state !== 'enabled') return null
+    if (agentAccess.view.mode === 'connection') {
+      if (!workspaceKey) return null
+      return (
+        agentAccess.view.members?.find((member) => member.workspaceKey === workspaceKey)
+          ?.profile ?? null
+      )
+    }
+    if (workspaceCount === 1) return workspaceKey ? agentAccess.view.profile : null
+    if (
+      workspaceKey &&
+      (resolvedLegacyWorkspaceKey === workspaceKey ||
+        resolvedLegacyWorkspaceKey === 'ambiguous')
+    ) {
+      return agentAccess.view.profile
+    }
+    return null
+  }, [
+    agentAccess.view,
+    resolvedLegacyWorkspaceKey,
+    workspaceCount,
+    workspaceKey,
+  ])
+  const agentAccessEnabledHere = Boolean(activeMember)
+  const agentAccessBoundToSelectedProvider = Boolean(
+    activeMember && activeMember.provider === selectedSyncProvider,
+  )
+  const otherWorkspaceMember =
+    agentAccess.view.state === 'enabled' && agentAccess.view.mode === 'connection'
+      ? agentAccess.view.members?.find((member) => member.workspaceKey !== workspaceKey)
+      : null
+  const otherWorkspaceLabel = otherWorkspaceMember
+    ? workspaceRegistry?.workspaces.find(
+        (workspace) => workspace.key === otherWorkspaceMember.workspaceKey,
+      )?.name ?? otherWorkspaceMember.workspaceLabel
+    : null
 
   const runWithAgentSafety = async (
     actionLabel: string,
     action: () => Promise<void>,
-    requiresDisable = agentAccess.enabled,
+    requiresDisable = agentAccessEnabledHere,
   ) => {
+    const useScopedWorkspaceDisable = Boolean(
+      workspaceKey &&
+        agentAccess.view.state === 'enabled' &&
+        agentAccess.view.mode === 'connection',
+    )
+    const confirmMessage =
+      useScopedWorkspaceDisable && workspaceName && otherWorkspaceLabel
+        ? agentAccessRemoveNotebookWarning(
+            workspaceName,
+            otherWorkspaceLabel,
+            `This will ${actionLabel}`,
+          )
+        : agentAccessDisableWarning(`This will ${actionLabel} and disable Agent access`)
     const result = await runWithAgentAccessSafety({
       statusKnown: agentAccess.statusKnown,
       enabled: requiresDisable,
-      confirmDisable: () =>
-        window.confirm(
-          agentAccessDisableWarning(`This will ${actionLabel} and disable Agent access`),
-        ),
-      disable: agentAccess.disable,
+      confirmDisable: () => window.confirm(confirmMessage),
+      disable:
+        useScopedWorkspaceDisable && workspaceKey
+          ? () => agentAccess.disableWorkspace(workspaceKey, workspaceName ?? undefined)
+          : agentAccess.disable,
       action,
     })
     if (result === 'cancelled') {
@@ -364,7 +430,11 @@ function LoadedNotebookSettings({
     if (!active || active !== selectedSyncProvider ||
       !status.daily || !status.notebookChannel) return
     if (status.localDirty || !status.offlineReady) throw new Error('Finish syncing your days before moving Agent access.')
-    await moveAgentAccessToDailyNotebook(active, status.notebookChannel)
+    await moveAgentAccessToDailyNotebook({
+      provider: active,
+      dailyFolderId: status.notebookChannel,
+      ...(workspaceKey ? { workspaceKey } : {}),
+    })
     await agentAccess.load()
   }
 
@@ -409,19 +479,38 @@ function LoadedNotebookSettings({
     await runWithAgentSafety(
       'switch sync providers',
       handleActivate,
-      agentAccess.enabled && activeProvider !== selectedSyncProvider,
+      agentAccessEnabledHere && activeProvider !== selectedSyncProvider,
     )
   }
 
   const handleEnableAgentAccess = async () => {
+    let restoreOwner = () => {}
+    if (workspaceKey) {
+      try {
+        restoreOwner = claimAgentAccessWorkspace(workspaceKey)
+      } catch (error) {
+        setSyncStatus(error instanceof Error ? error.message : 'Agent access could not be enabled.')
+        return
+      }
+    }
     const dailyFolderId = activeSyncStatus.daily ? activeSyncStatus.notebookChannel ?? undefined : undefined
     const googleFile = googleDrive.fileId ?? dailyFolderId
     const enabled = selectedSyncProvider === 'dropbox'
-      ? await agentAccess.enable({ provider: 'dropbox', path: savedDropboxPath, dailyFolderId })
+      ? await agentAccess.enable(
+          { provider: 'dropbox', path: savedDropboxPath, dailyFolderId },
+          settingsWorkspaceId,
+        )
       : selectedSyncProvider === 'google-drive' && googleFile
-        ? await agentAccess.enable({ provider: 'google-drive', fileId: googleFile, dailyFolderId })
+        ? await agentAccess.enable(
+            { provider: 'google-drive', fileId: googleFile, dailyFolderId },
+            settingsWorkspaceId,
+          )
         : false
-    if (enabled) await oauthPending.continueAfterEnable()
+    if (!enabled) {
+      restoreOwner()
+      return
+    }
+    await oauthPending.continueAfterEnable()
   }
 
   // Sync attention belongs to the active provider of the shown notebook; only
@@ -461,7 +550,7 @@ function LoadedNotebookSettings({
           openRequest={syncOpenRequest}
           onMigrate={whileRunning(handleDailyUpgrade)}
           onMigrateAgent={activeSyncStatus.daily && agentAccessBoundToSelectedProvider &&
-            agentAccess.view.state === 'enabled' && !agentAccess.view.profile.dailyFolderId ? handleAgentUpgrade : undefined}
+            activeMember && !activeMember.dailyFolderId ? handleAgentUpgrade : undefined}
           showForcePull={pullRefused || selectedAttention?.operation === 'pull'}
           showForcePush={pushBlocked || selectedAttention?.operation === 'push'}
           onProviderChange={(nextProvider) => {
@@ -494,7 +583,7 @@ function LoadedNotebookSettings({
                 ? Boolean(savedDropboxPath.trim())
                 : Boolean(googleDrive.fileId || activeSyncStatus.daily && activeSyncStatus.notebookChannel),
             statusKnown: agentAccess.statusKnown,
-            enabled: agentAccess.enabled,
+            enabled: agentAccessEnabledHere,
             boundToProvider: agentAccessBoundToSelectedProvider,
             hidePanel: true,
             onEnable: handleEnableAgentAccess,
@@ -599,14 +688,16 @@ function NotebookDataSettings({ workspaceId: settingsWorkspaceId, workspaceName,
   )
 }
 
-function AssistantAgentAccess({ workspaceId, workspaceName, online, agentAccess, oauthPending }: {
+function AssistantAgentAccess({ workspaceId, workspaceKey, workspaceName, online, agentAccess, oauthPending }: {
   workspaceId: string
+  workspaceKey: string | null
   workspaceName: string | null
   online: boolean
   agentAccess: ReturnType<typeof useAgentAccess>
   oauthPending: ReturnType<typeof useMcpOAuthPending>
 }) {
   const { view } = useNotebookSyncView(workspaceId)
+  const [enableError, setEnableError] = useState<string | null>(null)
   if (!view) {
     return (
       <section id="settings-agent-access" className="settings-card scroll-mt-24" aria-label="Agent access">
@@ -622,16 +713,38 @@ function AssistantAgentAccess({ workspaceId, workspaceName, online, agentAccess,
     : Boolean(view.googleDrive.fileId || view.status.daily && view.status.notebookChannel))
 
   const handleEnable = async () => {
+    setEnableError(null)
+    let restoreOwner = () => {}
+    if (workspaceKey) {
+      try {
+        restoreOwner = claimAgentAccessWorkspace(workspaceKey)
+      } catch (error) {
+        setEnableError(
+          error instanceof Error ? error.message : 'Agent access could not be enabled.',
+        )
+        return
+      }
+    }
     const dailyFolderId = view.activeProvider === provider && view.status.daily
       ? view.status.notebookChannel ?? undefined
       : undefined
     const googleFile = view.googleDrive.fileId ?? dailyFolderId
     const enabled = provider === 'dropbox'
-      ? await agentAccess.enable({ provider: 'dropbox', path: savedDropboxPath, dailyFolderId })
+      ? await agentAccess.enable(
+          { provider: 'dropbox', path: savedDropboxPath, dailyFolderId },
+          workspaceId,
+        )
       : googleFile
-        ? await agentAccess.enable({ provider: 'google-drive', fileId: googleFile, dailyFolderId })
+        ? await agentAccess.enable(
+            { provider: 'google-drive', fileId: googleFile, dailyFolderId },
+            workspaceId,
+          )
         : false
-    if (enabled) await oauthPending.continueAfterEnable()
+    if (!enabled) {
+      restoreOwner()
+      return
+    }
+    await oauthPending.continueAfterEnable()
   }
 
   const handleDisable = async () => {
@@ -647,6 +760,11 @@ function AssistantAgentAccess({ workspaceId, workspaceName, online, agentAccess,
         {workspaceName ? `${workspaceName}: ` : ''}Let connected agents read and write this
         notebook through its cloud sync.
       </p>
+      {enableError && (
+        <p className="mt-2 text-xs text-rose-700" role="alert">
+          {enableError}
+        </p>
+      )}
       <div className="mt-3">
         <AgentAccessPanel
           provider={provider}
@@ -692,6 +810,10 @@ export default function Settings() {
     : activeId
   const [online, setOnline] = useState(navigator.onLine)
   const [initialLoadDone, setInitialLoadDone] = useState(false)
+  const [workspaceCandidates, setWorkspaceCandidates] =
+    useState<WorkspaceAgentCandidate[] | null>(null)
+  const [chosenLegacyWorkspaceKey, setChosenLegacyWorkspaceKey] = useState<string | null>(null)
+  const [agentActionStatus, setAgentActionStatus] = useState<string | null>(null)
   const [notebookVersion, notebookChanged] = useReducer((version: number) => version + 1, 0)
   const onNotebookChanged = useCallback(() => notebookChanged(), [])
   const agentAccess = useAgentAccess(online)
@@ -756,7 +878,193 @@ export default function Settings() {
     }
   }, [])
 
+  const workspaceCount = workspaceRegistry?.workspaces.length ?? 0
+  const workspacesReadyWithRegistry = workspacesReady && Boolean(workspaceRegistry)
+
+  useEffect(() => {
+    if (!workspacesReadyWithRegistry || !workspaceRegistry) return
+    let cancelled = false
+    void loadWorkspaceAgentCandidates(workspaceRegistry)
+      .then((next) => {
+        if (!cancelled) setWorkspaceCandidates(next)
+      })
+      .catch((error) => {
+        console.error('[AgentAccess] candidate load failed', { error })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [
+    workspacesReadyWithRegistry,
+    workspaceRegistry,
+    workspaceCount,
+    activeId,
+    notebookVersion,
+    syncing,
+    activeProvider,
+    activeSyncStatus.lastSyncAt,
+    activeSyncStatus.daily,
+    activeSyncStatus.notebookChannel,
+    agentAccess.view,
+  ])
+
+  const resolvedLegacyWorkspaceKey = useMemo<LegacyProfileWorkspaceResolution>(() => {
+    if (
+      !workspacesReady ||
+      !workspaceRegistry ||
+      !workspaceCandidates ||
+      agentAccess.view.state !== 'enabled' ||
+      agentAccess.view.mode === 'connection'
+    ) {
+      return null
+    }
+    if (chosenLegacyWorkspaceKey) return chosenLegacyWorkspaceKey
+    return resolveLegacyProfileWorkspaceKey(
+      agentAccess.view.profile,
+      workspaceCandidates,
+      storedAgentAccessWorkspaceMarker(),
+    )
+  }, [
+    agentAccess.view,
+    chosenLegacyWorkspaceKey,
+    workspaceCandidates,
+    workspaceRegistry,
+    workspacesReady,
+  ])
+
+  const showWorkspaceAgentAccess =
+    workspacesReadyWithRegistry &&
+    (workspaceCount >= 2 ||
+      (agentAccess.view.state === 'enabled' &&
+        agentAccess.view.mode === 'connection' &&
+        (agentAccess.view.members?.length ?? 0) >= 2))
+
+  const isWorkspaceInAgentAccess = useCallback(
+    (workspaceKey: string) =>
+      workspaceHasActiveAgentAccess(agentAccess.view, workspaceKey, resolvedLegacyWorkspaceKey),
+    [agentAccess.view, resolvedLegacyWorkspaceKey],
+  )
+
+  const beforeDeleteWorkspace = useCallback(
+    async (workspace: { key: string; name: string }) => {
+      if (agentAccess.view.state !== 'enabled') return
+      if (agentAccess.view.mode === 'connection') {
+        const member = agentAccess.view.members?.find(
+          (candidate) => candidate.workspaceKey === workspace.key,
+        )
+        if (!member) return
+        const ok = await agentAccess.disableWorkspace(workspace.key, workspace.name)
+        if (!ok) {
+          throw new Error('Agent access could not be updated. The workspace was not deleted.')
+        }
+        return
+      }
+      if (workspaceCount <= 1) return
+      if (
+        resolvedLegacyWorkspaceKey === null ||
+        resolvedLegacyWorkspaceKey === 'ambiguous' ||
+        resolvedLegacyWorkspaceKey === workspace.key
+      ) {
+        const ok = await agentAccess.disable()
+        if (!ok) {
+          throw new Error('Agent access could not be updated. The workspace was not deleted.')
+        }
+      }
+    },
+    [
+      agentAccess,
+      resolvedLegacyWorkspaceKey,
+      workspaceCount,
+    ],
+  )
+
+  const handleEnableWorkspaceAgentAccess = async (workspaceKeys: string[]) => {
+    if (!workspaceCandidates) return
+    setAgentActionStatus(null)
+    const selections = workspaceKeys
+      .map((workspaceKey) => {
+        const candidate = workspaceCandidates.find((item) => item.workspaceKey === workspaceKey)
+        return candidate?.ready && candidate.enableTarget && candidate.provider
+          ? {
+              workspaceKey: candidate.workspaceKey,
+              workspaceLabel: candidate.label,
+              displayOrder: candidate.displayOrder,
+              workspaceId: candidate.workspaceId,
+              target: candidate.enableTarget,
+              provider: candidate.provider,
+            }
+          : null
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+    if (!selections.length || selections.length !== workspaceKeys.length) return
+    const enabled = await agentAccess.enableWorkspaces(selections)
+    if (enabled) {
+      setChosenLegacyWorkspaceKey(null)
+      await oauthPending.continueAfterEnable()
+    }
+  }
+
+  const handleRemoveWorkspaceAgent = async (workspaceKey: string) => {
+    setAgentActionStatus(null)
+    const candidate = workspaceCandidates?.find((item) => item.workspaceKey === workspaceKey)
+    const currentMember =
+      agentAccess.view.state === 'enabled' && agentAccess.view.mode === 'connection'
+        ? agentAccess.view.members?.find((member) => member.workspaceKey === workspaceKey)
+        : null
+    const label =
+      candidate?.label ??
+      currentMember?.workspaceLabel ??
+      workspaceRegistry?.workspaces.find((workspace) => workspace.key === workspaceKey)?.name ??
+      'Notebook'
+    const otherMembers =
+      agentAccess.view.state === 'enabled' && agentAccess.view.mode === 'connection'
+        ? (agentAccess.view.members ?? []).filter((member) => member.workspaceKey !== workspaceKey)
+        : []
+    const otherLabels = otherMembers.map(
+      (member) =>
+        workspaceCandidates?.find((item) => item.workspaceKey === member.workspaceKey)?.label ??
+        workspaceRegistry?.workspaces.find((workspace) => workspace.key === member.workspaceKey)
+          ?.name ??
+        member.workspaceLabel,
+    )
+    const prompt =
+      otherLabels.length > 0
+        ? agentAccessRemoveNotebookWarning(label, otherLabels.join(' and '))
+        : agentAccessDisableWarning(`Removing ${label} from Agent access`)
+    if (!window.confirm(prompt)) return
+    if (agentAccess.view.state === 'enabled' && agentAccess.view.mode === 'connection') {
+      await agentAccess.disableWorkspace(workspaceKey, label)
+    } else {
+      await agentAccess.disable()
+    }
+  }
+
+  const handleMigrateWorkspaceAgentDaily = async (workspaceKey: string) => {
+    const candidate = workspaceCandidates?.find((item) => item.workspaceKey === workspaceKey)
+    if (!candidate || !candidate.provider || !candidate.dailyFolderId) return
+    if (candidate.localDirty || !candidate.offlineReady) {
+      setAgentActionStatus(
+        `Finish syncing ${candidate.label} before moving Agent access to daily sync.`,
+      )
+      return
+    }
+    try {
+      await moveAgentAccessToDailyNotebook({
+        provider: candidate.provider,
+        dailyFolderId: candidate.dailyFolderId,
+        workspaceKey: candidate.workspaceKey,
+      })
+      await agentAccess.load()
+      setAgentActionStatus(`${candidate.label} Agent access now uses the daily notebook.`)
+    } catch (error) {
+      setAgentActionStatus(
+        error instanceof Error ? error.message : 'Agent access could not be updated.',
+      )
+    }
+  }
+
   const handleDisableAgentAccess = async () => {
+    setAgentActionStatus(null)
     await runConfirmedAgentAccessDisable({
       confirmDisable: window.confirm,
       disable: agentAccess.disable,
@@ -792,7 +1100,10 @@ export default function Settings() {
           <NotebookSettings
             key={settingsWorkspaceId}
             workspaceId={settingsWorkspaceId}
+            workspaceKey={selectedWorkspace?.key ?? null}
             workspaceName={selectedWorkspace?.name ?? null}
+            workspaceCount={workspaceCount}
+            resolvedLegacyWorkspaceKey={resolvedLegacyWorkspaceKey}
             online={online}
             agentAccess={agentAccess}
             oauthPending={oauthPending}
@@ -804,6 +1115,8 @@ export default function Settings() {
           <WorkspacesSection
             selectedWorkspaceId={selectedWorkspace?.id ?? null}
             refreshKey={`${notebookVersion}:${activeId}:${syncing}:${activeSyncStatus.lastSyncAt ?? ''}:${activeProvider ?? ''}:${workspaceView}`}
+            isWorkspaceInAgentAccess={isWorkspaceInAgentAccess}
+            onBeforeDeleteWorkspace={beforeDeleteWorkspace}
           >
             {notebookSettings}
           </WorkspacesSection>
@@ -812,13 +1125,35 @@ export default function Settings() {
       {tab === 'assistant' && (
         <div className="space-y-4">
           <LlmSettings />
-          <AssistantAgentAccess
-            workspaceId={settingsWorkspaceId ?? activeId}
-            workspaceName={selectedWorkspace?.name ?? null}
-            online={online}
-            agentAccess={agentAccess}
-            oauthPending={oauthPending}
-          />
+          {showWorkspaceAgentAccess ? (
+            <WorkspaceAgentAccessSection
+              view={agentAccess.view}
+              actionStatus={agentActionStatus}
+              busy={agentAccess.busy}
+              online={online}
+              advanced
+              candidates={workspacesReadyWithRegistry ? workspaceCandidates : null}
+              legacyWorkspaceKey={resolvedLegacyWorkspaceKey}
+              setupFailure={agentAccess.setupFailure}
+              onChooseLegacyWorkspace={setChosenLegacyWorkspaceKey}
+              onEnableSelected={handleEnableWorkspaceAgentAccess}
+              onRemoveWorkspace={handleRemoveWorkspaceAgent}
+              onDisableAll={handleDisableAgentAccess}
+              onRetryStatus={agentAccess.load}
+              onMigrateWorkspaceDaily={handleMigrateWorkspaceAgentDaily}
+            />
+          ) : (
+            <AssistantAgentAccess
+              workspaceId={settingsWorkspaceId ?? activeId}
+              workspaceKey={
+                selectedWorkspace?.key ?? workspaceRegistry?.workspaces[0]?.key ?? null
+              }
+              workspaceName={selectedWorkspace?.name ?? null}
+              online={online}
+              agentAccess={agentAccess}
+              oauthPending={oauthPending}
+            />
+          )}
         </div>
       )}
       {tab === 'appearance' && <AppearanceSettings />}

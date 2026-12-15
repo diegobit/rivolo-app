@@ -19,6 +19,10 @@ const envFor = db => ({
   MCP_DB: db,
   DROPBOX_CLIENT_ID: 'browser-fixture-client',
   DROPBOX_TOKEN_ENCRYPTION_KEY: key,
+  GOOGLE_CLIENT_ID: 'browser-google-client',
+  GOOGLE_CLIENT_SECRET: 'browser-google-secret',
+  GOOGLE_TOKEN_ENCRYPTION_KEY: key,
+  GOOGLE_ALLOWED_ORIGINS: origin,
   MCP_PROVIDER_TOKEN_ENCRYPTION_KEY: key,
   MCP_PROFILE_SESSION_ENCRYPTION_KEY: key,
   MCP_ALLOWED_ORIGINS: origin,
@@ -28,9 +32,55 @@ const envFor = db => ({
 })
 const account = { account_id: 'browser-fixture-account', email: 'fixture@example.test', name: { display_name: 'Browser Fixture' } }
 const metadata = { '.tag': 'file', name: 'inbox.md', id: 'fixture-file', path_display: '/rivolo/inbox.md', path_lower: '/rivolo/inbox.md', rev: 'fixture-rev', size: 32 }
+const googleAccount = {
+  permissionId: 'browser-google-account',
+  displayName: 'Google Fixture',
+  emailAddress: 'google@example.test',
+}
+const googleMetadata = {
+  id: 'gdrive-fixture-file',
+  name: 'inbox.md',
+  mimeType: 'text/markdown',
+  trashed: false,
+  parents: ['gdrive-fixture-folder'],
+  capabilities: { canDownload: true, canEdit: true, canModifyContent: true },
+}
 const providerFetch = async (input, init) => {
   const request = new Request(input, init)
   const url = new URL(request.url)
+  if (url.href === 'https://oauth2.googleapis.com/token') {
+    const params = new URLSearchParams(await request.text())
+    if (
+      params.get('client_id') !== 'browser-google-client' ||
+      params.get('client_secret') !== 'browser-google-secret'
+    ) {
+      throw new Error('Unexpected Google client')
+    }
+    if (params.get('grant_type') === 'authorization_code') {
+      if (params.get('code') !== 'fixture-google-code') throw new Error('Unexpected Google code exchange')
+    } else if (params.get('refresh_token') !== 'fixture-google-refresh') {
+      throw new Error('Unexpected Google provider refresh')
+    }
+    return Response.json({
+      access_token: 'fixture-google-access',
+      refresh_token: 'fixture-google-refresh',
+      expires_in: 3600,
+    })
+  }
+  if (url.href.startsWith('https://oauth2.googleapis.com/revoke')) return Response.json({})
+  if (url.origin === 'https://www.googleapis.com') {
+    if (request.headers.get('Authorization') !== 'Bearer fixture-google-access') {
+      throw new Error('Unexpected Google bearer')
+    }
+    if (url.pathname === '/drive/v3/about') {
+      return Response.json({ user: googleAccount })
+    }
+    if (url.pathname.startsWith('/drive/v3/files/')) {
+      const id = decodeURIComponent(url.pathname.slice('/drive/v3/files/'.length))
+      return Response.json({ ...googleMetadata, id })
+    }
+    throw new Error(`Unexpected Google route: ${url.pathname}`)
+  }
   if (url.hostname !== 'api.dropboxapi.com' && url.hostname !== 'content.dropboxapi.com') {
     throw new Error(`Unexpected external HTTP: ${url.origin}${url.pathname}`)
   }
@@ -58,10 +108,19 @@ const routes = new Map([
   ['/api/dropbox/token', '/functions/api/dropbox/token.ts'],
   ['/api/dropbox/disconnect', '/functions/api/dropbox/disconnect.ts'],
   ['/api/dropbox/mcp-enable', '/functions/api/dropbox/mcp-enable.ts'],
+  ['/api/google-drive/config', '/functions/api/google-drive/config.ts'],
+  ['/api/google-drive/exchange', '/functions/api/google-drive/exchange.ts'],
+  ['/api/google-drive/token', '/functions/api/google-drive/token.ts'],
+  ['/api/google-drive/disconnect', '/functions/api/google-drive/disconnect.ts'],
+  ['/api/google-drive/mcp-enable', '/functions/api/google-drive/mcp-enable.ts'],
   ['/api/mcp/status', '/functions/api/mcp/status.ts'],
   ['/api/mcp/disable', '/functions/api/mcp/disable.ts'],
+  ['/api/mcp/daily-target', '/functions/api/mcp/daily-target.ts'],
+  ['/api/mcp/setup/start', '/functions/api/mcp/setup/start.ts'],
+  ['/api/mcp/setup/commit', '/functions/api/mcp/setup/commit.ts'],
   ['/api/mcp/tokens', '/functions/api/mcp/tokens/index.ts'],
   ['/api/mcp/oauth/authorize', '/functions/api/mcp/oauth/authorize.ts'],
+  ['/api/mcp/oauth/pending', '/functions/api/mcp/oauth/pending.ts'],
   ['/api/mcp/oauth/register', '/functions/api/mcp/oauth/register.ts'],
   ['/api/mcp/oauth/token', '/functions/api/mcp/oauth/token.ts'],
   ['/api/mcp/oauth/revoke', '/functions/api/mcp/oauth/revoke.ts'],
@@ -95,7 +154,11 @@ const handle = async (req, res, next) => {
       res.setHeader('Set-Cookie', `e2e_fixture=${newId}; Path=/; HttpOnly; SameSite=Lax`)
     }
     if (url.pathname === '/__fixtures/snapshot') return send(Response.json({
-      profiles: db.all('SELECT profile_id, revoked_at, encrypted_refresh_token FROM mcp_provider_profiles'),
+      profiles: db.all('SELECT profile_id, provider, revoked_at, encrypted_refresh_token FROM mcp_provider_profiles'),
+      connections: db.all('SELECT connection_id, revoked_at FROM mcp_connections'),
+      connectionMembers: db.all('SELECT connection_id, workspace_key, workspace_label, display_order, profile_id, revoked_at FROM mcp_connection_members'),
+      setupTransactions: db.all('SELECT transaction_id, consumed_at, committed_connection_id FROM mcp_setup_transactions'),
+      setupTargets: db.all('SELECT transaction_id, workspace_key, workspace_label, display_order, encrypted_refresh_token FROM mcp_setup_targets'),
       tokens: db.all('SELECT token_id, token_hash, revoked_at FROM mcp_personal_tokens'),
       codes: db.all('SELECT used_at FROM mcp_oauth_authorization_codes'),
       grants: db.all('SELECT scopes, access_revoked_at, refresh_used_at FROM mcp_oauth_token_grants'),
