@@ -7,7 +7,7 @@ import { encodeNotebookDay, decodeNotebookDay, splitNotebookDays, type DailyRemo
 import { mergeNotebooks } from './notebookMerge'
 import { getPendingEditorDayIds } from './pendingEditorSaves'
 import { executeSql, queryFirstRow, type RivoloDatabase } from './sqliteRuntime'
-import { getJsonSetting } from './settingsRepository'
+import { getSetting } from './settingsRepository'
 import { markSyncLocalDirty } from './syncDirty'
 import { getSyncState, SYNC_PROVIDER_LABELS } from './syncState'
 import type { SyncPullOptions } from './sync'
@@ -44,10 +44,21 @@ export function createCloudDailyNotebook<File extends DailyRemoteFile, State ext
   const contextError = () => new Error(`${label} account or notebook changed during sync. The previous operation was stopped.`)
   const matches = (context: Context, migration: Migration | null) =>
     Boolean(context.connected && context.accountId && migration?.target.account === context.accountId && migration.sourceKey === context.sourceKey)
-  const readMigration = () => getJsonSetting<Migration>(key)
+  // Every guard still reads the current row. Reuse an identical decoded
+  // archive without keeping two copies of a large notebook alive between syncs.
+  let last: WeakRef<{ raw: string; migration: Migration }> | undefined
+  const parseMigration = (raw: string | null) => {
+    if (!raw) return null
+    const cached = last?.deref()
+    if (cached?.raw === raw) return cached.migration
+    const migration = JSON.parse(raw) as Migration
+    last = new WeakRef({ raw, migration })
+    return migration
+  }
+  const readMigration = async () => parseMigration(await getSetting(key))
   const readMigrationInDatabase = (db: RivoloDatabase) => {
     const row = queryFirstRow<{ value: string }>(db, 'SELECT value FROM settings WHERE key = ?', [key])
-    return row ? JSON.parse(row.value) as Migration : null
+    return parseMigration(row?.value ?? null)
   }
   const sameTarget = (migration: Migration | null, target: NotebookTarget) =>
     migration?.target.provider === target.provider && migration.target.folder === target.folder &&
@@ -71,7 +82,7 @@ export function createCloudDailyNotebook<File extends DailyRemoteFile, State ext
   })
   const getTarget = async (context?: Context) => {
     const [current, migration] = await Promise.all([context ?? config.readContext(), readMigration()])
-    return matches(current, migration) ? migration!.target : null
+    return matches(current, migration) ? { ...migration!.target } : null
   }
   // Check the legacy source and pending editor work inside the same
   // transaction as replacement, after the download and rollback backup.
@@ -233,7 +244,7 @@ export function createCloudDailyNotebook<File extends DailyRemoteFile, State ext
   return {
     getTarget, readStatus, migrate, canReplaceLegacyNotebook,
     pull: async (target: NotebookTarget, options: SyncPullOptions) => {
-      const imported = !options.dayIds && !options.force && (await readMigration())?.complete && await importLegacyEdits(target)
+      const imported = !options.skipDirty && !options.dayIds && !options.force && (await readMigration())?.complete && await importLegacyEdits(target)
       const result = await engine.pullDailyNotebook(target, options)
       return imported ? { ...result, status: 'pulled' as const } : result
     },

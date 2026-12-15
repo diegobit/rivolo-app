@@ -6,7 +6,7 @@ import {
   type DropboxOAuthEnv,
 } from '../../_lib/dropboxOAuth'
 import {
-  clearTokenCookieHeader,
+  codeExchangeFailure,
   createTokenCookieHeader,
   jsonResponse,
   validateMutationRequest,
@@ -45,9 +45,6 @@ export const onRequestPost: PagesFunction<DropboxOAuthEnv> = async ({ request, e
       { 'Set-Cookie': await createTokenCookieHeader(request, config, token.refresh_token) },
     )
   } catch (error) {
-    const publicError = toPublicDropboxError(error)
-    return jsonResponse(publicError, publicError.status, {
-      ...(publicError.status === 401 ? { 'Set-Cookie': clearTokenCookieHeader(request, config) } : {}),
-    })
+    return codeExchangeFailure('Dropbox', toPublicDropboxError(error))
   }
 }

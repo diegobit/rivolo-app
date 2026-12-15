@@ -27,6 +27,13 @@ export const getDayChange = async (dayId: string): Promise<DayChange> => {
   const row = await queryOne<{ revision: number; deleted: number }>('SELECT revision, deleted FROM onedrive_day_changes WHERE day_id = ?', [dayId])
   return { dayId, revision: row?.revision ?? 0, deleted: Boolean(row?.deleted) }
 }
+// One SQLite read captures both tombstones and days with no journal row yet.
+export const snapshotDayRevisions = async () => {
+  const rows = await queryAll<{ day_id: string; revision: number }>(`
+    SELECT day_id, revision FROM onedrive_day_changes
+    UNION ALL SELECT day_id, 0 FROM days WHERE day_id NOT IN (SELECT day_id FROM onedrive_day_changes)`)
+  return new Map(rows.map(({ day_id, revision }) => [day_id, revision]))
+}
 export const getDailyState = async (target: NotebookTarget, dayId: string): Promise<DailyState | null> => {
   const row = await queryOne<{ value: string }>('SELECT value FROM onedrive_daily_state WHERE target = ? AND day_id = ?', [targetKey(target), dayId])
   return row ? JSON.parse(row.value) as DailyState : null

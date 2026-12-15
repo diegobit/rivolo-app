@@ -220,6 +220,24 @@ describe('Mobile menu quick actions', () => {
     expect(screen.queryByRole('button', { name: /^Push/ })).not.toBeInTheDocument()
   })
 
+  it('puts a lost sign-in in place of pull and push', () => {
+    useSyncStore.setState({ activeProvider: 'dropbox', status: { ...connectedStatus, connected: false } })
+    openMenu([
+      {
+        id: 'sync-disconnected',
+        title: 'Dropbox is disconnected',
+        description: 'Sign in to Dropbox again to sync. Until then, notes stay on this device.',
+        settingsSectionId: 'settings-sync',
+        syncProvider: 'dropbox',
+      },
+    ])
+    const sync = within(screen.getByRole('region', { name: 'Sync • Dropbox' }))
+    expect(sync.getByRole('link', { name: /Dropbox is disconnected/ }))
+      .toHaveAttribute('href', '/settings?syncProvider=dropbox#settings-sync')
+    expect(screen.queryByRole('button', { name: /^Pull/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Push/ })).not.toBeInTheDocument()
+  })
+
   it('shows sync problems in the Sync section and other warnings on top', () => {
     useSyncStore.setState({ activeProvider: 'dropbox', status: connectedStatus })
     openMenu([

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createAuthorizedFetch, parseApiError } from './syncAuth'
+import { createAccessTokenCache, createAuthorizedFetch, parseApiError } from './syncAuth'
 
 describe('parseApiError', () => {
   it('uses the JSON message and carries the optional code on the error', async () => {
@@ -78,4 +78,18 @@ describe('createAuthorizedFetch', () => {
     expect(getAccessToken).toHaveBeenCalledTimes(1)
     vi.unstubAllGlobals()
   })
+})
+
+it('discards a late refresh after the sign-in changes', async () => {
+  const cache = createAccessTokenCache('dropbox', { label: 'Dropbox', disconnect: vi.fn() })
+  const token = (accessToken: string) => ({ accessToken, expiresAt: Date.now() + 3600_000 })
+  vi.stubGlobal('fetch', async () => Response.json(token('late refresh')))
+  try {
+    const late = cache.getAccessToken()
+    cache.setToken(token('new sign-in'))
+    await expect(late).rejects.toThrow('sign-in changed')
+    expect(await cache.getAccessToken()).toBe('new sign-in')
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

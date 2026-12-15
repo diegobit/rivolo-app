@@ -147,6 +147,18 @@ describe('sync action tab coordination', () => {
     expect(stores.setSyncAttention).toHaveBeenCalledWith(null)
   })
 
+  // A refused sign-in stores connected: false during the run; the shell's
+  // disconnection warning only sees it once the sync store reads it again.
+  it('reads the stored sync status again when a pull or push fails', async () => {
+    sync.pushToSync.mockRejectedValueOnce(new Error('Google Drive access expired. Connect again.'))
+    await expect(pushToSyncAndRefresh()).rejects.toThrow('Google Drive access expired. Connect again.')
+    expect(stores.loadSyncState).toHaveBeenCalledOnce()
+
+    sync.pullFromSync.mockRejectedValueOnce(new Error('Google Drive access expired. Connect again.'))
+    await expect(pullFromSyncAndRefresh()).rejects.toThrow('Google Drive access expired. Connect again.')
+    expect(stores.loadSyncState).toHaveBeenCalledTimes(2)
+  })
+
   it('keeps the notification after a blocked push or a failed pull', async () => {
     stores.syncAttention = { operation: 'push', message: 'Remote changed.', at: 1 }
     sync.pushToSync.mockResolvedValue({ status: 'blocked', reason: 'remote_changed' })

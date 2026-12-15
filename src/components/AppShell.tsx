@@ -118,6 +118,8 @@ export default function AppShell() {
   const attentionItems = buildAttentionItems({
     persistFailureMessage,
     syncAttentionMessage: syncAttention?.message ?? null,
+    activeSyncProvider: activeProvider,
+    syncConnected: syncStatus.connected,
     setupNotices,
   })
   const isTimelineEmpty = timelineEmpty ?? !timelineHasNotes

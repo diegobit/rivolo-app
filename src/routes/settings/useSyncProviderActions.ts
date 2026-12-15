@@ -203,7 +203,7 @@ export const useSyncProviderActions = ({
         return
       }
       clearRefusals()
-      setStatus(result.status === 'clean' ? 'No local changes to push.' : `Uploaded to ${label}.`)
+      setStatus(result.status === 'clean' ? 'No local changes to push.' : result.attention ?? `Uploaded to ${label}.`)
     } catch (error) {
       reportSyncFailure('push', error)
     }

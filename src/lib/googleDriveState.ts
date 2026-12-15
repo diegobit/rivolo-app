@@ -6,7 +6,18 @@ export const DEFAULT_GOOGLE_DRIVE_FOLDER_NAME = 'rivolo'
 export const getGoogleDrivePath = (fileName: string) =>
   `/${DEFAULT_GOOGLE_DRIVE_FOLDER_NAME}/${fileName || DEFAULT_GOOGLE_DRIVE_FILE_NAME}`
 
+export type DriveUploadCheck = {
+  accountId: string | null
+  fileId: string
+  version: string
+  previous: string
+  uploaded?: string
+  localRevision: number
+  hash: string
+}
+
 export type GoogleDriveState = {
+  pendingUploadCheck?: DriveUploadCheck
   connected: boolean
   fileId: string | null
   folderId: string | null
@@ -113,6 +124,7 @@ export const updateGoogleDriveFileName = async (fileName: string) =>
       ...current,
       fileName: nextName,
       fileId: changed ? null : current.fileId,
+      pendingUploadCheck: changed ? undefined : current.pendingUploadCheck,
       lastRemoteVersion: changed ? null : current.lastRemoteVersion,
       lastPushedHash: changed ? null : current.lastPushedHash,
       lastSyncAt: changed ? null : current.lastSyncAt,
@@ -147,6 +159,7 @@ export const finalizeGoogleDrivePullState = async (
     const next = {
       ...current,
       ...updates,
+      pendingUploadCheck: undefined,
       localDirty: current.localRevision !== expectedRevision,
     }
     return { next, result: next }
@@ -162,6 +175,7 @@ export const finalizeGoogleDrivePushState = async (
     const next = {
       ...current,
       fileId,
+      pendingUploadCheck: undefined,
       lastRemoteVersion: remoteVersion,
       lastPushedHash: pushedHash === undefined ? current.lastPushedHash : pushedHash,
       lastSyncAt: Date.now(),

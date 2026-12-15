@@ -90,10 +90,21 @@ export const blockedPushMessage = (reason: 'remote_missing' | 'remote_changed') 
 export const recordBlockedPush = (reason: 'remote_missing' | 'remote_changed') =>
   recordSyncAttention('push', blockedPushMessage(reason), { blocked: true })
 
+// A refused sign-in stores connected: false; the shell warns from the stored
+// status, so it is read again at once. The run's own error still surfaces.
+const reloadSyncStateAfterFailure = async () => {
+  try {
+    await useSyncStore.getState().loadState()
+  } catch (error) {
+    console.error('[Sync state reload failed]', error)
+  }
+}
+
 export const pullFromSyncAndRefresh = async (options?: {
   force?: boolean
   allowUnsafeImport?: boolean
   dayIds?: string[]
+  skipDirty?: boolean
 }) =>
   enqueueSyncOperation('pull', async () => {
     requirePrimarySyncTab()
@@ -110,12 +121,11 @@ export const pullFromSyncAndRefresh = async (options?: {
     try { result = await pullFromSync({
       force,
       allowUnsafeImport: options?.allowUnsafeImport,
+      ...(options?.skipDirty ? { skipDirty: true } : {}),
       ...(options?.dayIds ? { dayIds: options.dayIds } : {}),
     }) } catch (error) {
-      if (usesDailySync()) {
-        await useDaysStore.getState().loadTimeline({ preserveWindow: true })
-        await useSyncStore.getState().loadState()
-      }
+      if (usesDailySync()) await useDaysStore.getState().loadTimeline({ preserveWindow: true })
+      await reloadSyncStateAfterFailure()
       throw error
     }
     if (result.status === 'pulled') {
@@ -126,7 +136,7 @@ export const pullFromSyncAndRefresh = async (options?: {
       }
     }
     await useSyncStore.getState().loadState()
-    if (result.status === 'pulled' || (!getPendingEditorDayIds().size && !(await getActiveProviderStatus()).localDirty)) {
+    if (!options?.skipDirty && (result.status === 'pulled' || (!getPendingEditorDayIds().size && !(await getActiveProviderStatus()).localDirty))) {
       clearSyncAttention()
     }
     return result
@@ -135,7 +145,11 @@ export const pullFromSyncAndRefresh = async (options?: {
 export const pushToSyncAndRefresh = async (force = false) =>
   enqueueSyncOperation('push', async () => {
     requirePrimarySyncTab()
-    const result = await pushToSync(force)
+    let result
+    try { result = await pushToSync(force) } catch (error) {
+      await reloadSyncStateAfterFailure()
+      throw error
+    }
     if (result.status === 'pushed' && result.localUpdated) {
       await useDaysStore.getState().loadTimeline({ preserveWindow: true })
     }

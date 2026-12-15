@@ -3,10 +3,9 @@ import {
   markGoogleDriveLocalDirty,
   updateGoogleDriveState,
 } from './googleDriveState'
-import { createAuthorizedFetch, parseApiError } from './syncAuth'
+import { createAccessTokenCache, createAuthorizedFetch, parseApiError, type TokenPayload } from './syncAuth'
 
 const GOOGLE_IDENTITY_SCRIPT = 'https://accounts.google.com/gsi/client'
-const ACCESS_TOKEN_REFRESH_BUFFER = 60_000
 
 type GoogleCodeResponse = {
   code?: string
@@ -33,11 +32,6 @@ type GoogleIdentityApi = {
   }
 }
 
-type TokenPayload = {
-  accessToken: string
-  expiresAt: number
-}
-
 type GoogleDriveUser = {
   permissionId?: string
   displayName?: string
@@ -52,7 +46,10 @@ declare global {
 
 let preparePromise: Promise<void> | null = null
 let googleClientId: string | null = null
-let memoryToken: TokenPayload | null = null
+const { getAccessToken: getGoogleDriveAccessToken, setToken: setGoogleDriveToken } = createAccessTokenCache('google-drive', {
+  label: 'Google Drive',
+  disconnect: () => updateGoogleDriveState({ connected: false }),
+})
 
 const loadGoogleIdentityScript = async () => {
   if (window.google?.accounts.oauth2) return
@@ -105,8 +102,9 @@ const exchangeAuthorizationCode = async (code: string) => {
     body: JSON.stringify({ code }),
   })
   if (!response.ok) throw await parseApiError(response, 'Google Drive connect failed.')
-  memoryToken = (await response.json()) as TokenPayload
-  return memoryToken
+  const token = (await response.json()) as TokenPayload
+  setGoogleDriveToken(token)
+  return token
 }
 
 const fetchGoogleDriveUser = async (accessToken: string) => {
@@ -168,30 +166,7 @@ export const startGoogleDriveAuth = () => {
   })
 }
 
-export const getGoogleDriveAccessToken = async (forceRefresh = false) => {
-  if (
-    !forceRefresh &&
-    memoryToken &&
-    Date.now() < memoryToken.expiresAt - ACCESS_TOKEN_REFRESH_BUFFER
-  ) {
-    return memoryToken.accessToken
-  }
-
-  const response = await fetch('/api/google-drive/token', {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'X-Requested-With': 'XmlHttpRequest' },
-  })
-  if (!response.ok) {
-    if (response.status === 401) {
-      memoryToken = null
-      await updateGoogleDriveState({ connected: false })
-    }
-    throw await parseApiError(response, 'Google Drive authorization failed.')
-  }
-  memoryToken = (await response.json()) as TokenPayload
-  return memoryToken.accessToken
-}
+export { getGoogleDriveAccessToken }
 
 export const authorizedGoogleDriveFetch = createAuthorizedFetch(getGoogleDriveAccessToken)
 
@@ -203,6 +178,6 @@ export const disconnectGoogleDriveAuth = async () => {
       headers: { 'X-Requested-With': 'XmlHttpRequest' },
     }).catch(() => undefined)
   } finally {
-    memoryToken = null
+    setGoogleDriveToken(null)
   }
 }

@@ -1,7 +1,7 @@
 import { moveAgentAccessToDailyNotebook } from '../lib/agentAccess'
 import { migrateActiveNotebookAndRefresh } from '../store/syncActions'
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useLocation } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import SegmentedControl from '../components/SegmentedControl'
 import AppearanceSection from '../components/settings/AppearanceSection'
 import DataSection, { type CloudVersionHistory } from '../components/settings/DataSection'
@@ -16,10 +16,11 @@ import { DEFAULT_DROPBOX_PATH } from '../lib/dropbox'
 import { prepareGoogleDriveAuth } from '../lib/googleDriveAuth'
 import { isProviderReady } from '../lib/llm/readiness'
 import { getSetupNotices } from '../lib/setupAttention'
-import { buildAttentionItems } from '../lib/attention'
+import { buildAttentionItems, getAttentionSettingsHref } from '../lib/attention'
 import { DEFAULT_GOOGLE_DRIVE_FILE_NAME, getGoogleDrivePath } from '../lib/googleDriveState'
 import { claimPrimaryTabForSync } from '../lib/tabSyncCoordinator'
 import type { SyncProviderId } from '../lib/sync'
+import { isSyncProviderId } from '../lib/syncState'
 import { useTabSyncState } from '../hooks/useTabSyncState'
 import {
   agentAccessDisableWarning,
@@ -46,6 +47,7 @@ const formatSyncTime = (timestamp: number | null) => {
 
 export default function Settings() {
   const location = useLocation()
+  const navigate = useNavigate()
   const loadTimeline = useDaysStore((state) => state.loadTimeline)
   const loadSettings = useSettingsStore((state) => state.loadSettings)
   const selectProvider = useSettingsStore((state) => state.selectProvider)
@@ -164,6 +166,13 @@ export default function Settings() {
     if (selectedSyncProvider !== 'google-drive') return
     void prepareGoogleDriveAuth().catch(() => undefined)
   }, [selectedSyncProvider])
+
+  // Attention links open the panel for the provider they name once state loads.
+  useEffect(() => {
+    if (!initialLoadDone) return
+    const requested = new URLSearchParams(location.search).get('syncProvider')
+    if (isSyncProviderId(requested)) setSyncProviderDraft(requested)
+  }, [initialLoadDone, location.key, location.search])
 
   useEffect(() => {
     const handleStatus = () => setOnline(navigator.onLine)
@@ -453,12 +462,10 @@ export default function Settings() {
   const attentionItems = buildAttentionItems({
     persistFailureMessage,
     syncAttentionMessage: syncAttention?.message ?? null,
+    activeSyncProvider: activeProvider,
+    syncConnected: activeSyncStatus.connected,
     setupNotices,
   })
-
-  const scrollToSection = (id: string) => {
-    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-  }
 
   useEffect(() => {
     if (!initialLoadDone) return
@@ -468,7 +475,7 @@ export default function Settings() {
       document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [initialLoadDone, location.hash])
+  }, [initialLoadDone, location.hash, location.key])
 
   return (
     <div className="space-y-4">
@@ -505,7 +512,8 @@ export default function Settings() {
             <AttentionBanner
               key={item.id}
               item={item}
-              onOpen={() => scrollToSection(item.settingsSectionId)}
+              // Opens the named provider and section without leaving Settings.
+              onOpen={() => navigate(getAttentionSettingsHref(item), { replace: true })}
               onDismiss={
                 item.dismissibleSetupNoticeId
                   ? () => {

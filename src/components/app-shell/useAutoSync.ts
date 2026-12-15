@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { getTabSyncBlockReason } from '../../lib/tabSyncCoordinator'
 import { getActiveProviderStatus, type SyncProviderId } from '../../lib/sync'
+import { DailyPushError } from '../../lib/syncState'
 import { getPendingEditorDayIds } from '../../lib/pendingEditorSaves'
 import {
   pullFromSyncAndRefresh,
@@ -93,22 +94,29 @@ export const useAutoSync = (status: AutoSyncStatus, provider: SyncProviderId | n
         }
       }
       if (!mounted.current) return
+      let pushFailed = false
       if (localDirty) {
         console.info('[Sync] auto-push:trigger', { reason })
         try {
           const result = await pushToSyncAndRefresh(false)
-          succeeded()
+          if (!mounted.current) return
+          pushFailed = daily && result.status === 'pushed' && Boolean(result.attention)
+          if (pushFailed) failed()
+          else succeeded()
           if (result.status === 'blocked') {
             recordBlockedPush(result.reason)
           }
         } catch (error: unknown) {
+          if (!mounted.current) return
+          pushFailed = error instanceof DailyPushError
           failed()
           recordSyncAttention(
             'push',
             error instanceof Error ? error.message : 'Automatic push failed.',
           )
+          if (!pushFailed) return
         }
-        if (!daily || retryAt.current > Date.now()) return
+        if (!daily || !navigator.onLine || getTabSyncBlockReason()) return
       }
 
       console.info('[Sync] auto-pull:trigger', { reason })
@@ -118,10 +126,17 @@ export const useAutoSync = (status: AutoSyncStatus, provider: SyncProviderId | n
         // runs stays queued for the next pass instead of being cleared here.
         for (const id of dayIds) pendingDays.current.delete(id)
         let result
-        try { result = await pullFromSyncAndRefresh({ force: false, ...(daily && dayIds.length ? { dayIds } : {}) }) }
+        try { result = await pullFromSyncAndRefresh({ force: false, ...(pushFailed ? { skipDirty: true } : {}), ...(daily && dayIds.length ? { dayIds } : {}) }) }
         catch (error) {
+          if (!mounted.current) return
           for (const id of dayIds) pendingDays.current.add(id)
           throw error
+        }
+        // A successful catch-up must leave the failed push's warning and
+        // retry timer intact. The next normal pass will revisit dirty days.
+        if (pushFailed) {
+          if (mounted.current) for (const id of result.deferredDayIds ?? []) pendingDays.current.add(id)
+          return
         }
         succeeded()
         if (daily && (result.deferredDayIds?.length || getPendingEditorDayIds().size)) {
@@ -129,6 +144,7 @@ export const useAutoSync = (status: AutoSyncStatus, provider: SyncProviderId | n
           scheduleRetry(1000, 'draft-wait')
         }
       } catch (error: unknown) {
+        if (!mounted.current || pushFailed) return
         failed()
         recordSyncAttention(
           'pull',

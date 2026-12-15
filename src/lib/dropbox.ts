@@ -32,6 +32,7 @@ type DropboxError = {
 
 type DropboxUploadMode =
   | 'overwrite'
+  | 'add'
   | {
       '.tag': 'update'
       update: string
@@ -98,6 +99,7 @@ const uploadFile = async (path: string, content: string, mode: DropboxUploadMode
         path,
         mode,
         autorename: false,
+        ...(mode === 'add' ? { strict_conflict: true } : {}),
         mute: false,
       }),
     },
@@ -118,9 +120,8 @@ const uploadFile = async (path: string, content: string, mode: DropboxUploadMode
 }
 
 const resolveUploadMode = (expectedRev: string | null, force: boolean): DropboxUploadMode => {
-  if (force || !expectedRev) {
-    return 'overwrite'
-  }
+  if (force) return 'overwrite'
+  if (!expectedRev) return 'add'
   return {
     '.tag': 'update',
     update: expectedRev,

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
-import type { AttentionItem } from '../../lib/attention'
+import { getAttentionSettingsHref, type AttentionItem } from '../../lib/attention'
 import { formatTimeAgo } from '../../lib/dates'
 import type { SetupNoticeId } from '../../lib/setupAttention'
 import { SYNC_PROVIDER_LABELS } from '../../lib/syncState'
@@ -327,6 +327,9 @@ export default function MobileMenu({
   // A refused push with local edits leaves both buttons disabled (Pull waits for
   // Push), so the warning takes their place, as the setup reminder does.
   const syncConflict = syncPushBlocked && syncStatus.localDirty && syncAttentionItems.length > 0
+  // Neither direction runs without a sign-in, so the warning stands in for them too.
+  const syncDisconnected = syncAttentionItems.some((item) => item.id === 'sync-disconnected')
+  const syncButtonsReplaced = syncConflict || syncDisconnected
 
   const getSyncState = (operation: SyncOperation) => {
     const isPull = operation === 'pull'
@@ -395,7 +398,7 @@ export default function MobileMenu({
       className="flex overflow-hidden rounded-xl border border-[var(--theme-warning-border)] bg-[var(--theme-warning-soft)]"
     >
       <Link
-        to={`/settings#${item.settingsSectionId}`}
+        to={getAttentionSettingsHref(item)}
         className="min-h-11 min-w-0 flex-1 px-3 py-2 outline-none transition hover:bg-amber-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--theme-warning-border)]"
         onClick={navigate}
       >
@@ -573,12 +576,12 @@ export default function MobileMenu({
                 {activeSyncProvider ? `Sync • ${SYNC_PROVIDER_LABELS[activeSyncProvider]}` : 'Sync'}
               </h2>
               {syncAttentionItems.length > 0 && (
-                <div className={`space-y-2 ${activeSyncProvider && !syncConflict ? 'mb-2' : ''}`}>
+                <div className={`space-y-2 ${activeSyncProvider && !syncButtonsReplaced ? 'mb-2' : ''}`}>
                   {syncAttentionItems.map(renderAttentionItem)}
                 </div>
               )}
               {activeSyncProvider ? (
-                !syncConflict && (
+                !syncButtonsReplaced && (
                   <div className="grid grid-cols-2 gap-2">
                     {renderSyncButton('pull')}
                     {renderSyncButton('push')}

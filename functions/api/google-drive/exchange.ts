@@ -6,7 +6,7 @@ import {
   type GoogleOAuthEnv,
 } from '../../_lib/googleOAuth'
 import {
-  clearTokenCookieHeader,
+  codeExchangeFailure,
   createTokenCookieHeader,
   jsonResponse,
   readStoredToken,
@@ -41,11 +41,6 @@ export const onRequestPost: PagesFunction<GoogleOAuthEnv> = async ({ request, en
       { 'Set-Cookie': await createTokenCookieHeader(request, config, refreshToken) },
     )
   } catch (error) {
-    const publicError = toPublicOAuthError(error)
-    return jsonResponse(publicError, publicError.status, {
-      ...(publicError.status === 401
-        ? { 'Set-Cookie': clearTokenCookieHeader(request, config) }
-        : {}),
-    })
+    return codeExchangeFailure('Google Drive', toPublicOAuthError(error))
   }
 }

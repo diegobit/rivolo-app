@@ -1,17 +1,11 @@
 import { redirectToProviderSignIn } from './providerSignInRedirect'
 import { getDropboxState, updateDropboxState } from './dropboxState'
-import { createAuthorizedFetch, parseApiError } from './syncAuth'
+import { createAccessTokenCache, createAuthorizedFetch, parseApiError, type TokenPayload } from './syncAuth'
 
 const DROPBOX_AUTH = 'https://www.dropbox.com/oauth2/authorize'
 const DROPBOX_API = 'https://api.dropboxapi.com/2'
 const DROPBOX_SCOPE = 'files.content.read files.content.write files.metadata.read account_info.read'
 const DROPBOX_OAUTH_STORAGE = 'dropbox.oauth'
-const ACCESS_TOKEN_REFRESH_BUFFER = 60_000
-
-type TokenPayload = {
-  accessToken: string
-  expiresAt: number
-}
 
 type DropboxOAuthSession = {
   codeVerifier: string
@@ -27,7 +21,10 @@ type DropboxAccount = {
   }
 }
 
-let memoryToken: TokenPayload | null = null
+const { getAccessToken: getDropboxAccessToken, setToken: setDropboxToken } = createAccessTokenCache('dropbox', {
+  label: 'Dropbox',
+  disconnect: () => updateDropboxState({ connected: false }),
+})
 
 const encoder = new TextEncoder()
 
@@ -123,8 +120,9 @@ const exchangeAuthorizationCode = async (code: string, codeVerifier: string) => 
     body: JSON.stringify({ code, codeVerifier }),
   })
   if (!response.ok) throw await parseApiError(response, 'Dropbox connect failed.')
-  memoryToken = (await response.json()) as TokenPayload
-  return memoryToken
+  const token = (await response.json()) as TokenPayload
+  setDropboxToken(token)
+  return token
 }
 
 export const completeDropboxAuth = async (code: string, returnedState: string | null) => {
@@ -151,30 +149,7 @@ export const completeDropboxAuth = async (code: string, returnedState: string | 
   }
 }
 
-export const getDropboxAccessToken = async (forceRefresh = false) => {
-  if (
-    !forceRefresh &&
-    memoryToken &&
-    Date.now() < memoryToken.expiresAt - ACCESS_TOKEN_REFRESH_BUFFER
-  ) {
-    return memoryToken.accessToken
-  }
-
-  const response = await fetch('/api/dropbox/token', {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'X-Requested-With': 'XmlHttpRequest' },
-  })
-  if (!response.ok) {
-    if (response.status === 401) {
-      memoryToken = null
-      await updateDropboxState({ connected: false })
-    }
-    throw await parseApiError(response, 'Dropbox authorization failed.')
-  }
-  memoryToken = (await response.json()) as TokenPayload
-  return memoryToken.accessToken
-}
+export { getDropboxAccessToken }
 
 export const authorizedDropboxFetch = createAuthorizedFetch(getDropboxAccessToken)
 
@@ -186,7 +161,7 @@ export const disconnectDropboxAuth = async () => {
       headers: { 'X-Requested-With': 'XmlHttpRequest' },
     }).catch(() => undefined)
   } finally {
-    memoryToken = null
+    setDropboxToken(null)
   }
 }
 

@@ -141,6 +141,15 @@ export const jsonResponse = (payload: unknown, status = 200, headers: HeadersIni
   return new Response(JSON.stringify(payload), { status, headers: responseHeaders })
 }
 
+// A refused authorization code (expired, already used, or a verifier that does
+// not match) says nothing about the sign-in this browser already holds, so the
+// stored credential stays. It answers 400, not 401: clients read 401 as a lost
+// sign-in and mark the notebook disconnected.
+export const codeExchangeFailure = (provider: string, publicError: { status: number; code: string; message: string }) =>
+  publicError.status === 401
+    ? jsonResponse({ code: 'AUTH_CODE_REJECTED', message: `The ${provider} sign-in did not finish. Try connecting again.` }, 400)
+    : jsonResponse(publicError, publicError.status)
+
 // Reject cross-origin and non-XHR requests to state-changing endpoints (CSRF).
 export const validateMutationRequest = (request: Request, allowedOrigins: string[]) => {
   const requestOrigin = request.headers.get('Origin')

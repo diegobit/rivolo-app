@@ -1,6 +1,7 @@
 // Regression test from the AIT fork's daily sync audit (2026-11-12): scheduling while typing.
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DailyPushError } from '../../lib/syncState'
 import { useAutoSync } from './useAutoSync'
 import { registerPendingEditorSaves } from '../../lib/pendingEditorSaves'
 
@@ -28,6 +29,31 @@ describe('daily auto-sync audit', () => {
     actions.pushToSyncAndRefresh.mockResolvedValue({ status: 'clean' })
   })
   afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks() })
+
+  it('catches up on unrelated days and retains push backoff when a day fails', async () => {
+    provider.getActiveProviderStatus.mockResolvedValue({ localDirty: true })
+    actions.pushToSyncAndRefresh.mockRejectedValue(new DailyPushError('One day needs review'))
+    actions.pullFromSyncAndRefresh.mockResolvedValue({ status: 'pulled', deferredDayIds: ['2026-09-30'] })
+    const { hook } = await start()
+    try {
+      expect(actions.pullFromSyncAndRefresh).toHaveBeenCalledWith({ force: false, skipDirty: true })
+      await act(async () => { await vi.advanceTimersByTimeAsync(9_000) })
+      expect(actions.pushToSyncAndRefresh).toHaveBeenCalledTimes(1)
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+      expect(actions.pullFromSyncAndRefresh).toHaveBeenLastCalledWith({
+        force: false, skipDirty: true, dayIds: ['2026-09-30'],
+      })
+      expect(actions.pushToSyncAndRefresh).toHaveBeenCalledTimes(2)
+    } finally { hook.unmount() }
+  })
+
+  it('stops the whole pass when notebook preparation fails', async () => {
+    provider.getActiveProviderStatus.mockResolvedValue({ localDirty: true })
+    actions.pushToSyncAndRefresh.mockRejectedValue(new Error('Reconnect the account'))
+    const { hook } = await start()
+    expect(actions.pullFromSyncAndRefresh).not.toHaveBeenCalled()
+    hook.unmount()
+  })
 
   it('does not check the cloud every second while the user keeps typing', async () => {
     const unregister = registerPendingEditorSaves(() => ['2026-10-01'])

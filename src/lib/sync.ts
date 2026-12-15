@@ -29,6 +29,8 @@ export type SyncPullOptions = {
   force?: boolean
   allowUnsafeImport?: boolean
   dayIds?: string[]
+  // After a failed daily push, catch up without retrying its writes.
+  skipDirty?: boolean
 }
 
 export type SyncPushResult =

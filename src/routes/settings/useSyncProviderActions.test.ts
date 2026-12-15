@@ -184,6 +184,14 @@ describe('useSyncProviderActions', () => {
     },
   )
 
+  it('shows pending verification instead of confirming a manual upload', async () => {
+    const { result, rerender, setStatus } = setupActions(true)
+    rerender({ provider: 'google-drive' })
+    syncActions.pushToSyncAndRefresh.mockResolvedValueOnce({ status: 'pushed', attention: 'Check version history' })
+    await act(() => result.current.handlePush())
+    expect(setStatus).toHaveBeenLastCalledWith('Check version history')
+  })
+
   it('a successful pull clears a prior blocked-push reveal', async () => {
     syncActions.pushToSyncAndRefresh.mockResolvedValueOnce({
       status: 'blocked',
