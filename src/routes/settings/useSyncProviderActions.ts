@@ -8,6 +8,7 @@ import {
   isProviderAccountSharedWithOtherWorkspace,
 } from '../../lib/workspaceRuntime'
 import { prepareGoogleDriveAuth } from '../../lib/googleDriveAuth'
+import { isWorkspaceRegistered } from '../../lib/workspaceRegistry'
 import { SYNC_PROVIDER_LABELS } from '../../lib/syncState'
 import { claimPrimaryTabForSync } from '../../lib/tabSyncCoordinator'
 import { blockedPushMessage, pullFromSyncAndRefresh, pushToSyncAndRefresh, recordSyncAttention } from '../../store/syncActions'
@@ -98,7 +99,15 @@ export const useSyncProviderActions = ({
     try {
       void googleDriveAuth.startGoogleDriveAuth()
         .then(async () => {
+          if (!(await isWorkspaceRegistered(workspaceId))) {
+            setStatus('This workspace was deleted. Google Drive was not connected.')
+            return
+          }
           await sync.setActiveProviderId('google-drive')
+          if (!(await isWorkspaceRegistered(workspaceId))) {
+            setStatus('This workspace was deleted. Google Drive was not connected.')
+            return
+          }
           await loadProviderStates()
           await loadSyncState()
           setStatus('Google Drive connected and activated.')

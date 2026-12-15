@@ -4,6 +4,7 @@ import { createAccessTokenCache, createAuthorizedFetch, parseApiError, type Toke
 import { lazy } from './lazy'
 import { LEGACY_WORKSPACE_ID } from './workspaceIds'
 import { connectionHeaders } from './connectionSlot'
+import { isWorkspaceRegistered } from './workspaceRegistry'
 
 const DROPBOX_AUTH = 'https://www.dropbox.com/oauth2/authorize'
 const DROPBOX_API = 'https://api.dropboxapi.com/2'
@@ -75,6 +76,10 @@ const loadOAuthSession = () => {
 
 const clearOAuthSession = () => {
   sessionStorage.removeItem(DROPBOX_OAUTH_STORAGE)
+}
+
+export const cancelPendingDropboxAuth = () => {
+  clearOAuthSession()
 }
 
 const fetchDropboxAccount = async (accessToken: string) => {
@@ -159,7 +164,14 @@ export const createDropboxAuth = ({ getDropboxState, updateDropboxState }: Dropb
     }
     clearOAuthSession()
 
+    const targetWorkspaceId = workspaceId ?? LEGACY_WORKSPACE_ID
+    if (!(await isWorkspaceRegistered(targetWorkspaceId))) {
+      throw new Error('This workspace was deleted. Dropbox was not connected.')
+    }
     const token = await exchangeAuthorizationCode(code, oauthSession.codeVerifier, workspaceId)
+    if (!(await isWorkspaceRegistered(targetWorkspaceId))) {
+      throw new Error('This workspace was deleted. Dropbox was not connected.')
+    }
     setToken(token)
     // A new credential may belong to another account than the last one.
     await updateDropboxState({

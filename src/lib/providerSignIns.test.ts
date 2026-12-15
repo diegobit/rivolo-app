@@ -22,12 +22,12 @@ const tokenServer = () => {
 }
 
 const dropboxState = () => ({
-  getDropboxState: vi.fn(),
+  getDropboxState: vi.fn(async () => ({ accountId: null })),
   updateDropboxState: vi.fn(),
 })
 
 const googleState = () => ({
-  getGoogleDriveState: vi.fn(),
+  getGoogleDriveState: vi.fn(async () => ({ accountId: null })),
   updateGoogleDriveState: vi.fn(),
   markGoogleDriveLocalDirty: vi.fn(),
 })
@@ -136,6 +136,21 @@ describe.each(['dropbox', 'google-drive'] as const)('%s workspace account checks
 
     await expect(getAccessToken(true)).rejects.toThrow('signed in to a different account than this workspace uses')
     expect(updateState).toHaveBeenCalledWith({ connected: false })
+  })
+
+  it('rejects a mismatched refresh in the default custom deployment without notebook operations', async () => {
+    const calls = accountFetch(provider, () => 'bob')
+    const state = stateWithRecordedAccount()
+    const { getAccessToken, updateState } = makeAuth(state)
+
+    await expect(getAccessToken(true)).rejects.toThrow('signed in to a different account than this workspace uses')
+    expect(updateState).toHaveBeenCalledWith({ connected: false })
+    expect(calls).toEqual([
+      `/api/${provider}/token`,
+      provider === 'dropbox'
+        ? 'https://api.dropboxapi.com/2/users/get_current_account'
+        : 'https://www.googleapis.com/drive/v3/about?fields=user',
+    ])
   })
 
   it('retries later instead of disconnecting when the account cannot be confirmed', async () => {

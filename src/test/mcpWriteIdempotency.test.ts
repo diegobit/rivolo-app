@@ -23,9 +23,9 @@ const baseInput = {
 const createRepository = (db = new SqliteD1()) => {
   db.database.prepare(`
     INSERT INTO mcp_provider_profiles (
-      profile_id, provider, provider_account_id, dropbox_path, time_zone,
+      profile_id, provider, provider_account_id, target_key, dropbox_path, time_zone,
       encrypted_refresh_token, created_at, updated_at
-    ) VALUES (?, 'dropbox', 'account', '/inbox.md', 'UTC', 'encrypted', '2026-07-16', '2026-07-16')
+    ) VALUES (?, 'dropbox', 'account', '/inbox.md', '/inbox.md', 'UTC', 'encrypted', '2026-07-16', '2026-07-16')
   `).run(PROFILE_ID)
   return {
     db,

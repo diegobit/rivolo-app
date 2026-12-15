@@ -17,6 +17,8 @@ import { getJsonSetting, setJsonSetting } from './settingsRepository'
 import { queryFirstRow } from './sqliteRuntime'
 import { hashSyncContent } from './syncHash'
 import type { SyncProvider, SyncPullOptions, SyncStatus } from './sync'
+import { assertWorkspaceSyncGate } from './workspaceSyncGate'
+import { LEGACY_WORKSPACE_ID } from './workspaceIds'
 
 const DRIVE_API = 'https://www.googleapis.com/drive/v3'
 const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3'
@@ -60,6 +62,7 @@ export type GoogleDriveProviderDeps = {
   setJsonSetting: typeof setJsonSetting
   // Omitted for LEGACY, which keeps the module-bound daily notebook storage.
   cloudStorage?: CloudDailyStorage
+  workspaceId?: string
 }
 
 export const createGoogleDrive = (deps: GoogleDriveProviderDeps) => {
@@ -68,6 +71,21 @@ export const createGoogleDrive = (deps: GoogleDriveProviderDeps) => {
     finalizeGoogleDrivePullState, finalizeGoogleDrivePushState, exportMarkdownFromDb, importMarkdownToDb,
     saveRollbackBackup, getJsonSetting, setJsonSetting, cloudStorage,
   } = deps
+  const workspaceId = deps.workspaceId ?? LEGACY_WORKSPACE_ID
+
+  const dailyFolderIdFor = async () => {
+    const migration = await getJsonSetting<{ target?: { folder?: unknown } } | null>('google-drive.dailyNotebook')
+    return typeof migration?.target?.folder === 'string' ? migration.target.folder : null
+  }
+
+  // Revalidate the resolved file and daily-folder identities before adopting,
+  // moving, uploading or importing a possibly renamed/discovered target.
+  const assertDriveTarget = async (ids: Array<string | null | undefined>) => {
+    await assertWorkspaceSyncGate(workspaceId, 'google-drive', {
+      ids: ids.filter((id): id is string => Boolean(id)),
+      ancestors: [],
+    })
+  }
   const driveError = async (response: Response, fallback: string) => {
     const payload = (await response.json().catch(() => null)) as DriveError | null
     return new Error(payload?.error?.message || fallback)
@@ -357,6 +375,7 @@ export const createGoogleDrive = (deps: GoogleDriveProviderDeps) => {
     resolveSource: async (context) => {
       const { metadata } = await resolveDriveTarget(context)
       if (!metadata) return null
+      await assertDriveTarget([metadata.id, await dailyFolderIdFor()])
       return { ref: metadata.id, revision: metadata.version, download: async () => {
         const content = await downloadDriveFile(metadata.id)
         if ((await fetchDriveFile(metadata.id))?.version !== metadata.version) throw new Error('The original Google Drive file changed. Retry to include the latest edits.')
@@ -367,9 +386,11 @@ export const createGoogleDrive = (deps: GoogleDriveProviderDeps) => {
       const parent = await resolveFolderId(context)
       const key = `google-drive.dailyFolderReservation:${JSON.stringify([context.accountId, parent, context.sourceKey])}`
       const id = await getJsonSetting<string>(key)
-      return googleDriveDailyRemote.prepareGoogleDriveDailyFolder(parent, context.sourceKey, {
+      const folderId = await googleDriveDailyRemote.prepareGoogleDriveDailyFolder(parent, context.sourceKey, {
         id: id ?? undefined, save: (reserved) => setJsonSetting(key, reserved),
       })
+      await assertDriveTarget([folderId])
+      return folderId
     },
     updateSummary: (localDirty) => updateGoogleDriveState({ localDirty, lastSyncAt: Date.now() }),
     remote: googleDriveDailyRemote,
@@ -424,7 +445,10 @@ export const createGoogleDrive = (deps: GoogleDriveProviderDeps) => {
   const pullFromGoogleDrive = async (options: SyncPullOptions = {}) => {
     const state = await getGoogleDriveState()
     const target = await dailyGoogleDrive.getTarget(dailyContext(state))
-    if (target) return dailyGoogleDrive.pull(target, options)
+    if (target) {
+      await assertDriveTarget([target.folder])
+      return dailyGoogleDrive.pull(target, options)
+    }
     const force = options.force ?? false
     if (!state.connected) throw new Error('Google Drive not connected.')
     if (state.localDirty && !force) {
@@ -432,6 +456,8 @@ export const createGoogleDrive = (deps: GoogleDriveProviderDeps) => {
     }
     const { metadata } = await resolveDriveTarget(state)
     if (!metadata) throw new Error('Google Drive file not found. Push to create it first.')
+    const identity = [metadata.id, await dailyFolderIdFor()]
+    await assertDriveTarget(identity)
 
     if (metadata.version === state.lastRemoteVersion && !(force && state.localDirty)) {
       // The remote was checked and matches, so this still counts as a pull.
@@ -440,6 +466,7 @@ export const createGoogleDrive = (deps: GoogleDriveProviderDeps) => {
     }
 
     const content = await downloadDriveFile(metadata.id)
+    await assertDriveTarget(identity)
     await importMarkdownToDb(content, {
       replace: true,
       allowUnsafeImport: options.allowUnsafeImport,
@@ -463,7 +490,10 @@ export const createGoogleDrive = (deps: GoogleDriveProviderDeps) => {
   const pushToGoogleDrive = async (force = false) => {
     const state = await getGoogleDriveState()
     const target = await dailyGoogleDrive.getTarget(dailyContext(state))
-    if (target) return dailyGoogleDrive.push(target, force)
+    if (target) {
+      await assertDriveTarget([target.folder])
+      return dailyGoogleDrive.push(target, force)
+    }
     if (!state.connected) throw new Error('Google Drive not connected.')
     const pending = state.pendingUploadCheck
     if (pending && !force) {
@@ -479,6 +509,8 @@ export const createGoogleDrive = (deps: GoogleDriveProviderDeps) => {
     const wantUpload = state.localDirty || force
 
     const { metadata, folderId } = await resolveDriveTarget(state)
+    const identity = [metadata?.id, await dailyFolderIdFor()]
+    await assertDriveTarget(identity)
     if (!force && state.lastRemoteVersion && (!metadata || metadata.version !== state.lastRemoteVersion)) {
       return {
         status: 'blocked' as const,
@@ -486,6 +518,7 @@ export const createGoogleDrive = (deps: GoogleDriveProviderDeps) => {
       }
     }
     if (!force && !state.lastRemoteVersion && metadata && state.localDirty) {
+      await assertDriveTarget(identity)
       await updateGoogleDriveState({ fileId: metadata.id, fileName: metadata.name })
       return { status: 'blocked' as const, reason: 'remote_changed' as const }
     }
@@ -494,6 +527,7 @@ export const createGoogleDrive = (deps: GoogleDriveProviderDeps) => {
     // moved out of the Rivolo folder in Drive.
     if (!wantUpload) {
       if (metadata) {
+        await assertDriveTarget(identity)
         const { file: moved, moved: didMove } = await ensureInRivoloFolder(metadata, state, folderId)
         if (didMove) {
           await finalizeGoogleDrivePushState(moved.id, moved.version, state.localRevision)
@@ -519,7 +553,9 @@ export const createGoogleDrive = (deps: GoogleDriveProviderDeps) => {
 
     if (metadata) {
       if (!metadata.headRevisionId) throw new Error('Google Drive could not verify the current revision. Retry before uploading.')
+      await assertDriveTarget(identity)
       const { file } = await ensureInRivoloFolder(metadata, state, folderId)
+      await assertDriveTarget([file.id, await dailyFolderIdFor()])
       const uploaded = await updateDriveFile(file, content)
       const check: DriveUploadCheck = {
         fileId: uploaded.id, accountId: state.accountId, version: uploaded.version,
@@ -529,6 +565,7 @@ export const createGoogleDrive = (deps: GoogleDriveProviderDeps) => {
       await updateGoogleDriveState({ fileId: uploaded.id, localDirty: true, pendingUploadCheck: check })
       return verifyUpload(check)
     }
+    await assertDriveTarget([await dailyFolderIdFor()])
     const uploaded = await createDriveFile(
       state.fileName || DEFAULT_GOOGLE_DRIVE_FILE_NAME,
       folderId ?? (await resolveFolderId(state)),

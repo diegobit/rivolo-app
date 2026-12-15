@@ -38,6 +38,7 @@ describe('Google Drive folder and revision protocol', () => {
     const { adapter, cloud } = await createCloud('google-drive', storage)
     expect(await adapter.push()).toEqual({ status: 'pushed' })
     expect(cloud.calls.filter((call) => call.url.origin === 'https://www.googleapis.com').map((call) => [call.method, call.url.pathname])).toEqual([
+      ['GET', '/drive/v3/about'],
       ['GET', '/drive/v3/files/file-1'], ['PATCH', '/upload/drive/v3/files/file-1'],
       ['GET', '/drive/v3/files/file-1/revisions'],
     ])

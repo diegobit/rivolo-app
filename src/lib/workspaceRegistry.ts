@@ -35,6 +35,8 @@ export type WorkspaceRecord = {
 
 export type WorkspaceRegistry = {
   version: 2
+  revision: number
+  settingsHostId: string
   workspaces: WorkspaceRecord[]
 }
 
@@ -48,6 +50,11 @@ type LegacyWorkspaceRegistry = {
 
 const REGISTRY_KEY = 'rivolo.workspaces.v2'
 const LEGACY_REGISTRY_KEY = 'rivolo.workspaces.v1'
+const REGISTRY_CHANNEL_NAME = 'rivolo-workspaces'
+const REGISTRY_REVISION_KEY = 'rivolo.workspaces.revision'
+const TAB_ID = typeof crypto !== 'undefined' && 'randomUUID' in crypto
+  ? crypto.randomUUID()
+  : `tab-${Date.now()}-${Math.random().toString(36).slice(2)}`
 const store = createStore('keyval-store', 'keyval')
 
 const WORKSPACE_KEY_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/
@@ -75,6 +82,8 @@ const normalizeWorkspaceName = (value: unknown) => {
 
 const defaultRegistry = (): WorkspaceRegistry => ({
   version: 2,
+  revision: 0,
+  settingsHostId: LEGACY_WORKSPACE_ID,
   workspaces: [{
     id: LEGACY_WORKSPACE_ID,
     key: 'personal',
@@ -128,7 +137,17 @@ const readRegistry = (value: unknown): WorkspaceRegistry | null => {
       createdAt: record.createdAt,
     }
   })
-  return { version: 2, workspaces }
+  const revision = registry.revision === undefined ? 0 : registry.revision
+  if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) {
+    throw new Error('Could not read the workspace registry.')
+  }
+  const settingsHostId = registry.settingsHostId === undefined
+    ? (ids.has(LEGACY_WORKSPACE_ID) ? LEGACY_WORKSPACE_ID : workspaces[0].id)
+    : registry.settingsHostId
+  if (typeof settingsHostId !== 'string' || !ids.has(settingsHostId)) {
+    throw new Error('Could not read the workspace registry.')
+  }
+  return { version: 2, revision, settingsHostId, workspaces }
 }
 
 const readLegacyRegistry = (value: unknown): LegacyWorkspaceRegistry | null => {
@@ -161,6 +180,10 @@ const convertLegacyRegistry = (legacy: LegacyWorkspaceRegistry): WorkspaceRegist
   const teamId = legacy.legacyRole === 'team' ? LEGACY_WORKSPACE_ID : legacy.secondaryId
   return {
     version: 2,
+    revision: 0,
+    // The legacy notebook holds every pre-workspace app-wide setting, even
+    // when AIT v1 mapped that notebook to Team.
+    settingsHostId: LEGACY_WORKSPACE_ID,
     workspaces: [
       {
         id: personalId,
@@ -237,7 +260,10 @@ const runRegistryTransaction = async <T>(
         const registry = readRegistry(mutation.registry)
         if (!registry) throw new Error('Could not save the workspace registry.')
         const { result } = mutation
-        records.transaction.oncomplete = () => resolve(result)
+        records.transaction.oncomplete = () => {
+          announceRegistryChange(registry)
+          resolve(result)
+        }
         records.transaction.onerror = () =>
           reject(records.transaction.error ?? new Error('Could not save the workspace registry.'))
         records.transaction.onabort = () =>
@@ -320,6 +346,8 @@ export const createCustomWorkspace = async (input: WorkspaceInput): Promise<Work
     }
     const next: WorkspaceRegistry = {
       version: 2,
+      revision: workspaceRegistry.revision + 1,
+      settingsHostId: workspaceRegistry.settingsHostId,
       workspaces: [...workspaceRegistry.workspaces, record],
     }
     records.add(snapshot, workspaceDatabaseKey(newId))
@@ -353,6 +381,8 @@ export const updateCustomWorkspace = async (
     }
     const next: WorkspaceRegistry = {
       version: 2,
+      revision: current.revision + 1,
+      settingsHostId: current.settingsHostId,
       workspaces: current.workspaces.map((workspace, workspaceIndex) =>
         workspaceIndex === index ? nextRecord : workspace),
     }
@@ -376,6 +406,8 @@ export const reorderCustomWorkspaces = async (orderedIds: string[]): Promise<Wor
     const byId = new Map(current.workspaces.map((workspace) => [workspace.id, workspace]))
     const next: WorkspaceRegistry = {
       version: 2,
+      revision: current.revision + 1,
+      settingsHostId: current.settingsHostId,
       workspaces: orderedIds.map((id) => byId.get(id)!),
     }
     reordered = next
@@ -384,7 +416,10 @@ export const reorderCustomWorkspaces = async (orderedIds: string[]): Promise<Wor
   return reordered!
 }
 
-export const removeCustomWorkspaceFromRegistry = async (id: string): Promise<WorkspaceRegistry> => {
+export const removeCustomWorkspaceFromRegistry = async (
+  id: string,
+  options: { settingsHostId?: string } = {},
+): Promise<WorkspaceRegistry> => {
   let remaining: WorkspaceRegistry | null = null
   await runRegistryTransaction<void>((current) => {
     if (!current.workspaces.some((workspace) => workspace.id === id)) {
@@ -393,12 +428,139 @@ export const removeCustomWorkspaceFromRegistry = async (id: string): Promise<Wor
     if (current.workspaces.length <= 1) {
       throw new Error('You need at least one workspace.')
     }
+    const workspaces = current.workspaces.filter((workspace) => workspace.id !== id)
+    const nextHost = options.settingsHostId ??
+      (current.settingsHostId === id ? workspaces[0].id : current.settingsHostId)
+    if (!workspaces.some((workspace) => workspace.id === nextHost)) {
+      throw new Error('The settings host must be an existing workspace.')
+    }
     const next: WorkspaceRegistry = {
       version: 2,
-      workspaces: current.workspaces.filter((workspace) => workspace.id !== id),
+      revision: current.revision + 1,
+      settingsHostId: nextHost,
+      workspaces,
     }
     remaining = next
     return { registry: next, result: undefined }
   })
   return remaining!
+}
+
+
+// Cross-tab registry notifications: a stale tab refreshes its cached registry
+// before sync, deletion or persistence touches a notebook.
+type RegistryChangeMessage = {
+  sourceTabId: string
+  revision: number
+  registry?: unknown
+}
+
+const registryListeners = new Set<(registry: WorkspaceRegistry) => void>()
+let crossTabRegistryStarted = false
+let registryChannel: BroadcastChannel | null = null
+
+const isBrowser = () =>
+  typeof window !== 'undefined' && typeof window.addEventListener === 'function'
+
+const notifyRegistryListeners = (registry: WorkspaceRegistry) => {
+  for (const listener of [...registryListeners]) {
+    try {
+      listener(registry)
+    } catch (error) {
+      console.error('[Workspaces] registry listener failed', { error })
+    }
+  }
+}
+
+const receiveRegistryMessage = (value: unknown) => {
+  if (!value || typeof value !== 'object') return
+  const message = value as Partial<RegistryChangeMessage>
+  if (
+    typeof message.sourceTabId !== 'string' ||
+    message.sourceTabId === TAB_ID ||
+    typeof message.revision !== 'number'
+  ) return
+  if (message.registry !== undefined) {
+    try {
+      const registry = readRegistry(message.registry)
+      if (registry) {
+        notifyRegistryListeners(registry)
+        return
+      }
+    } catch {
+      // Fall back to reading the stored registry.
+    }
+  }
+  void loadWorkspaceRegistry()
+    .then((registry) => {
+      if (registry.revision >= message.revision!) notifyRegistryListeners(registry)
+    })
+    .catch(() => undefined)
+}
+
+const ensureCrossTabRegistryStarted = () => {
+  if (!isBrowser() || crossTabRegistryStarted) return
+  crossTabRegistryStarted = true
+  window.addEventListener('storage', (event) => {
+    if (event.key !== REGISTRY_REVISION_KEY || !event.newValue) return
+    try {
+      receiveRegistryMessage(JSON.parse(event.newValue))
+    } catch {
+      // Ignore malformed cross-tab state.
+    }
+  })
+  if (typeof BroadcastChannel === 'undefined') return
+  try {
+    registryChannel = new BroadcastChannel(REGISTRY_CHANNEL_NAME)
+    registryChannel.onmessage = (event: MessageEvent<unknown>) => receiveRegistryMessage(event.data)
+  } catch {
+    registryChannel = null
+  }
+}
+
+const announceRegistryChange = (registry: WorkspaceRegistry) => {
+  const message = { sourceTabId: TAB_ID, revision: registry.revision }
+  ensureCrossTabRegistryStarted()
+  try {
+    registryChannel?.postMessage({ ...message, registry } satisfies RegistryChangeMessage)
+  } catch {
+    // The localStorage marker below remains the fallback path.
+  }
+  try {
+    const storage = isBrowser() ? window.localStorage : null
+    storage?.setItem(REGISTRY_REVISION_KEY, JSON.stringify(message))
+  } catch {
+    // BroadcastChannel already handled capable browsers.
+  }
+}
+
+export const subscribeWorkspaceRegistryChanges = (listener: (registry: WorkspaceRegistry) => void) => {
+  registryListeners.add(listener)
+  ensureCrossTabRegistryStarted()
+  return () => { registryListeners.delete(listener) }
+}
+
+export const hasWorkspaceRegistryMarkerStorage = () => {
+  try {
+    return typeof window !== 'undefined' && typeof window.localStorage?.getItem === 'function'
+  } catch {
+    return false
+  }
+}
+
+export const readWorkspaceRegistryMarker = (): number | null => {
+  try {
+    if (!hasWorkspaceRegistryMarkerStorage()) return null
+    const raw = window.localStorage.getItem(REGISTRY_REVISION_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { revision?: unknown }
+    return typeof parsed.revision === 'number' ? parsed.revision : null
+  } catch {
+    return null
+  }
+}
+
+export const isWorkspaceRegistered = async (workspaceId: string) => {
+  const registry = await loadWorkspaceRegistry()
+  return registry.workspaces.some((workspace) => workspace.id === workspaceId)
 }

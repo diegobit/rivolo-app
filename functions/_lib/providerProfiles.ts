@@ -280,6 +280,7 @@ export class ProviderProfileRepository {
           profile_id,
           provider,
           provider_account_id,
+          target_key,
           provider_email,
           provider_name,
           dropbox_path,
@@ -293,7 +294,7 @@ export class ProviderProfileRepository {
           revoked_at,
           daily_folder_id,
           credential_refreshed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
         ON CONFLICT(provider, provider_account_id, target_key) WHERE revoked_at IS NULL DO UPDATE SET
           provider_email = excluded.provider_email,
           provider_name = excluded.provider_name,
@@ -321,6 +322,7 @@ export class ProviderProfileRepository {
         this.createId(),
         profile.provider,
         profile.providerAccountId,
+        providerProfileTargetKey(profile),
         profile.providerEmail,
         profile.providerName,
         dropboxPath,

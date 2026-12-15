@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AgentAccessRequestError,
   commitAgentAccessSetup,
@@ -131,20 +131,44 @@ const enabledMessage = (members: Array<{ workspaceLabel: string }>) => {
   return `Agent access enabled for ${members[0]?.workspaceLabel ?? 'this notebook'}.`
 }
 
+export type AgentAccessExclusiveOperations = {
+  getView: () => AgentAccessViewState
+  load: () => Promise<AgentAccessViewState>
+  enable: (target: AgentAccessEnableTarget, workspaceId?: string) => Promise<boolean>
+  enableWorkspaces: (selections: AgentAccessSetupSelection[]) => Promise<boolean>
+  disable: () => Promise<boolean>
+  disableWorkspace: (workspaceKey: string, workspaceLabel?: string) => Promise<boolean>
+}
+
 export const useAgentAccess = (online: boolean) => {
-  const [view, setView] = useState<AgentAccessViewState>({
+  const initialView: AgentAccessViewState = {
     state: 'loading',
     profile: null,
     connectionId: null,
     members: [],
     message: null,
-  })
+  }
+  const [view, setView] = useState<AgentAccessViewState>(initialView)
+  const viewRef = useRef<AgentAccessViewState>(initialView)
   const [busy, setBusy] = useState(false)
   const [setupFailure, setSetupFailure] = useState<AgentAccessSetupFailure | null>(null)
+  const operationQueue = useRef<Promise<void>>(Promise.resolve())
 
-  const load = useCallback(async () => {
+  const setViewState = useCallback((next: AgentAccessViewState) => {
+    viewRef.current = next
+    setView(next)
+  }, [])
+
+  const enqueue = useCallback(<T,>(operation: () => Promise<T>): Promise<T> => {
+    const run = operationQueue.current.then(operation, operation)
+    operationQueue.current = run.then(() => undefined, () => undefined)
+    return run
+  }, [])
+
+  const loadRaw = useCallback(async (): Promise<AgentAccessViewState> => {
     if (!online) {
-      setView((current) =>
+      const current = viewRef.current
+      const next: AgentAccessViewState =
         current.state === 'enabled' || current.state === 'disabled'
           ? { ...current, message: 'Go online to refresh Agent access.' }
           : {
@@ -153,33 +177,33 @@ export const useAgentAccess = (online: boolean) => {
               connectionId: null,
               members: [],
               message: 'Go online to check Agent access.',
-            },
-      )
-      return
+            }
+      setViewState(next)
+      return next
     }
-    setView({ state: 'loading', profile: null, connectionId: null, members: [], message: null })
+    setViewState({ state: 'loading', profile: null, connectionId: null, members: [], message: null })
     try {
       const status = await getAgentAccessStatus()
+      const next = statusToView(status)
       setSetupFailure(null)
-      setView(statusToView(status))
+      setViewState(next)
+      return next
     } catch (error) {
-      setView({
+      const next: AgentAccessViewState = {
         state: 'error',
         profile: null,
         connectionId: null,
         members: [],
         message: errorMessage(error, 'Agent access status could not be loaded.'),
-      })
+      }
+      setViewState(next)
+      return next
     }
-  }, [online])
+  }, [online, setViewState])
 
-  useEffect(() => {
-    void load()
-  }, [load])
-
-  const enable = async (target: AgentAccessEnableTarget, workspaceId?: string) => {
+  const enableRaw = useCallback(async (target: AgentAccessEnableTarget, workspaceId?: string) => {
     if (!online) {
-      setView({
+      setViewState({
         state: 'error',
         profile: null,
         connectionId: null,
@@ -193,10 +217,10 @@ export const useAgentAccess = (online: boolean) => {
     try {
       const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
       const status = await enableAgentAccessRequest(target, timeZone, workspaceId)
-      setView(statusToView(status, 'Agent access enabled.'))
+      setViewState(statusToView(status, 'Agent access enabled.'))
       return true
     } catch (error) {
-      setView({
+      setViewState({
         state: 'error',
         profile: null,
         connectionId: null,
@@ -207,9 +231,9 @@ export const useAgentAccess = (online: boolean) => {
     } finally {
       setBusy(false)
     }
-  }
+  }, [online, setViewState])
 
-  const enableWorkspaces = async (selections: AgentAccessSetupSelection[]) => {
+  const enableWorkspacesRaw = useCallback(async (selections: AgentAccessSetupSelection[]) => {
     if (!selections.length) return false
     const requestedWorkspaceKeys = selections.map((item) => item.workspaceKey)
     if (!online) {
@@ -259,7 +283,7 @@ export const useAgentAccess = (online: boolean) => {
         }
       }
       const committed = await commitAgentAccessSetup(started.transactionId)
-      setView(statusToView(committed, enabledMessage(committed.members)))
+      setViewState(statusToView(committed, enabledMessage(committed.members)))
       return true
     } catch (error) {
       setSetupFailure({
@@ -274,22 +298,22 @@ export const useAgentAccess = (online: boolean) => {
     } finally {
       setBusy(false)
     }
-  }
+  }, [online, setViewState])
 
-  const disableAll = async () => {
-    if (view.state === 'disabled') return true
+  const disableAllRaw = useCallback(async () => {
+    if (viewRef.current.state === 'disabled') return true
     if (!online) {
-      setView((current) =>
-        current.state === 'enabled'
-          ? { ...current, message: 'Go online to disable Agent access.' }
-          : {
-              state: 'error',
-              profile: null,
-              connectionId: null,
-              members: [],
-              message: 'Go online to disable Agent access.',
-            },
-      )
+      const current = viewRef.current
+      const next: AgentAccessViewState = current.state === 'enabled'
+        ? { ...current, message: 'Go online to disable Agent access.' }
+        : {
+            state: 'error',
+            profile: null,
+            connectionId: null,
+            members: [],
+            message: 'Go online to disable Agent access.',
+          }
+      setViewState(next)
       return false
     }
     setBusy(true)
@@ -297,7 +321,7 @@ export const useAgentAccess = (online: boolean) => {
     try {
       await disableAgentAccessRequest()
       retireAgentAccessWorkspaceMarker()
-      setView({
+      setViewState({
         state: 'disabled',
         profile: null,
         connectionId: null,
@@ -307,42 +331,41 @@ export const useAgentAccess = (online: boolean) => {
       return true
     } catch (error) {
       const message = errorMessage(error, 'Agent access could not be disabled.')
-      setView((current) =>
-        current.state === 'enabled'
-          ? { ...current, message }
-          : { state: 'error', profile: null, connectionId: null, members: [], message },
-      )
+      const current = viewRef.current
+      setViewState(current.state === 'enabled'
+        ? { ...current, message }
+        : { state: 'error', profile: null, connectionId: null, members: [], message })
       return false
     } finally {
       setBusy(false)
     }
-  }
+  }, [online, setViewState])
 
-  const disableWorkspace = async (workspaceKey: string, workspaceLabel?: string) => {
-    if (view.state === 'disabled') return true
+  const disableWorkspaceRaw = useCallback(async (workspaceKey: string, workspaceLabel?: string) => {
+    if (viewRef.current.state === 'disabled') return true
     if (!online) {
-      setView((current) =>
-        current.state === 'enabled'
-          ? { ...current, message: 'Go online to update Agent access.' }
-          : {
-              state: 'error',
-              profile: null,
-              connectionId: null,
-              members: [],
-              message: 'Go online to update Agent access.',
-            },
-      )
+      const current = viewRef.current
+      const next: AgentAccessViewState = current.state === 'enabled'
+        ? { ...current, message: 'Go online to update Agent access.' }
+        : {
+            state: 'error',
+            profile: null,
+            connectionId: null,
+            members: [],
+            message: 'Go online to update Agent access.',
+          }
+      setViewState(next)
       return false
     }
     const currentLabel =
       workspaceLabel ??
-      view.members?.find((member) => member.workspaceKey === workspaceKey)?.workspaceLabel ??
+      viewRef.current.members?.find((member) => member.workspaceKey === workspaceKey)?.workspaceLabel ??
       null
     setBusy(true)
     setSetupFailure(null)
     try {
       const next = await disableAgentAccessRequest({ workspaceKey })
-      setView(
+      setViewState(
         statusToView(
           next,
           next.enabled
@@ -353,16 +376,53 @@ export const useAgentAccess = (online: boolean) => {
       return true
     } catch (error) {
       const message = errorMessage(error, 'Agent access could not be updated.')
-      setView((current) =>
-        current.state === 'enabled'
-          ? { ...current, message }
-          : { state: 'error', profile: null, connectionId: null, members: [], message },
-      )
+      const current = viewRef.current
+      setViewState(current.state === 'enabled'
+        ? { ...current, message }
+        : { state: 'error', profile: null, connectionId: null, members: [], message })
       return false
     } finally {
       setBusy(false)
     }
-  }
+  }, [online, setViewState])
+
+  const load = useCallback(async (): Promise<void> => {
+    await enqueue(loadRaw)
+  }, [enqueue, loadRaw])
+  const enable = useCallback(
+    (target: AgentAccessEnableTarget, workspaceId?: string) =>
+      enqueue(() => enableRaw(target, workspaceId)),
+    [enqueue, enableRaw],
+  )
+  const enableWorkspaces = useCallback(
+    (selections: AgentAccessSetupSelection[]) => enqueue(() => enableWorkspacesRaw(selections)),
+    [enqueue, enableWorkspacesRaw],
+  )
+  const disableAll = useCallback(() => enqueue(disableAllRaw), [enqueue, disableAllRaw])
+  const disableWorkspace = useCallback(
+    (workspaceKey: string, workspaceLabel?: string) =>
+      enqueue(() => disableWorkspaceRaw(workspaceKey, workspaceLabel)),
+    [enqueue, disableWorkspaceRaw],
+  )
+
+  // Workspace deletion runs through the same queue as setup/disable, so an
+  // in-flight Agent access mutation can never race past the deletion check.
+  const runExclusive = useCallback(
+    <T,>(operation: (operations: AgentAccessExclusiveOperations) => Promise<T>): Promise<T> =>
+      enqueue(() => operation({
+        getView: () => viewRef.current,
+        load: loadRaw,
+        enable: enableRaw,
+        enableWorkspaces: enableWorkspacesRaw,
+        disable: disableAllRaw,
+        disableWorkspace: disableWorkspaceRaw,
+      })),
+    [enqueue, loadRaw, enableRaw, enableWorkspacesRaw, disableAllRaw, disableWorkspaceRaw],
+  )
+
+  useEffect(() => {
+    void load()
+  }, [load])
 
   return {
     view,
@@ -375,6 +435,7 @@ export const useAgentAccess = (online: boolean) => {
     disable: disableAll,
     disableAll,
     disableWorkspace,
+    runExclusive,
     statusKnown: view.state === 'disabled' || view.state === 'enabled',
     enabled: view.state === 'enabled',
   }

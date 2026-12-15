@@ -9,6 +9,7 @@ import {
   registerWorkspaceLeaveHook,
 } from '../lib/workspaceRuntime'
 import { emitWorkspaceSyncCompleted } from '../lib/workspaceEvents'
+import { isWorkspaceDeleting, setWorkspaceSyncCancelHook } from '../lib/workspaceLifecycle'
 import { useDaysStore } from './useDaysStore'
 import { useSyncStore } from './useSyncStore'
 
@@ -24,18 +25,23 @@ const bindWorkspace = (id = getActiveWorkspaceId()) => {
   const sync = getWorkspaceProviders(id).sync
   // Every remote operation first checks that this notebook may sync now: its
   // workspaces are open and no other workspace uses the same cloud notebook.
+  const assertUsable = async () => {
+    if (isWorkspaceDeleting(id)) throw new Error('This workspace was deleted.')
+    await assertWorkspaceCanSync(id)
+    if (isWorkspaceDeleting(id)) throw new Error('This workspace was deleted.')
+  }
   const guarded = {
     ...sync,
     pullFromSync: async (...args: Parameters<typeof sync.pullFromSync>) => {
-      await assertWorkspaceCanSync(id)
+      await assertUsable()
       return sync.pullFromSync(...args)
     },
     pushToSync: async (...args: Parameters<typeof sync.pushToSync>) => {
-      await assertWorkspaceCanSync(id)
+      await assertUsable()
       return sync.pushToSync(...args)
     },
     migrateActiveNotebook: async () => {
-      await assertWorkspaceCanSync(id)
+      await assertUsable()
       return sync.migrateActiveNotebook()
     },
   }
@@ -43,7 +49,7 @@ const bindWorkspace = (id = getActiveWorkspaceId()) => {
     id,
     sync: guarded,
     editor: getWorkspaceStorage(id).editor,
-    isActive: () => isActiveWorkspace(id),
+    isActive: () => isActiveWorkspace(id) && !isWorkspaceDeleting(id),
   }
 }
 
@@ -184,10 +190,12 @@ export const pullFromSyncAndRefresh = async (options?: {
     } catch (error) {
       if (workspace.isActive()) {
         const status = await workspace.sync.getActiveProviderStatus().catch(() => null)
-        if (usesDailySync() || status?.daily) {
-          await useDaysStore.getState().loadTimeline({ preserveWindow: true })
+        if (workspace.isActive()) {
+          if (usesDailySync() || status?.daily) {
+            await useDaysStore.getState().loadTimeline({ preserveWindow: true })
+          }
+          if (workspace.isActive()) await reloadSyncStateAfterFailure()
         }
-        await reloadSyncStateAfterFailure()
       }
       throw error
     }
@@ -202,10 +210,27 @@ export const pullFromSyncAndRefresh = async (options?: {
       } else {
         await useDaysStore.getState().loadTimeline()
       }
+      if (!workspace.isActive()) {
+        emitWorkspaceSyncCompleted(workspace.id)
+        return result
+      }
     }
     await useSyncStore.getState().loadState()
-    if (!options?.skipDirty && (result.status === 'pulled' || (!workspace.editor.getPendingEditorDayIds().size && !(await workspace.sync.getActiveProviderStatus()).localDirty))) {
-      clearSyncAttention()
+    if (!workspace.isActive()) {
+      emitWorkspaceSyncCompleted(workspace.id)
+      return result
+    }
+    if (!options?.skipDirty) {
+      let shouldClear = result.status === 'pulled'
+      if (!shouldClear && !workspace.editor.getPendingEditorDayIds().size) {
+        const status = await workspace.sync.getActiveProviderStatus()
+        if (!workspace.isActive()) {
+          emitWorkspaceSyncCompleted(workspace.id)
+          return result
+        }
+        shouldClear = !status.localDirty
+      }
+      if (workspace.isActive() && shouldClear) clearSyncAttention()
     }
     emitWorkspaceSyncCompleted(workspace.id)
     return result
@@ -233,14 +258,31 @@ export const pushToSyncAndRefresh = async (
     }
     if (result.status === 'pushed' && result.localUpdated) {
       await useDaysStore.getState().loadTimeline({ preserveWindow: true })
+      if (!workspace.isActive()) {
+        emitWorkspaceSyncCompleted(workspace.id)
+        return result
+      }
     }
     await useSyncStore.getState().loadState()
+    if (!workspace.isActive()) {
+      emitWorkspaceSyncCompleted(workspace.id)
+      return result
+    }
     if (result.status === 'pushed' && result.attention) {
       recordSyncAttention('push', result.attention)
     } else if (result.status === 'pushed' ||
       (result.status === 'clean' && useSyncStore.getState().syncAttention?.operation !== 'pull' &&
-        !workspace.editor.getPendingEditorDayIds().size && !(await workspace.sync.getActiveProviderStatus()).localDirty)) {
-      clearSyncAttention()
+        !workspace.editor.getPendingEditorDayIds().size)) {
+      let shouldClear = result.status === 'pushed'
+      if (!shouldClear) {
+        const status = await workspace.sync.getActiveProviderStatus()
+        if (!workspace.isActive()) {
+          emitWorkspaceSyncCompleted(workspace.id)
+          return result
+        }
+        shouldClear = !status.localDirty
+      }
+      if (workspace.isActive() && shouldClear) clearSyncAttention()
     }
     emitWorkspaceSyncCompleted(workspace.id)
     return result
@@ -253,20 +295,23 @@ const autoPushTimers = new Map<string, number>()
 const autoPushRuns = new Map<string, Promise<void>>()
 const autoPushRequested = new Set<string>()
 
-const pushOnce = (workspaceId: string) => pushToSyncAndRefresh(false, workspaceId).then(
+const pushOnce = (workspaceId: string) => {
+  if (isWorkspaceDeleting(workspaceId)) return Promise.resolve()
+  return pushToSyncAndRefresh(false, workspaceId).then(
   (result) => {
-    if (result.status === 'blocked' && isActiveWorkspace(workspaceId)) {
+    if (result.status === 'blocked' && isActiveWorkspace(workspaceId) && !isWorkspaceDeleting(workspaceId)) {
       recordBlockedPush(result.reason)
     }
   },
   (error: unknown) => {
-    if (!isActiveWorkspace(workspaceId)) return
+    if (!isActiveWorkspace(workspaceId) || isWorkspaceDeleting(workspaceId)) return
     recordSyncAttention(
       'push',
       error instanceof Error ? error.message : 'Automatic push failed.',
     )
   },
-)
+  )
+}
 
 // One drain per notebook covers follow-up pushes requested while it runs, so
 // a flush resolves only after the last requested push has finished.
@@ -296,7 +341,7 @@ const runAutoPush = (workspaceId: string): Promise<void> => {
 // The editor passes the notebook it was mounted for; without one, the shown
 // notebook scheduled the push.
 export const scheduleAutoPushToSync = (workspaceId = getActiveWorkspaceId()) => {
-  if (!canRunAutoSync()) {
+  if (!canRunAutoSync() || isWorkspaceDeleting(workspaceId)) {
     return
   }
 
@@ -320,7 +365,7 @@ const flushWorkspaceAutoPush = async (workspaceId: string) => {
 }
 
 export const flushAutoPushToSync = async (workspaceId?: string) => {
-  if (!canRunAutoSync()) {
+  if (!canRunAutoSync() || (workspaceId !== undefined && isWorkspaceDeleting(workspaceId))) {
     return
   }
   if (workspaceId) {
@@ -350,11 +395,23 @@ export const migrateActiveNotebookAndRefresh = (options: WorkspaceRunOptions = {
     } finally {
       if (workspace.isActive()) {
         await useDaysStore.getState().loadTimeline({ preserveWindow: true })
-        await useSyncStore.getState().loadState()
+        if (workspace.isActive()) await useSyncStore.getState().loadState()
       }
     }
   }, { quiet: options.quiet || !workspace.isActive() })
 }
+
+setWorkspaceSyncCancelHook((workspaceId) => {
+  const pending = autoPushTimers.get(workspaceId)
+  if (pending !== undefined) {
+    window.clearTimeout(pending)
+    autoPushTimers.delete(workspaceId)
+  }
+  autoPushRequested.delete(workspaceId)
+  // Detach the drain so deletion is never held open by a suspended provider
+  // request; the disposed runtime makes its late writes fail.
+  autoPushRuns.delete(workspaceId)
+})
 
 // Before another notebook is shown, start pushing this one's saved edits.
 // The switch does not wait for the network: pushes and queued syncs are bound
@@ -371,7 +428,7 @@ registerWorkspaceLeaveHook((workspaceId) => {
 // Resolves false when the change could not be pulled, so the workspace is no
 // longer known to be current.
 export const pullHiddenWorkspace = async (workspaceId: string, dayIds?: string[]) => {
-  if (!canRunAutoSync() || !navigator.onLine) return false
+  if (!canRunAutoSync() || !navigator.onLine || isWorkspaceDeleting(workspaceId)) return false
   if (isActiveWorkspace(workspaceId)) {
     return pullFromSyncAndRefresh(dayIds?.length ? { dayIds, workspaceId } : { workspaceId }).then(() => true, (error: unknown) => {
       console.warn('[Sync] remote change pull failed', { workspaceId, error })
@@ -383,13 +440,14 @@ export const pullHiddenWorkspace = async (workspaceId: string, dayIds?: string[]
     return await enqueueSyncOperation('pull', async () => {
       if (getTabSyncBlockReason()) return false
       const result = await sync.pullFromSync({ force: false, ...(dayIds?.length ? { dayIds } : {}) })
+      if (isWorkspaceDeleting(workspaceId)) return false
       if (result.status === 'pulled') {
         emitWorkspaceSyncCompleted(workspaceId)
       }
       // Opened while the pull ran: show what it brought.
       if (isActiveWorkspace(workspaceId) && result.status === 'pulled') {
         await useDaysStore.getState().loadTimeline({ preserveWindow: true })
-        await useSyncStore.getState().loadState()
+        if (isActiveWorkspace(workspaceId)) await useSyncStore.getState().loadState()
       }
       return true
     }, { quiet: true })
@@ -405,7 +463,7 @@ export const pullHiddenWorkspace = async (workspaceId: string, dayIds?: string[]
 // One workspace that is not shown pushes its edits and pulls, quietly.
 // Resolves whether it completed a pull.
 export const catchUpWorkspace = async (id: string) => {
-  if (!canRunAutoSync() || !navigator.onLine) return false
+  if (!canRunAutoSync() || !navigator.onLine || isWorkspaceDeleting(id)) return false
   const { sync } = bindWorkspace(id)
   try {
     return await enqueueSyncOperation('pull', async () => {
@@ -427,11 +485,12 @@ export const catchUpWorkspace = async (id: string) => {
         }
       }
       const result = await sync.pullFromSync({ force: false, ...(skipDirty ? { skipDirty: true } : {}) })
+      if (isWorkspaceDeleting(id)) return false
       emitWorkspaceSyncCompleted(id)
       // Opened while the pull ran: show what it brought.
       if (isActiveWorkspace(id) && result.status === 'pulled') {
         await useDaysStore.getState().loadTimeline({ preserveWindow: true })
-        await useSyncStore.getState().loadState()
+        if (isActiveWorkspace(id)) await useSyncStore.getState().loadState()
       }
       return !skipDirty
     }, { quiet: true })

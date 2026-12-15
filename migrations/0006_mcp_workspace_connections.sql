@@ -24,6 +24,7 @@ CREATE TABLE mcp_provider_profiles_v6 (
   profile_id TEXT PRIMARY KEY NOT NULL,
   provider TEXT NOT NULL CHECK (provider IN ('dropbox', 'google-drive')),
   provider_account_id TEXT NOT NULL,
+  target_key TEXT NOT NULL,
   provider_email TEXT,
   provider_name TEXT,
   dropbox_path TEXT,
@@ -37,12 +38,6 @@ CREATE TABLE mcp_provider_profiles_v6 (
   revoked_at TEXT,
   daily_folder_id TEXT,
   credential_refreshed_at TEXT,
-  target_key TEXT GENERATED ALWAYS AS (
-    CASE provider
-      WHEN 'dropbox' THEN lower(dropbox_path)
-      WHEN 'google-drive' THEN google_file_id
-    END
-  ) STORED,
   CHECK (
     (
       provider = 'dropbox'
@@ -62,13 +57,18 @@ CREATE TABLE mcp_provider_profiles_v6 (
 );
 
 INSERT INTO mcp_provider_profiles_v6 (
-  profile_id, provider, provider_account_id, provider_email, provider_name,
+  profile_id, provider, provider_account_id, target_key, provider_email, provider_name,
   dropbox_path, google_file_id, google_folder_id, google_file_name, time_zone,
   encrypted_refresh_token, created_at, updated_at, revoked_at, daily_folder_id,
   credential_refreshed_at
 )
 SELECT
-  profile_id, provider, provider_account_id, provider_email, provider_name,
+  profile_id, provider, provider_account_id,
+  CASE provider
+    WHEN 'dropbox' THEN lower(dropbox_path)
+    WHEN 'google-drive' THEN google_file_id
+  END,
+  provider_email, provider_name,
   dropbox_path, google_file_id, google_folder_id, google_file_name, time_zone,
   encrypted_refresh_token, created_at, updated_at, revoked_at, daily_folder_id,
   updated_at
@@ -328,6 +328,7 @@ CREATE TABLE mcp_setup_targets (
   display_order INTEGER NOT NULL DEFAULT 0,
   provider TEXT NOT NULL CHECK (provider IN ('dropbox', 'google-drive')),
   provider_account_id TEXT NOT NULL,
+  target_key TEXT NOT NULL,
   provider_email TEXT,
   provider_name TEXT,
   dropbox_path TEXT,

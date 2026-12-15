@@ -233,6 +233,20 @@ describe('WorkspacesSection', () => {
     expect(links[1]).toHaveTextContent('Personal')
   })
 
+  it('locks renaming and reordering in fixed deployments', async () => {
+    vi.stubEnv('VITE_WORKSPACES', 'fixed')
+    try {
+      const user = userEvent.setup()
+      setWorkspaces([personal, work])
+      renderSection('/settings?tab=workspaces&workspace=personal')
+      await user.click(screen.getByRole('button', { name: 'Customize Personal' }))
+      expect(screen.getByLabelText('Name')).toHaveAttribute('readonly')
+      expect(screen.getByRole('button', { name: 'Move Personal down' })).toBeDisabled()
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('disables deleting the only workspace', async () => {
     const user = userEvent.setup()
     renderSection('/settings?tab=workspaces&workspace=personal')
@@ -322,6 +336,32 @@ describe('WorkspacesSection', () => {
     await waitFor(() =>
       expect(deleteWorkspace).toHaveBeenCalledExactlyOnceWith('work-id'),
     )
+    expect(onBeforeDeleteWorkspace.mock.invocationCallOrder[0]).toBeLessThan(
+      deleteWorkspace.mock.invocationCallOrder[0],
+    )
+  })
+
+  it('runs the deletion guard even when the cached view says the workspace is not in Agent access', async () => {
+    const user = userEvent.setup()
+    setWorkspaces([personal, work])
+    const onBeforeDeleteWorkspace = vi.fn(async () => undefined)
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=workspaces&workspace=work']}>
+        <WorkspacesSection
+          selectedWorkspaceId={work.id}
+          isWorkspaceInAgentAccess={() => false}
+          onBeforeDeleteWorkspace={onBeforeDeleteWorkspace}
+        />
+      </MemoryRouter>,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Customize Work' }))
+    await user.click(screen.getByRole('button', { name: 'Delete workspace' }))
+    expect(screen.getByRole('alertdialog')).not.toHaveTextContent('included in Agent access')
+    await user.click(screen.getByRole('button', { name: 'Delete from this device' }))
+
+    await waitFor(() => expect(onBeforeDeleteWorkspace).toHaveBeenCalledExactlyOnceWith(work))
+    await waitFor(() => expect(deleteWorkspace).toHaveBeenCalledExactlyOnceWith('work-id'))
     expect(onBeforeDeleteWorkspace.mock.invocationCallOrder[0]).toBeLessThan(
       deleteWorkspace.mock.invocationCallOrder[0],
     )

@@ -331,6 +331,33 @@ describe('sync action tab coordination', () => {
     } finally { unregister() }
   })
 
+  it('does not clear a newly selected workspace attention when a pull finishes after switching', async () => {
+    stores.syncAttention = { operation: 'pull', message: 'Old workspace failure.', at: 0 }
+    sync.pullFromSync.mockResolvedValue({ status: 'pulled' })
+    stores.loadSyncState.mockImplementationOnce(async () => {
+      runtime.state.activeId = 'other-workspace'
+    })
+    try {
+      await pullFromSyncAndRefresh({ workspaceId: 'legacy' })
+      expect(stores.setSyncAttention).not.toHaveBeenCalledWith(null)
+    } finally {
+      runtime.state.activeId = 'legacy'
+    }
+  })
+
+  it('does not record a push attention after the user switches workspaces during refresh', async () => {
+    sync.pushToSync.mockResolvedValue({ status: 'pushed', attention: 'Google Drive changed while uploading.' })
+    stores.loadSyncState.mockImplementationOnce(async () => {
+      runtime.state.activeId = 'other-workspace'
+    })
+    try {
+      await pushToSyncAndRefresh(false, 'legacy')
+      expect(stores.setSyncAttention).not.toHaveBeenCalled()
+    } finally {
+      runtime.state.activeId = 'legacy'
+    }
+  })
+
   it('does not treat a push with nothing to upload as recovery from a pull failure', async () => {
     stores.syncAttention = { operation: 'pull', message: 'Dropbox download failed.', at: 1 }
     sync.pushToSync.mockResolvedValue({ status: 'clean' })

@@ -11,6 +11,7 @@ import {
 } from '../../functions/_lib/mcpAgentAccess'
 import { runMcpD1Cleanup } from '../../functions/_lib/mcpCleanup'
 import {
+  McpConnectionRepository,
   McpSetupError,
   McpSetupTransactionRepository,
   normalizeRequestedWorkspaces,
@@ -1187,5 +1188,173 @@ describe('workspace setup edge cases', () => {
     )
     expect(wipedTargets).toHaveLength(2)
     expect(wipedTargets.every((row) => row.encrypted_refresh_token === '')).toBe(true)
+  })
+})
+
+
+describe('workspace setup commit rollback and Unicode target keys', () => {
+  it('rolls back the whole batch when staging changes between preparation and execution', async () => {
+    const db = new SqliteD1()
+    const env = createEnv(db)
+    const first = await setupConnection(
+      env,
+      [
+        { workspaceKey: 'personal', workspaceLabel: 'Personal', displayOrder: 0 },
+        { workspaceKey: 'work', workspaceLabel: 'Work', displayOrder: 1 },
+      ],
+      [
+        {
+          workspaceKey: 'personal',
+          input: dropboxInput({ target: { path: '/personal.md' }, refreshToken: 'personal-original' }),
+        },
+        {
+          workspaceKey: 'work',
+          input: dropboxInput({ target: { path: '/work.md' }, refreshToken: 'work-original' }),
+        },
+      ],
+    )
+    const originalConnectionId = first.connection.connectionId
+    const originalProfiles = first.connection.members.map((member) => ({
+      workspaceKey: member.workspaceKey,
+      profileId: member.profile.profileId,
+      provider: member.profile.provider,
+      target: member.profile.target,
+    }))
+    const profiles = new ProviderProfileRepository(
+      env.MCP_DB,
+      env.MCP_PROVIDER_TOKEN_ENCRYPTION_KEY,
+    )
+    for (const member of first.connection.members) {
+      expect(await profiles.decryptCredential(member.profile.profileId)).toBe(
+        member.workspaceKey === 'personal' ? 'personal-original' : 'work-original',
+      )
+    }
+
+    const setup = new McpSetupTransactionRepository(
+      env.MCP_DB,
+      env.MCP_PROVIDER_TOKEN_ENCRYPTION_KEY,
+    )
+    const tx = await setup.start([{ workspaceKey: 'personal', workspaceLabel: 'Personal' }])
+    await setup.stageTarget({
+      transactionId: tx.transactionId,
+      browserToken: tx.browserToken,
+      workspaceKey: 'personal',
+      input: dropboxInput({ target: { path: '/personal-v1.md' }, refreshToken: 'personal-v1' }),
+    })
+
+    const originalBatch = db.batch.bind(db)
+    let restageCount = 0
+    db.batch = async (statements) => {
+      restageCount += 1
+      await setup.stageTarget({
+        transactionId: tx.transactionId,
+        browserToken: tx.browserToken,
+        workspaceKey: 'personal',
+        input: dropboxInput({
+          target: { path: `/personal-v${restageCount + 1}.md` },
+          refreshToken: `personal-v${restageCount + 1}`,
+        }),
+      })
+      return originalBatch(statements as never)
+    }
+
+    await expect(setup.commit({
+      transactionId: tx.transactionId,
+      browserToken: tx.browserToken,
+      existingConnectionId: originalConnectionId,
+    })).rejects.toMatchObject({ status: 409, code: 'SETUP_COMMIT_FAILED' })
+    expect(restageCount).toBe(2)
+
+    const connections = new McpConnectionRepository(
+      env.MCP_DB,
+      env.MCP_PROVIDER_TOKEN_ENCRYPTION_KEY,
+    )
+    const current = await connections.getActive(originalConnectionId)
+    expect(current?.members.map((member) => ({
+      workspaceKey: member.workspaceKey,
+      profileId: member.profile.profileId,
+      provider: member.profile.provider,
+      target: member.profile.target,
+    }))).toEqual(originalProfiles)
+    for (const member of first.connection.members) {
+      expect(await profiles.decryptCredential(member.profile.profileId)).toBe(
+        member.workspaceKey === 'personal' ? 'personal-original' : 'work-original',
+      )
+    }
+    expect(db.get("SELECT profile_id FROM mcp_provider_profiles WHERE dropbox_path LIKE '/personal-v%'"))
+      .toBeUndefined()
+    const transaction = db.get<{
+      consumed_at: string | null
+      committed_connection_id: string | null
+      requested_workspaces: string
+    }>(
+      'SELECT consumed_at, committed_connection_id, requested_workspaces FROM mcp_setup_transactions WHERE transaction_id = ?',
+      tx.transactionId,
+    )
+    expect(transaction).toMatchObject({ consumed_at: null, committed_connection_id: null })
+    expect(JSON.parse(transaction!.requested_workspaces)).toEqual([
+      { workspaceKey: 'personal', workspaceLabel: 'Personal', displayOrder: 0 },
+    ])
+  })
+
+  it('normalizes non-ASCII Dropbox target keys consistently across lookups and uniqueness', async () => {
+    const db = new SqliteD1()
+    const env = createEnv(db)
+    const profiles = new ProviderProfileRepository(
+      env.MCP_DB,
+      env.MCP_PROVIDER_TOKEN_ENCRYPTION_KEY,
+    )
+    const first = await profiles.createOrUpdate(dropboxInput({
+      providerAccountId: 'dbid:unicode',
+      target: { path: '/École.md' },
+      refreshToken: 'unicode-first',
+    }))
+    expect(db.get(
+      'SELECT target_key FROM mcp_provider_profiles WHERE profile_id = ?',
+      first.profileId,
+    )).toEqual({ target_key: '/école.md' })
+
+    const second = await profiles.createOrUpdate(dropboxInput({
+      providerAccountId: 'dbid:unicode',
+      target: { path: '/école.md' },
+      refreshToken: 'unicode-second',
+    }))
+    expect(second.profileId).toBe(first.profileId)
+    expect(await profiles.decryptCredential(first.profileId)).toBe('unicode-second')
+    expect(db.get('SELECT COUNT(*) AS count FROM mcp_provider_profiles')?.count).toBe(1)
+
+    expect(() => db.database.prepare(`
+      INSERT INTO mcp_provider_profiles (
+        profile_id, provider, provider_account_id, target_key, dropbox_path,
+        time_zone, encrypted_refresh_token, created_at, updated_at
+      ) VALUES (?, 'dropbox', 'dbid:unicode', '/école.md', '/ÉCOLE.md', 'UTC', 'secret', 'now', 'now')
+    `).run('99999999-9999-4999-8999-999999999999')).toThrow(/UNIQUE/)
+
+    const setup = new McpSetupTransactionRepository(
+      env.MCP_DB,
+      env.MCP_PROVIDER_TOKEN_ENCRYPTION_KEY,
+    )
+    const tx = await setup.start([
+      { workspaceKey: 'journal', workspaceLabel: 'Journal', displayOrder: 0 },
+      { workspaceKey: 'work', workspaceLabel: 'Work', displayOrder: 1 },
+    ])
+    await setup.stageTarget({
+      transactionId: tx.transactionId,
+      browserToken: tx.browserToken,
+      workspaceKey: 'journal',
+      input: dropboxInput({
+        providerAccountId: 'dbid:unicode-setup',
+        target: { path: '/École.md' },
+      }),
+    })
+    await expect(setup.stageTarget({
+      transactionId: tx.transactionId,
+      browserToken: tx.browserToken,
+      workspaceKey: 'work',
+      input: dropboxInput({
+        providerAccountId: 'dbid:unicode-setup',
+        target: { path: '/école.md' },
+      }),
+    })).rejects.toMatchObject({ status: 409, code: 'DUPLICATE_TARGET' })
   })
 })

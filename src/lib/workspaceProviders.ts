@@ -54,6 +54,7 @@ const bindWorkspaceProviders = (workspaceId: string) => {
     ...googleDriveAuth, ...googleDriveState, ...importer, ...settings,
     saveRollbackBackup: backups.saveRollbackBackup,
     cloudStorage,
+    workspaceId,
   })
   const sync = createSync({
     ...syncState,

@@ -118,6 +118,12 @@ const serializeSettingsOperation = <T>(operation: () => Promise<T>) => {
   return queued
 }
 
+// Waits for every queued settings write to finish, then holds the queue while
+// the caller flushes, copies and repoints the app-settings host. A save
+// acknowledged before workspace deletion is therefore in the copy.
+export const runExclusiveSettingsOperation = <T>(operation: () => Promise<T>): Promise<T> =>
+  serializeSettingsOperation(operation)
+
 const nativeLlmProviderIds: NativeLlmProviderId[] = ['gemini', 'anthropic', 'openai']
 
 const knownNativeDefaultModels: Record<NativeLlmProviderId, string[]> = {

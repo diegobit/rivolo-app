@@ -30,6 +30,9 @@ vi.mock('../../lib/googleDriveAuth', () => ({
   prepareGoogleDriveAuth: vi.fn(),
   startGoogleDriveAuth: vi.fn(),
 }))
+vi.mock('../../lib/workspaceRegistry', () => ({
+  isWorkspaceRegistered: vi.fn(async () => true),
+}))
 vi.mock('../../lib/sync', () => ({ disconnectProvider: vi.fn() }))
 
 const setupActions = (localDirty: boolean, workspaceId?: string) => {
@@ -313,5 +316,44 @@ describe('useSyncProviderActions', () => {
     expect(setStatus).toHaveBeenLastCalledWith(
       'Sync is paused in this tab because another Rivolo tab is active.',
     )
+  })
+})
+
+
+describe('deleted workspace activation guard', () => {
+  it('does not activate Google Drive after the popup resolves for a deleted workspace', async () => {
+    localStorage.removeItem('rivolo.sync.primary-tab')
+    const { isWorkspaceRegistered } = await import('../../lib/workspaceRegistry')
+    vi.mocked(isWorkspaceRegistered).mockResolvedValueOnce(false)
+    workspace.providers.googleDriveAuth.startGoogleDriveAuth.mockResolvedValueOnce('alice')
+    const setStatus = vi.fn()
+    const setActiveProvider = vi.fn(async () => undefined)
+    const loadProviderStates = vi.fn(async () => undefined)
+    const loadSyncState = vi.fn(async () => undefined)
+    const { result } = renderHook(() => useSyncProviderActions({
+      workspaceId: 'work-id',
+      provider: 'google-drive',
+      activeProvider: 'google-drive',
+      connected: true,
+      localDirty: false,
+      online: true,
+      setStatus,
+      loadProviderStates,
+      loadSyncState,
+      setActiveProvider,
+    }))
+
+    await act(async () => {
+      result.current.handleConnect()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(setStatus).toHaveBeenLastCalledWith(
+      'This workspace was deleted. Google Drive was not connected.',
+    )
+    expect(setActiveProvider).not.toHaveBeenCalled()
+    expect(workspace.providers.sync.setActiveProviderId).not.toHaveBeenCalled()
+    expect(loadProviderStates).not.toHaveBeenCalled()
   })
 })

@@ -29,46 +29,50 @@ describe('migration 0006', () => {
       provider: string,
       columns: string,
       values: string,
+      targetKey: string,
     ) => db.exec(`
       INSERT INTO mcp_provider_profiles (
-        profile_id, provider, provider_account_id, time_zone,
+        profile_id, provider, provider_account_id, target_key, time_zone,
         encrypted_refresh_token, created_at, updated_at, ${columns}
-      ) VALUES ('${id}', '${provider}', 'acct-1', 'UTC', 'secret', 'now', 'now', ${values})`)
+      ) VALUES ('${id}', '${provider}', 'acct-1', '${targetKey}', 'UTC', 'secret', 'now', 'now', ${values})`)
 
     insertProfile(
       'dropbox-1',
       'dropbox',
       'dropbox_path',
       "'/Inbox.md'",
+      '/inbox.md',
     )
     insertProfile(
       'dropbox-2',
       'dropbox',
       'dropbox_path',
       "'/Work.md'",
+      '/work.md',
     )
     insertProfile(
       'drive-1',
       'google-drive',
       'google_file_id, google_file_name',
       "'file-1', 'drive.md'",
+      'file-1',
     )
 
     // Dropbox and Google Drive only; OneDrive is not part of upstream's schema.
-    expect(() => insertProfile('ms-1', 'onedrive', 'daily_folder_id', "'/folder'"))
+    expect(() => insertProfile('ms-1', 'onedrive', 'daily_folder_id', "'/folder'", 'x'))
       .toThrow(/CHECK/)
 
     // Canonical target identity is case-insensitive for Dropbox paths.
     expect(() =>
-      insertProfile('dropbox-dup', 'dropbox', 'dropbox_path', "'/inbox.md'"),
+      insertProfile('dropbox-dup', 'dropbox', 'dropbox_path', "'/inbox.md'", '/inbox.md'),
     ).toThrow(/UNIQUE/)
     expect(() =>
-      insertProfile('drive-dup', 'google-drive', 'google_file_id, google_file_name', "'file-1', 'dup.md'"),
+      insertProfile('drive-dup', 'google-drive', 'google_file_id, google_file_name', "'file-1', 'dup.md'", 'file-1'),
     ).toThrow(/UNIQUE/)
 
     // A revoked profile with the same target does not block a new active one.
     db.exec(`UPDATE mcp_provider_profiles SET revoked_at = '2026-02-01' WHERE profile_id = 'dropbox-1'`)
-    insertProfile('dropbox-reenabled', 'dropbox', 'dropbox_path', "'/inbox.md'")
+    insertProfile('dropbox-reenabled', 'dropbox', 'dropbox_path', "'/inbox.md'", '/inbox.md')
 
     expect(
       db.prepare('SELECT target_key FROM mcp_provider_profiles WHERE profile_id = ?')

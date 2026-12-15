@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { getPendingAuthWorkspaceId } from '../lib/workspaceProviders'
+import { cancelPendingDropboxAuth } from '../lib/dropboxAuth'
+import { isWorkspaceRegistered } from '../lib/workspaceRegistry'
 import { getWorkspaceProviders, isActiveWorkspace, settingsPathForCallback } from '../lib/workspaceRuntime'
 import { useDropboxStore } from '../store/useDropboxStore'
 import { useSyncStore } from '../store/useSyncStore'
@@ -28,8 +30,24 @@ export default function DropboxCallback() {
       try {
         // Dropbox is connected from Settings only. The callback returns to
         // that workspace's Settings without changing the Timeline's notebook.
+        if (!(await isWorkspaceRegistered(workspaceId))) {
+          cancelPendingDropboxAuth()
+          const notice = 'This workspace was deleted, so Dropbox was not connected.'
+          setStatus(notice)
+          navigate('/settings?tab=workspaces#settings-sync', {
+            replace: true,
+            state: { notice },
+          })
+          return
+        }
         const returnPath = await settingsPathForCallback(workspaceId)
         await getWorkspaceProviders(workspaceId).dropboxAuth.completeDropboxAuth(code, state)
+        if (!(await isWorkspaceRegistered(workspaceId))) {
+          const notice = 'This workspace was deleted, so Dropbox was not connected.'
+          setStatus(notice)
+          navigate(returnPath, { replace: true, state: { notice } })
+          return
+        }
         await getWorkspaceProviders(workspaceId).sync.setActiveProviderId('dropbox')
         if (isActiveWorkspace(workspaceId)) {
           await loadDropboxState()
@@ -38,7 +56,14 @@ export default function DropboxCallback() {
         setStatus('Dropbox connected. Redirecting...')
         navigate(returnPath, { replace: true })
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Dropbox connect failed.')
+        const message = err instanceof Error ? err.message : 'Dropbox connect failed.'
+        if (await isWorkspaceRegistered(workspaceId).catch(() => true) === false) {
+          const returnPath = await settingsPathForCallback(workspaceId).catch(() => '/settings?tab=workspaces#settings-sync')
+          setStatus(message)
+          navigate(returnPath, { replace: true, state: { notice: message } })
+          return
+        }
+        setError(message)
       }
     })()
   }, [code, initialError, loadDropboxState, loadSyncState, navigate, state, workspaceId])

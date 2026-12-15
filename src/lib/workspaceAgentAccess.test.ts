@@ -3,6 +3,7 @@ import type { AgentAccessProfile } from './agentAccess'
 import {
   claimAgentAccessWorkspace,
   loadWorkspaceAgentCandidates,
+  prepareWorkspaceDeleteAgentAccess,
   resolveLegacyProfileWorkspaceKey,
   retireAgentAccessWorkspaceMarker,
   storedAgentAccessWorkspaceMarker,
@@ -257,5 +258,135 @@ describe('loadWorkspaceAgentCandidates', () => {
       ready: false,
       notReadyReason: 'Connect cloud sync before including Studio.',
     })
+  })
+})
+
+
+describe('prepareWorkspaceDeleteAgentAccess', () => {
+  const connectionView = {
+    state: 'enabled' as const,
+    mode: 'connection' as const,
+    connectionId: 'conn-1',
+    profile,
+    members: [{
+      workspaceKey: 'studio',
+      workspaceLabel: 'Studio',
+      displayOrder: 0,
+      profile,
+    }],
+    message: null,
+  }
+  const base = {
+    workspaceKey: 'studio',
+    workspaceName: 'Studio',
+    workspaceCount: 2,
+    resolvedLegacyWorkspaceKey: null,
+    online: true,
+    refresh: vi.fn(async () => connectionView),
+    disable: vi.fn(async () => true),
+    disableWorkspace: vi.fn(async () => true),
+  }
+
+  afterEach(() => {
+    vi.clearAllMocks()
+  })
+
+  it('refreshes a loading status once before deleting', async () => {
+    const disableWorkspace = vi.fn(async () => true)
+    const refresh = vi.fn(async () => connectionView)
+    await prepareWorkspaceDeleteAgentAccess({
+      ...base,
+      view: { state: 'loading', profile: null, connectionId: null, members: [], message: null },
+      refresh,
+      disableWorkspace,
+    })
+    expect(refresh).toHaveBeenCalledOnce()
+    expect(disableWorkspace).toHaveBeenCalledWith('studio', 'Studio')
+  })
+
+  it('blocks deletion when offline or a failed refresh still leaves status unknown', async () => {
+    const disableWorkspace = vi.fn(async () => true)
+    const failed = {
+      state: 'error' as const,
+      profile: null,
+      connectionId: null,
+      members: [],
+      message: 'Check failed.',
+    }
+    const refresh = vi.fn(async () => failed)
+    await expect(prepareWorkspaceDeleteAgentAccess({
+      ...base,
+      online: false,
+      view: failed,
+      refresh,
+      disableWorkspace,
+    })).rejects.toThrow('Connect to the internet')
+    expect(refresh).toHaveBeenCalledOnce()
+    expect(disableWorkspace).not.toHaveBeenCalled()
+
+    const cachedDisabled = await prepareWorkspaceDeleteAgentAccess({
+      ...base,
+      online: false,
+      view: { state: 'disabled', profile: null, connectionId: null, members: [], message: null },
+      refresh: vi.fn(async () => ({
+        state: 'disabled' as const,
+        profile: null,
+        connectionId: null,
+        members: [],
+        message: 'Go online to refresh Agent access.',
+      })),
+      disableWorkspace,
+    }).catch((error: unknown) => error)
+    expect(cachedDisabled).toBeInstanceOf(Error)
+    expect((cachedDisabled as Error).message).toContain('Connect to the internet')
+
+    const refreshSecond = vi.fn(async () => failed)
+    await expect(prepareWorkspaceDeleteAgentAccess({
+      ...base,
+      view: { state: 'error', profile: null, connectionId: null, members: [], message: 'Nope.' },
+      refresh: refreshSecond,
+      disableWorkspace,
+    })).rejects.toThrow('Agent access could not be verified')
+    expect(refreshSecond).toHaveBeenCalledOnce()
+    expect(disableWorkspace).not.toHaveBeenCalled()
+  })
+
+  it('blocks deletion while legacy profile ownership is unresolved', async () => {
+    const legacyView = {
+      state: 'enabled' as const,
+      mode: 'profile' as const,
+      profile,
+      message: null,
+    }
+    const disable = vi.fn(async () => true)
+    await expect(prepareWorkspaceDeleteAgentAccess({
+      ...base,
+      view: legacyView,
+      resolvedLegacyWorkspaceKey: null,
+      disable,
+    })).rejects.toThrow('still being checked')
+    await expect(prepareWorkspaceDeleteAgentAccess({
+      ...base,
+      view: legacyView,
+      resolvedLegacyWorkspaceKey: 'ambiguous',
+      disable,
+    })).rejects.toThrow('ownership is ambiguous')
+    expect(disable).not.toHaveBeenCalled()
+
+    await prepareWorkspaceDeleteAgentAccess({
+      ...base,
+      view: legacyView,
+      resolvedLegacyWorkspaceKey: 'personal',
+      disable,
+    })
+    expect(disable).not.toHaveBeenCalled()
+
+    await prepareWorkspaceDeleteAgentAccess({
+      ...base,
+      view: legacyView,
+      resolvedLegacyWorkspaceKey: 'studio',
+      disable,
+    })
+    expect(disable).toHaveBeenCalledOnce()
   })
 })

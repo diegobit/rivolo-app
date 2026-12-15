@@ -73,6 +73,7 @@ type MemberProfileRow = {
   profile_id: string
   provider: Provider
   provider_account_id: string
+  target_key: string
   provider_email: string | null
   provider_name: string | null
   dropbox_path: string | null
@@ -657,7 +658,7 @@ export class McpSetupTransactionRepository {
     const targetKey = providerProfileTargetKey(validated)
     const stagedTargets = await this.db
       .prepare(
-        `SELECT workspace_key, provider, provider_account_id, dropbox_path, google_file_id
+        `SELECT workspace_key, provider, provider_account_id, target_key
         FROM mcp_setup_targets
         WHERE transaction_id = ? AND workspace_key <> ?`,
       )
@@ -666,17 +667,12 @@ export class McpSetupTransactionRepository {
         workspace_key: WorkspaceKey
         provider: Provider
         provider_account_id: string
-        dropbox_path: string | null
-        google_file_id: string | null
+        target_key: string
       }>()
     const duplicate = (stagedTargets.results ?? []).some((row) => {
       if (row.provider !== validated.provider) return false
       if (row.provider_account_id !== validated.providerAccountId) return false
-      const rowTargetKey =
-        row.provider === 'dropbox'
-          ? row.dropbox_path?.toLowerCase() ?? null
-          : row.google_file_id
-      return rowTargetKey !== null && rowTargetKey === targetKey
+      return row.target_key === targetKey
     })
     if (duplicate) {
       throw new McpSetupError(
@@ -702,6 +698,7 @@ export class McpSetupTransactionRepository {
           display_order,
           provider,
           provider_account_id,
+          target_key,
           provider_email,
           provider_name,
           dropbox_path,
@@ -714,7 +711,7 @@ export class McpSetupTransactionRepository {
           verified_at
         )
         SELECT
-          transaction_id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          transaction_id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
         FROM mcp_setup_transactions
         WHERE transaction_id = ?
           AND consumed_at IS NULL
@@ -725,18 +722,14 @@ export class McpSetupTransactionRepository {
               AND other.workspace_key <> ?
               AND other.provider = ?
               AND other.provider_account_id = ?
-              AND (
-                CASE other.provider
-                  WHEN 'dropbox' THEN lower(other.dropbox_path)
-                  WHEN 'google-drive' THEN other.google_file_id
-                END
-              ) = ?
+              AND other.target_key = ?
           )
         ON CONFLICT(transaction_id, workspace_key) DO UPDATE SET
           workspace_label = excluded.workspace_label,
           display_order = excluded.display_order,
           provider = excluded.provider,
           provider_account_id = excluded.provider_account_id,
+          target_key = excluded.target_key,
           provider_email = excluded.provider_email,
           provider_name = excluded.provider_name,
           dropbox_path = excluded.dropbox_path,
@@ -754,6 +747,7 @@ export class McpSetupTransactionRepository {
         requested.displayOrder,
         validated.provider,
         validated.providerAccountId,
+        targetKey,
         validated.providerEmail,
         validated.providerName,
         dropboxPath,
@@ -787,7 +781,7 @@ export class McpSetupTransactionRepository {
       }
       const stagedAfter = await this.db
         .prepare(
-          `SELECT workspace_key, provider, provider_account_id, dropbox_path, google_file_id
+          `SELECT workspace_key, provider, provider_account_id, target_key
           FROM mcp_setup_targets
           WHERE transaction_id = ? AND workspace_key <> ?`,
         )
@@ -796,17 +790,12 @@ export class McpSetupTransactionRepository {
           workspace_key: WorkspaceKey
           provider: Provider
           provider_account_id: string
-          dropbox_path: string | null
-          google_file_id: string | null
+          target_key: string
         }>()
       const duplicateAfter = (stagedAfter.results ?? []).some((row) => {
         if (row.provider !== validated.provider) return false
         if (row.provider_account_id !== validated.providerAccountId) return false
-        const rowTargetKey =
-          row.provider === 'dropbox'
-            ? row.dropbox_path?.toLowerCase() ?? null
-            : row.google_file_id
-        return rowTargetKey !== null && rowTargetKey === targetKey
+        return row.target_key === targetKey
       })
       if (duplicateAfter) {
         throw new McpSetupError(
@@ -1034,6 +1023,7 @@ export class McpSetupTransactionRepository {
                 profile_id,
                 provider,
                 provider_account_id,
+                target_key,
                 provider_email,
                 provider_name,
                 dropbox_path,
@@ -1049,7 +1039,7 @@ export class McpSetupTransactionRepository {
                 credential_refreshed_at
               )
               SELECT
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?
               FROM mcp_setup_transactions
               WHERE transaction_id = ? AND consumed_at IS NULL AND expires_at > ?
               ON CONFLICT(provider, provider_account_id, target_key) WHERE revoked_at IS NULL DO UPDATE SET
@@ -1078,6 +1068,7 @@ export class McpSetupTransactionRepository {
               item.candidateProfileId,
               item.input.provider,
               item.input.providerAccountId,
+              item.targetKey,
               item.input.providerEmail,
               item.input.providerName,
               dropboxPath,
@@ -1296,7 +1287,7 @@ export class McpSetupTransactionRepository {
                 AND ${targetChecksSql}
                 AND ${stagedSnapshotChecksSql}
                 THEN requested_workspaces
-                ELSE ''
+                ELSE NULL
               END
             WHERE transaction_id = ? AND consumed_at IS NULL AND expires_at > ?`,
           )

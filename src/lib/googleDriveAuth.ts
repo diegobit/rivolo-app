@@ -6,6 +6,8 @@ import {
 import { createAccessTokenCache, createAuthorizedFetch, parseApiError, type TokenPayload } from './syncAuth'
 import { lazy } from './lazy'
 import { connectionHeaders } from './connectionSlot'
+import { isWorkspaceRegistered } from './workspaceRegistry'
+import { LEGACY_WORKSPACE_ID } from './workspaceIds'
 
 const GOOGLE_IDENTITY_SCRIPT = 'https://accounts.google.com/gsi/client'
 
@@ -145,9 +147,17 @@ export const createGoogleDriveAuth = ({ getGoogleDriveState, updateGoogleDriveSt
             reject(new Error(response.error_description || response.error || 'Google authorization was cancelled.'))
             return
           }
-          void exchangeAuthorizationCode(response.code, workspaceId)
-            .then(async (token) => {
-              setToken(token)
+          const code = response.code
+          void (async () => {
+            const targetWorkspaceId = workspaceId ?? LEGACY_WORKSPACE_ID
+            if (!(await isWorkspaceRegistered(targetWorkspaceId))) {
+              throw new Error('This workspace was deleted. Google Drive was not connected.')
+            }
+            const token = await exchangeAuthorizationCode(code, workspaceId)
+            if (!(await isWorkspaceRegistered(targetWorkspaceId))) {
+              throw new Error('This workspace was deleted. Google Drive was not connected.')
+            }
+            setToken(token)
               const current = await getGoogleDriveState()
               // A new credential may belong to another account than the last
               // one; until it is read, the account is unknown.
@@ -168,7 +178,7 @@ export const createGoogleDriveAuth = ({ getGoogleDriveState, updateGoogleDriveSt
                 await markGoogleDriveLocalDirty()
               }
               return verified
-            })
+            })()
             .then(resolve, reject)
         },
         error_callback: (error) => {

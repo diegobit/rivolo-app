@@ -41,11 +41,11 @@ try {
   const hash = Buffer.from(await webcrypto.subtle.digest('SHA-256', encoder.encode(token))).toString('hex')
   const combinedHash = Buffer.from(await webcrypto.subtle.digest('SHA-256', encoder.encode(combinedToken))).toString('hex')
   await sqlFile('fixture.sql', `
-    INSERT INTO mcp_provider_profiles (profile_id, provider, provider_account_id, dropbox_path, time_zone, encrypted_refresh_token, created_at, updated_at)
+    INSERT INTO mcp_provider_profiles (profile_id, provider, provider_account_id, target_key, dropbox_path, time_zone, encrypted_refresh_token, created_at, updated_at)
     VALUES
-      ('${profileId}', 'dropbox', 'runtime-fixture-account', '/isolated-fixture.md', 'UTC', '${credential}', '2026-01-01', '2026-01-01'),
-      ('${personalProfileId}', 'dropbox', 'runtime-shared-account', '/personal-runtime.md', 'Europe/Rome', '${credential}', '2026-01-01', '2026-01-01'),
-      ('${workProfileId}', 'dropbox', 'runtime-shared-account', '/work-runtime.md', 'Europe/Rome', '${credential}', '2026-01-01', '2026-01-01');
+      ('${profileId}', 'dropbox', 'runtime-fixture-account', '/isolated-fixture.md', '/isolated-fixture.md', 'UTC', '${credential}', '2026-01-01', '2026-01-01'),
+      ('${personalProfileId}', 'dropbox', 'runtime-shared-account', '/personal-runtime.md', '/personal-runtime.md', 'Europe/Rome', '${credential}', '2026-01-01', '2026-01-01'),
+      ('${workProfileId}', 'dropbox', 'runtime-shared-account', '/work-runtime.md', '/work-runtime.md', 'Europe/Rome', '${credential}', '2026-01-01', '2026-01-01');
     INSERT INTO mcp_connections (connection_id, created_at, updated_at)
     VALUES ('${connectionId}', '2026-01-01', '2026-01-01');
     INSERT INTO mcp_connection_members (connection_id, workspace_key, workspace_label, display_order, profile_id, created_at)

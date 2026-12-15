@@ -7,9 +7,12 @@ import * as legacySettings from './settingsRepository'
 import * as legacyDailyState from './dailySyncState'
 import type { createDailySyncState } from './dailySyncState'
 import { disposeWorkspaceProviders, getWorkspaceProviders } from './workspaceProviders'
-import { getWorkspaceSyncStorage, disposeWorkspaceSyncStorage } from './workspaceSyncStorage'
+import { getWorkspaceSyncStorage } from './workspaceSyncStorage'
 import {
-  deleteWorkspaceDatabase,
+  disposeWorkspaceDatabaseRuntime,
+  setWorkspacePersistenceGuard,
+  setWorkspaceRegistrationCheck,
+  WorkspaceDisposedError,
   type DatabaseRuntime,
 } from './db'
 import type { createDayRepository } from './dayRepository'
@@ -20,9 +23,12 @@ import type { SyncProviderId } from './syncState'
 import { SYNC_PROVIDER_LABELS } from './syncState'
 import {
   createCustomWorkspace,
+  hasWorkspaceRegistryMarkerStorage,
   loadWorkspaceRegistry,
+  readWorkspaceRegistryMarker,
   removeCustomWorkspaceFromRegistry,
   reorderCustomWorkspaces,
+  subscribeWorkspaceRegistryChanges,
   updateCustomWorkspace,
   type WorkspaceColor,
   type WorkspaceIcon,
@@ -34,6 +40,7 @@ import { DEFAULT_DROPBOX_PATH } from './dropbox'
 import { runWorkspaceLeaveHooks } from './workspaceLeaveHooks'
 import { setWorkspaceSyncGate, type GateCandidate } from './workspaceSyncGate'
 import { emitWorkspaceSyncCompleted } from './workspaceEvents'
+import { cancelWorkspaceSyncOperations, isWorkspaceDeleting } from './workspaceLifecycle'
 
 export { registerWorkspaceLeaveHook } from './workspaceLeaveHooks'
 export { getWorkspaceProviders } from './workspaceProviders'
@@ -89,11 +96,11 @@ export const getWorkspaceStorage = (workspaceId: string): WorkspaceStorage => {
   return storage
 }
 
-// Appearance and assistant settings are app-wide, stored in the first
-// workspace's settings table so they never change with the Timeline.
+// Appearance and assistant settings are app-wide, stored in a stable host
+// workspace so they never change with the Timeline or workspace reordering.
 export const appSettingsHostId = (registry?: WorkspaceRegistry | null) => {
   const current = registry === undefined ? useWorkspaceStore.getState().registry : registry
-  return current?.workspaces[0]?.id ?? LEGACY_WORKSPACE_ID
+  return current?.settingsHostId ?? current?.workspaces[0]?.id ?? LEGACY_WORKSPACE_ID
 }
 
 export const getAppSettingsStorage = () => getWorkspaceStorage(appSettingsHostId()).settings
@@ -236,6 +243,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       if (get().status !== 'loading') return Promise.resolve()
       initializing ??= (async () => {
         try {
+          ensureRegistryCrossTabSync()
           // On a fresh or existing single-notebook installation this returns a
           // virtual record without writing to IndexedDB.
           const registry = await loadWorkspaceRegistry()
@@ -309,28 +317,31 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
     },
 
     reorderWorkspaces: async (orderedIds) => {
-      const before = requireReady(get())
-      const previousHost = appSettingsHostId(before)
-      const nextHost = orderedIds[0] ?? previousHost
-      if (nextHost !== previousHost) await copyAppWideSettings(previousHost, nextHost)
+      // Reordering never moves app-wide settings: settingsHostId stays fixed.
+      requireReady(get())
       const registry = await reorderCustomWorkspaces(orderedIds)
       set({ registry })
-      if (nextHost !== previousHost) await reloadSettingsStore()
     },
 
     deleteWorkspace: async (id) => {
-      const registry = requireReady(get())
-      const { activeId, view } = get()
-      if (registry.workspaces.length <= 1) throw new Error('You need at least one workspace.')
+      requireReady(get())
+      // Cross-tab changes land before this destructive operation.
+      await refreshWorkspaceRegistry()
+      const current = get()
+      const registry = requireReady(current)
+      const { activeId, view } = current
       if (!findWorkspace(registry, id)) throw new Error('Workspace not found.')
-      if (get().switching) throw new Error('Wait for the workspace switch to finish.')
+      if (registry.workspaces.length <= 1) throw new Error('You need at least one workspace.')
+      if (current.switching) throw new Error('Wait for the workspace switch to finish.')
 
       const wasActive = activeId === id
       const wasShown = view === id || view === 'all' || wasActive
       const wasAppSettingsHost = appSettingsHostId(registry) === id
       const survivor = registry.workspaces.find((workspace) => workspace.id !== id)
-      if (wasAppSettingsHost && survivor) await copyAppWideSettings(id, survivor.id)
+      if (!survivor) throw new Error('You need at least one workspace.')
 
+      // Stop delayed and in-flight sync before anything is deleted.
+      await cancelWorkspaceSyncOperations(id)
       if (wasActive) await runWorkspaceLeaveHooks(id)
 
       const opened = openedStorages.get(id)
@@ -362,40 +373,144 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         console.error('[Workspaces] provider disconnect before delete failed', { workspaceId: id, error })
       }
 
-      const remaining = await removeCustomWorkspaceFromRegistry(id)
-
-      openedStorages.delete(id)
-      for (const dispose of [
-        () => disposeWorkspaceProviders(id),
-        () => disposeWorkspaceSyncStorage(id),
-        () => deleteWorkspaceDatabase(id),
-      ]) {
-        try {
-          await dispose()
-        } catch (error) {
-          console.error('[Workspaces] cleanup after delete failed', { workspaceId: id, error })
+      const applyRemoved = (remaining: WorkspaceRegistry) => {
+        const remainingIds = new Set(remaining.workspaces.map((workspace) => workspace.id))
+        let nextView = view
+        if (nextView === id || (!remainingIds.has(nextView) && nextView !== 'all')) {
+          nextView = remaining.workspaces[0].id
         }
+        if (nextView === 'all' && remaining.workspaces.length < 2) {
+          nextView = remaining.workspaces[0].id
+        }
+        let nextActive = activeId
+        if (nextActive === id || !remainingIds.has(nextActive)) {
+          nextActive = nextView !== 'all' ? nextView : remaining.workspaces[0].id
+        }
+        if (nextView !== 'all') nextActive = nextView
+        writeTabView(nextView, nextActive)
+        set({ registry: remaining, view: nextView, activeId: nextActive, switching: false, error: null })
       }
 
-      const remainingIds = new Set(remaining.workspaces.map((workspace) => workspace.id))
-      let nextView = view
-      if (nextView === id || !remainingIds.has(nextView) && nextView !== 'all') {
-        nextView = remaining.workspaces[0].id
+      if (wasAppSettingsHost) {
+        const { runExclusiveSettingsOperation } = await import('../store/useSettingsStore')
+        await runExclusiveSettingsOperation(async () => {
+          try {
+            const oldStorage = getWorkspaceStorage(id)
+            await oldStorage.database.flushDatabaseSave()
+            await copyAppWideSettings(id, survivor.id)
+          } catch (error) {
+            console.error('[Workspaces] settings host transfer failed', { workspaceId: id, error })
+          }
+          const remaining = await removeCustomWorkspaceFromRegistry(id, {
+            settingsHostId: survivor.id,
+          })
+          // Repoint the store before releasing the settings queue so the next
+          // queued operation reads and writes the surviving host.
+          applyRemoved(remaining)
+        })
+      } else {
+        const remaining = await removeCustomWorkspaceFromRegistry(id)
+        applyRemoved(remaining)
       }
-      if (nextView === 'all' && remaining.workspaces.length < 2) {
-        nextView = remaining.workspaces[0].id
-      }
-      let nextActive = activeId
-      if (nextActive === id || !remainingIds.has(nextActive)) {
-        nextActive = nextView !== 'all' ? nextView : remaining.workspaces[0].id
-      }
-      if (nextView !== 'all') nextActive = nextView
 
-      writeTabView(nextView, nextActive)
-      set({ registry: remaining, view: nextView, activeId: nextActive, switching: false, error: null })
+      // Registry removal happened first: the disposed runtime can no longer
+      // persist or reopen snapshots, journals or backups.
+      openedStorages.delete(id)
+      try {
+        await disposeWorkspaceProviders(id)
+      } catch (error) {
+        console.error('[Workspaces] cleanup after delete failed', { workspaceId: id, error })
+      }
+
       if (wasShown) emitWorkspaceSyncCompleted(id)
       if (wasAppSettingsHost) await reloadSettingsStore()
     },
+  }
+})
+
+const sameRegistry = (left: WorkspaceRegistry | null, right: WorkspaceRegistry) =>
+  Boolean(
+    left &&
+    left.revision === right.revision &&
+    left.settingsHostId === right.settingsHostId &&
+    left.workspaces.length === right.workspaces.length &&
+    left.workspaces.every((workspace, index) => workspace.id === right.workspaces[index]?.id),
+  )
+
+const disposeRemovedWorkspace = (id: string) => {
+  openedStorages.delete(id)
+  void cancelWorkspaceSyncOperations(id)
+    .catch(() => undefined)
+  void disposeWorkspaceProviders(id).catch((error) => {
+    console.error('[Workspaces] cross-tab cleanup failed', { workspaceId: id, error })
+  })
+}
+
+const adoptRefreshedRegistry = (registry: WorkspaceRegistry) => {
+  const state = useWorkspaceStore.getState()
+  if (state.status !== 'ready') return
+  if (state.registry && registry.revision < state.registry.revision) return
+  if (sameRegistry(state.registry, registry)) return
+  const nextIds = new Set(registry.workspaces.map((workspace) => workspace.id))
+  if (state.registry) {
+    for (const workspace of state.registry.workspaces) {
+      if (!nextIds.has(workspace.id)) disposeRemovedWorkspace(workspace.id)
+    }
+  }
+  let view = state.view
+  if (view !== 'all' && !nextIds.has(view)) view = registry.workspaces[0].id
+  if (view === 'all' && registry.workspaces.length < 2) view = registry.workspaces[0].id
+  let activeId = nextIds.has(state.activeId) ? state.activeId : registry.workspaces[0].id
+  if (view !== 'all') activeId = view
+  writeTabView(view, activeId)
+  useWorkspaceStore.setState({ registry, view, activeId })
+}
+
+let registryRefresh: Promise<WorkspaceRegistry> | null = null
+let registrySyncStarted = false
+
+const ensureRegistryCrossTabSync = () => {
+  if (registrySyncStarted) return
+  registrySyncStarted = true
+  subscribeWorkspaceRegistryChanges((registry) => adoptRefreshedRegistry(registry))
+}
+
+// Reloads the idempotent registry from storage when another tab changed it.
+export const refreshWorkspaceRegistry = async (): Promise<WorkspaceRegistry> => {
+  const state = useWorkspaceStore.getState()
+  if (state.status !== 'ready' || !state.registry) {
+    return state.registry ?? await loadWorkspaceRegistry()
+  }
+  const marker = readWorkspaceRegistryMarker()
+  if (
+    marker === state.registry.revision ||
+    (marker === null && state.registry.revision === 0 && hasWorkspaceRegistryMarkerStorage())
+  ) {
+    return state.registry
+  }
+  registryRefresh ??= loadWorkspaceRegistry()
+    .then((registry) => {
+      adoptRefreshedRegistry(registry)
+      return registry
+    })
+    .finally(() => { registryRefresh = null })
+  return registryRefresh
+}
+
+setWorkspaceRegistrationCheck((workspaceId) => {
+  const state = useWorkspaceStore.getState()
+  if (state.status !== 'ready' || !state.registry) return false
+  return Boolean(findWorkspace(state.registry, workspaceId))
+})
+
+setWorkspacePersistenceGuard(async (workspaceId) => {
+  const state = useWorkspaceStore.getState()
+  if (state.status !== 'ready') return
+  await refreshWorkspaceRegistry()
+  const latest = useWorkspaceStore.getState()
+  if (latest.status === 'ready' && !findWorkspace(latest.registry, workspaceId)) {
+    disposeWorkspaceDatabaseRuntime(workspaceId)
+    throw new WorkspaceDisposedError(workspaceId)
   }
 })
 
@@ -462,6 +577,7 @@ export const settingsPathForCallback = async (workspaceId: string) => {
 // Provider sign-ins are stored per workspace slot; disconnecting a notebook
 // revokes a Google grant only when no other workspace uses the same account.
 export const isProviderAccountSharedWithOtherWorkspace = async (workspaceId: string, provider: SyncProviderId) => {
+  await refreshWorkspaceRegistry()
   const own = await readNotebookIdentity(workspaceId, provider)
   if (!own.account) return true
   for (const otherId of await otherWorkspaceIds(workspaceId)) {
@@ -497,11 +613,13 @@ const readNotebookIdentity = async (workspaceId: string, provider: SyncProviderI
   }
   // Every Google notebook lives in the shared Rivolo folder, and its daily
   // folder is chosen there by file name. Two files with one name collide even
-  // with different IDs.
+  // with different IDs, and a daily folder ID is the notebook's channel.
   const state = await providers.googleDriveState.getGoogleDriveState()
   const fileName = state.fileName.trim() || DEFAULT_GOOGLE_DRIVE_FILE_NAME
+  const status = await providers.sync.getActiveProviderStatus()
+  const dailyFolderId = status.daily ? status.notebookChannel ?? null : null
   return {
-    ids: [state.fileId].filter((id): id is string => Boolean(id)),
+    ids: [state.fileId, dailyFolderId].filter((id): id is string => Boolean(id)),
     ancestors: [],
     path: googleNotebookPath(fileName),
     account: state.accountId,
@@ -538,8 +656,7 @@ const overlaps = (left: NotebookIdentity, right: NotebookIdentity) => {
   return leftPaths.some((one) => rightPaths.some((other) => pathsOverlap(one, other, sameAccount)))
 }
 
-const currentRegistry = async () =>
-  useWorkspaceStore.getState().registry ?? await loadWorkspaceRegistry()
+const currentRegistry = async () => await refreshWorkspaceRegistry()
 
 const otherWorkspaceIds = async (workspaceId: string) => {
   const registry = await currentRegistry()
@@ -604,6 +721,14 @@ export const assertWorkspaceCanSync = async (
   const status = useWorkspaceStore.getState().status
   if (status === 'loading' || status === 'error') {
     throw new Error('Your workspaces are not open yet, so sync is paused.')
+  }
+  await refreshWorkspaceRegistry()
+  const latest = useWorkspaceStore.getState()
+  if (latest.status === 'loading' || latest.status === 'error') {
+    throw new Error('Your workspaces are not open yet, so sync is paused.')
+  }
+  if (isWorkspaceDeleting(workspaceId) || !findWorkspace(latest.registry, workspaceId)) {
+    throw new Error('This workspace was removed. Sync is paused.')
   }
   const provider = await getWorkspaceProviders(workspaceId).sync.getActiveProviderId()
   if (relayProvider && relayProvider !== provider) {

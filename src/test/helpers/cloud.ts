@@ -66,6 +66,21 @@ export const createCloud = async (provider: CloudProvider, storage: Storage) => 
       return Response.json({ accessToken: `${provider}-token-${cloud.tokens}`, expiresAt: Date.now() + 3_600_000 })
     }
     expect(headers.get('Authorization')).toBe(`Bearer ${provider}-token-${cloud.tokens}`)
+    if (provider === 'dropbox' && url.href === 'https://api.dropboxapi.com/2/users/get_current_account') {
+      expect(method).toBe('POST')
+      return Response.json({
+        account_id: 'account',
+        email: 'person@example.com',
+        name: { display_name: 'Person' },
+      })
+    }
+    if (provider === 'google-drive' && url.origin === 'https://www.googleapis.com' &&
+        url.pathname === '/drive/v3/about') {
+      expect(url.searchParams.get('fields')).toBe('user')
+      return Response.json({
+        user: { permissionId: 'account', emailAddress: 'person@example.com', displayName: 'Person' },
+      })
+    }
     if (cloud.rejectBearerOnce) {
       cloud.rejectBearerOnce = false
       return new Response('expired token', { status: 401 })

@@ -60,7 +60,13 @@ let snapshot: TabSyncSnapshot = {
   databaseStale: false,
 }
 
-const revisionScopes = new Set<{ isStale: () => boolean; checkPersistedRevision: () => void }>()
+type DatabaseRevisionScopeEntry = {
+  isStale: () => boolean
+  checkPersistedRevision: () => void
+  dispose?: () => void
+}
+
+const revisionScopes = new Set<DatabaseRevisionScopeEntry>()
 
 // A lock can be granted before the previous tab's storage event arrives.
 export const assertCurrentSyncSnapshots = () => {
@@ -99,10 +105,12 @@ export const createDatabaseRevisionScope = (databaseKey?: string, onStale?: () =
     }
   }
   let listening = false
+  let disposed = false
   let channel: BroadcastChannel | null = null
+  let storageListener: ((event: StorageEvent) => void) | null = null
 
   const receive = (value: unknown) => {
-    if (!loaded || stale || !value || typeof value !== 'object') return
+    if (disposed || !loaded || stale || !value || typeof value !== 'object') return
     const message = value as { sourceTabId?: unknown; revision?: unknown }
     if (typeof message.sourceTabId !== 'string' || message.sourceTabId === TAB_ID ||
         typeof message.revision !== 'number') return
@@ -112,16 +120,17 @@ export const createDatabaseRevisionScope = (databaseKey?: string, onStale?: () =
   }
 
   const start = () => {
-    if (!isBrowser() || listening) return
+    if (disposed || !isBrowser() || listening) return
     listening = true
-    window.addEventListener('storage', (event) => {
+    storageListener = (event: StorageEvent) => {
       if (event.key !== revisionKey || !event.newValue) return
       try {
         receive(JSON.parse(event.newValue))
       } catch {
         // Ignore malformed cross-tab state.
       }
-    })
+    }
+    window.addEventListener('storage', storageListener)
     if (typeof BroadcastChannel === 'undefined') return
     try {
       channel = new BroadcastChannel(channelName)
@@ -131,10 +140,27 @@ export const createDatabaseRevisionScope = (databaseKey?: string, onStale?: () =
     }
   }
 
+  const dispose = () => {
+    if (disposed) return
+    disposed = true
+    revisionScopes.delete(scope)
+    if (storageListener && typeof window !== 'undefined') {
+      window.removeEventListener('storage', storageListener)
+    }
+    storageListener = null
+    try {
+      channel?.close()
+    } catch {
+      // A channel already closed by the browser needs no further cleanup.
+    }
+    channel = null
+    refreshSnapshot()
+  }
+
   const scope = {
-    isStale: () => stale,
+    isStale: () => !disposed && stale,
     checkPersistedRevision: () => {
-      if (!loaded || stale) return
+      if (disposed || !loaded || stale) return
       const current = readPersistedRevision()
       if (!current || current === persistedRevision) return
       try {
@@ -144,11 +170,13 @@ export const createDatabaseRevisionScope = (databaseKey?: string, onStale?: () =
       }
     },
     beginDatabaseSnapshotLoad: () => {
+      if (disposed) throw new Error('This workspace was deleted.')
       persistedRevision = readPersistedRevision()
       loaded = true
       start()
     },
     broadcastDatabasePersisted: () => {
+      if (disposed) return
       const message = { sourceTabId: TAB_ID, revision: ++revision }
       start()
       try {
@@ -164,8 +192,10 @@ export const createDatabaseRevisionScope = (databaseKey?: string, onStale?: () =
       }
     },
     assertDatabaseWritable: () => {
+      if (disposed) throw new Error('This workspace was deleted.')
       if (stale) throw new Error(DATABASE_STALE_RELOAD_MESSAGE)
     },
+    dispose,
   }
   // Any notebook saved by a newer tab makes this tab read-only: sync and the
   // workspace chooser can write either notebook.

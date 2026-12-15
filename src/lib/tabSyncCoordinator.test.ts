@@ -147,3 +147,33 @@ it('keeps a workspace revision separate from the legacy notebook and marks the t
     vi.unstubAllGlobals()
   }
 })
+
+
+it('removes a disposed database revision scope and its storage listener', async () => {
+  vi.stubGlobal('BroadcastChannel', undefined)
+  try {
+    const tabA = await loadTab('disposed-tab-a')
+    const tabB = await loadTab('disposed-tab-b')
+    const sender = tabA.createDatabaseRevisionScope('disposed-workspace-db')
+    const reader = tabB.createDatabaseRevisionScope('disposed-workspace-db')
+    reader.beginDatabaseSnapshotLoad()
+
+    sender.broadcastDatabasePersisted()
+    expect(() => tabB.assertCurrentSyncSnapshots()).toThrow(tabB.DATABASE_STALE_RELOAD_MESSAGE)
+    expect(tabB.getTabSyncSnapshot().databaseStale).toBe(true)
+
+    const removeSpy = vi.spyOn(window, 'removeEventListener')
+    reader.dispose()
+    expect(removeSpy).toHaveBeenCalledWith('storage', expect.any(Function))
+    expect(tabB.getTabSyncSnapshot().databaseStale).toBe(false)
+    expect(() => tabB.assertCurrentSyncSnapshots()).not.toThrow()
+
+    // A disposed scope ignores further cross-tab broadcasts.
+    sender.broadcastDatabasePersisted()
+    expect(() => tabB.assertCurrentSyncSnapshots()).not.toThrow()
+    expect(reader.isStale()).toBe(false)
+  } finally {
+    localStorage.clear()
+    vi.unstubAllGlobals()
+  }
+})

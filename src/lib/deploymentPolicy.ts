@@ -14,6 +14,7 @@ export const fixedWorkspacesEnabled = () => workspaceMode() === 'fixed'
 export const customWorkspacesEnabled = () => workspaceMode() === 'custom'
 
 export const canManageWorkspaces = () => workspaceMode() === 'custom'
+export const canRenameOrReorderWorkspaces = () => workspaceMode() === 'custom'
 
 // Fixed deployments keep their workspace chrome, even with one workspace.
 // Custom deployments only need workspace controls once a second exists.
@@ -27,7 +28,8 @@ export const allowedColorsForWorkspace = (workspaceKey: string): readonly Worksp
       ? ['blue']
       : WORKSPACE_COLORS.filter((color) => color !== 'blue')
 
-export type WorkspaceArtwork = 'ait'
+// Deployment-specific artwork identifiers are supplied by downstream builds.
+export type WorkspaceArtwork = string
 
 export const customArtworkForWorkspace = (workspaceKey: string): WorkspaceArtwork | null => {
   void workspaceKey

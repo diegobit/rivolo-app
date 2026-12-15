@@ -14,6 +14,8 @@ describe('customizable workspace registry', () => {
     const { loadWorkspaceRegistry } = await registry()
     expect(await loadWorkspaceRegistry()).toEqual({
       version: 2,
+      revision: 0,
+      settingsHostId: 'legacy',
       workspaces: [{
         id: 'legacy',
         key: 'personal',
@@ -123,6 +125,8 @@ describe('customizable workspace registry', () => {
     expect(await get('rivolo.workspaces.v2')).toBeUndefined()
 
     const converted = await loadWorkspaceRegistry()
+    // AIT v1's original notebook holds app-wide settings even when it maps to Team.
+    expect(converted.settingsHostId).toBe('legacy')
     expect(converted.workspaces).toEqual([
       { id: 'personal-id', key: 'personal', name: 'Personal', color: 'orange', icon: 'person', createdAt: 0 },
       { id: 'legacy', key: 'team', name: 'Team', color: 'blue', icon: 'team', createdAt: 0 },
@@ -142,7 +146,9 @@ describe('customizable workspace registry', () => {
       secondaryId: 'team-id',
       personalColor: 'green',
     })
-    expect((await loadWorkspaceRegistry()).workspaces).toEqual([
+    const converted = await loadWorkspaceRegistry()
+    expect(converted.settingsHostId).toBe('legacy')
+    expect(converted.workspaces).toEqual([
       { id: 'legacy', key: 'personal', name: 'Personal', color: 'green', icon: 'person', createdAt: 0 },
       { id: 'team-id', key: 'team', name: 'Team', color: 'blue', icon: 'team', createdAt: 0 },
     ])

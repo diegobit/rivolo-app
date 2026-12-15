@@ -294,3 +294,75 @@ export const workspaceSyncSettingsUrl = (workspaceKey: string) => {
   params.set('workspace', workspaceKey)
   return `/settings?${params.toString()}#settings-sync`
 }
+
+
+export type WorkspaceDeleteAgentAccessInput = {
+  workspaceKey: string
+  workspaceName: string
+  workspaceCount: number
+  resolvedLegacyWorkspaceKey: LegacyProfileWorkspaceResolution
+  online: boolean
+  view: AgentAccessViewState
+  refresh: () => Promise<AgentAccessViewState>
+  disable: () => Promise<boolean>
+  disableWorkspace: (workspaceKey: string, workspaceLabel?: string) => Promise<boolean>
+}
+
+// Deletion must prove server-side Agent access is not left enabled for a
+// workspace that no longer exists locally.
+export const prepareWorkspaceDeleteAgentAccess = async (
+  input: WorkspaceDeleteAgentAccessInput,
+) => {
+  let view = input.view
+  if (view.state === 'loading' || view.state === 'error' || !input.online) {
+    try {
+      view = await input.refresh()
+    } catch {
+      view = {
+        state: 'error',
+        profile: null,
+        connectionId: null,
+        members: [],
+        message: 'Agent access status could not be loaded.',
+      }
+    }
+  }
+  if (!input.online) {
+    throw new Error(
+      'Agent access could not be checked while offline. Connect to the internet and try again before deleting this workspace.',
+    )
+  }
+  if (view.state !== 'enabled' && view.state !== 'disabled') {
+    throw new Error(
+      'Agent access could not be verified. Refresh Settings and try again before deleting this workspace.',
+    )
+  }
+  if (view.state === 'disabled') return
+
+  if (view.mode === 'connection') {
+    const member = view.members?.find((candidate) => candidate.workspaceKey === input.workspaceKey)
+    if (!member) return
+    const ok = await input.disableWorkspace(input.workspaceKey, input.workspaceName)
+    if (!ok) {
+      throw new Error('Agent access could not be updated. The workspace was not deleted.')
+    }
+    return
+  }
+
+  if (input.workspaceCount <= 1) return
+  if (input.resolvedLegacyWorkspaceKey === null) {
+    throw new Error(
+      'Agent access ownership for this workspace is still being checked. Wait for Agent access details to load and try again before deleting it.',
+    )
+  }
+  if (input.resolvedLegacyWorkspaceKey === 'ambiguous') {
+    throw new Error(
+      'Agent access ownership is ambiguous for this workspace. Disable Agent access before deleting it.',
+    )
+  }
+  if (input.resolvedLegacyWorkspaceKey !== input.workspaceKey) return
+  const ok = await input.disable()
+  if (!ok) {
+    throw new Error('Agent access could not be updated. The workspace was not deleted.')
+  }
+}

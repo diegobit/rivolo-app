@@ -31,6 +31,7 @@ import {
 import {
   claimAgentAccessWorkspace,
   loadWorkspaceAgentCandidates,
+  prepareWorkspaceDeleteAgentAccess,
   resolveLegacyProfileWorkspaceKey,
   storedAgentAccessWorkspaceMarker,
   workspaceHasActiveAgentAccess,
@@ -947,34 +948,28 @@ export default function Settings() {
 
   const beforeDeleteWorkspace = useCallback(
     async (workspace: { key: string; name: string }) => {
-      if (agentAccess.view.state !== 'enabled') return
-      if (agentAccess.view.mode === 'connection') {
-        const member = agentAccess.view.members?.find(
-          (candidate) => candidate.workspaceKey === workspace.key,
-        )
-        if (!member) return
-        const ok = await agentAccess.disableWorkspace(workspace.key, workspace.name)
-        if (!ok) {
-          throw new Error('Agent access could not be updated. The workspace was not deleted.')
-        }
-        return
-      }
-      if (workspaceCount <= 1) return
-      if (
-        resolvedLegacyWorkspaceKey === null ||
-        resolvedLegacyWorkspaceKey === 'ambiguous' ||
-        resolvedLegacyWorkspaceKey === workspace.key
-      ) {
-        const ok = await agentAccess.disable()
-        if (!ok) {
-          throw new Error('Agent access could not be updated. The workspace was not deleted.')
-        }
-      }
+      await agentAccess.runExclusive(async (operations) => {
+        await prepareWorkspaceDeleteAgentAccess({
+          workspaceKey: workspace.key,
+          workspaceName: workspace.name,
+          workspaceCount,
+          resolvedLegacyWorkspaceKey,
+          online,
+          view: operations.getView(),
+          refresh: async () => {
+            await operations.load()
+            return operations.getView()
+          },
+          disable: operations.disable,
+          disableWorkspace: operations.disableWorkspace,
+        })
+      })
     },
     [
       agentAccess,
       resolvedLegacyWorkspaceKey,
       workspaceCount,
+      online,
     ],
   )
 
@@ -1095,6 +1090,11 @@ export default function Settings() {
         </nav>
       </header>
       <SettingsNotices ready={initialLoadDone} oauthPending={oauthPending} />
+      {typeof (location.state as { notice?: unknown } | null)?.notice === 'string' && (
+        <p role="alert" className="settings-card mx-3 text-sm text-slate-700 sm:mx-0">
+          {(location.state as { notice: string }).notice}
+        </p>
+      )}
       {tab === 'workspaces' && (() => {
         const notebookSettings = settingsWorkspaceId && (
           <NotebookSettings

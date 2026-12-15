@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import {
   allowedColorsForWorkspace,
   canManageWorkspaces,
+  canRenameOrReorderWorkspaces,
   MAX_CUSTOM_WORKSPACES,
 } from '../../lib/deploymentPolicy'
 import { SYNC_PROVIDER_LABELS } from '../../lib/syncState'
@@ -184,8 +185,10 @@ function WorkspaceEditor({
 
   const allowedColors = allowedColorsForWorkspace(workspace.key)
   const canDelete = canManageWorkspaces()
+  const canRenameOrReorder = canRenameOrReorderWorkspaces()
 
   const move = (offset: -1 | 1) => {
+    if (!canRenameOrReorder) return
     const target = index + offset
     if (target < 0 || target >= workspaces.length) return
     const orderedIds = workspaces.map((item) => item.id)
@@ -198,7 +201,9 @@ function WorkspaceEditor({
 
   const handleDelete = async () => {
     await run(async () => {
-      if (inAgentAccess) await onBeforeDeleteWorkspace?.(workspace)
+      // Always check server-side Agent access before deleting, even when this
+      // device's cached view says the workspace is not included.
+      await onBeforeDeleteWorkspace?.(workspace)
       await deleteWorkspace(workspace.id)
       const remaining = useWorkspaceStore.getState().registry?.workspaces ?? []
       if (selectedWorkspaceId === workspace.id && remaining[0]) {
@@ -226,6 +231,8 @@ function WorkspaceEditor({
           value={nameDraft}
           maxLength={40}
           autoComplete="off"
+          readOnly={!canRenameOrReorder}
+          aria-readonly={!canRenameOrReorder}
           aria-invalid={Boolean(visibleNameError)}
           aria-describedby={visibleNameError ? `${prefix}-name-error` : undefined}
           className="mt-1 min-h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2 text-base text-slate-700 outline-none transition focus:border-slate-400"
@@ -325,7 +332,7 @@ function WorkspaceEditor({
             type="button"
             className={`${buttonSecondary} min-h-11`}
             aria-label={`Move ${workspace.name} up`}
-            disabled={pending || index === 0}
+            disabled={pending || !canRenameOrReorder || index === 0}
             onClick={() => move(-1)}
           >
             Move up
@@ -334,7 +341,7 @@ function WorkspaceEditor({
             type="button"
             className={`${buttonSecondary} min-h-11`}
             aria-label={`Move ${workspace.name} down`}
-            disabled={pending || index === workspaces.length - 1}
+            disabled={pending || !canRenameOrReorder || index === workspaces.length - 1}
             onClick={() => move(1)}
           >
             Move down

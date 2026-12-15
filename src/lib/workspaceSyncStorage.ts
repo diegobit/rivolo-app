@@ -2,6 +2,7 @@ import { createDailySyncState, type NotebookTarget } from './dailySyncState'
 import { createDayRepository } from './dayRepository'
 import {
   deleteWorkspaceDatabase,
+  disposeWorkspaceDatabaseRuntime,
   getWorkspaceDatabaseRuntime,
   LEGACY_WORKSPACE_ID,
 } from './db'
@@ -63,6 +64,9 @@ export const getWorkspaceSyncStorage = (workspaceId: string) => {
 export const disposeWorkspaceSyncStorage = async (workspaceId: string) => {
   const stored = workspaces.get(workspaceId)
   workspaces.delete(workspaceId)
+  // Dispose before removing backups, snapshot or journal so no in-flight write
+  // can recreate them after deletion.
+  disposeWorkspaceDatabaseRuntime(workspaceId)
   try {
     await (stored?.backups ?? createRollbackBackups(workspaceId)).deleteRollbackBackups()
   } finally {

@@ -1,5 +1,3 @@
-import { fixedWorkspacesEnabled } from './deploymentPolicy'
-
 // Each workspace keeps its own provider sign-in, recorded with its account.
 // Every refreshed credential must belong to that account before the workspace
 // uses it: a credential from another account (a concurrent sign-in elsewhere,
@@ -15,7 +13,6 @@ type AccountCheck = {
 
 export const createSignInAccountCheck = ({ label, recordedAccount, accountOf, disconnect }: AccountCheck) =>
   async (accessToken: string) => {
-    if (!fixedWorkspacesEnabled()) return
     const recorded = await recordedAccount()
     if (!recorded) return
     const actual = await accountOf(accessToken)

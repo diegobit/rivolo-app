@@ -21,6 +21,33 @@ import {
 } from './sqliteRuntime'
 
 export { LEGACY_WORKSPACE_ID }
+
+// A disposed workspace runtime belongs to a deleted workspace. It must never
+// reopen its SQLite snapshot or persist anything after deletion.
+export class WorkspaceDisposedError extends Error {
+  readonly workspaceId: string
+
+  constructor(workspaceId: string) {
+    super('This workspace was deleted.')
+    this.name = 'WorkspaceDisposedError'
+    this.workspaceId = workspaceId
+  }
+}
+
+type WorkspacePersistenceGuard = (workspaceId: string) => Promise<void>
+let workspacePersistenceGuard: WorkspacePersistenceGuard | null = null
+
+export const setWorkspacePersistenceGuard = (guard: WorkspacePersistenceGuard | null) => {
+  workspacePersistenceGuard = guard
+}
+
+type WorkspaceRegistrationCheck = (workspaceId: string) => boolean
+let workspaceRegistrationCheck: WorkspaceRegistrationCheck | null = null
+
+export const setWorkspaceRegistrationCheck = (check: WorkspaceRegistrationCheck | null) => {
+  workspaceRegistrationCheck = check
+}
+
 const LEGACY_DATABASE_KEY = 'single-note-db'
 const IDB_DATABASE = 'keyval-store'
 const IDB_OBJECT_STORE = 'keyval'
@@ -167,10 +194,18 @@ export const workspaceDatabaseKey = (workspaceId: string) =>
   workspaceId === LEGACY_WORKSPACE_ID ? LEGACY_DATABASE_KEY : `workspace-db-${workspaceId}`
 
 type DatabaseRevisionScope = Pick<ReturnType<typeof createDatabaseRevisionScope>,
-  'assertDatabaseWritable' | 'beginDatabaseSnapshotLoad' | 'broadcastDatabasePersisted'>
+  'assertDatabaseWritable' | 'beginDatabaseSnapshotLoad' | 'broadcastDatabasePersisted'> & {
+    dispose?: () => void
+  }
 
-const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision: DatabaseRevisionScope) => {
+const createDatabaseRuntime = (
+  workspaceId: string,
+  databaseKey: string,
+  journalKey: string,
+  revision: DatabaseRevisionScope,
+) => {
   const { assertDatabaseWritable, beginDatabaseSnapshotLoad, broadcastDatabasePersisted } = revision
+  let disposed = false
   let dbPromise: Promise<RivoloDatabase> | null = null
   let dbHandle: RivoloDatabase | null = null
   let saveTimer: number | null = null
@@ -191,6 +226,16 @@ const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision
   const committedDayDraftGeneration = new Map<string, number>()
   const unsavedDayCreationGeneration = new Map<string, number>()
   let dayDraftRecoveryHandler: DayDraftRecoveryHandler | null = null
+
+  const assertNotDisposed = () => {
+    if (disposed) throw new WorkspaceDisposedError(workspaceId)
+  }
+
+  const assertWorkspaceWritable = async () => {
+    assertNotDisposed()
+    if (workspacePersistenceGuard) await workspacePersistenceGuard(workspaceId)
+    assertNotDisposed()
+  }
 
   let persistFailureMessage: string | null = null
   const persistFailureListeners = new Set<() => void>()
@@ -240,6 +285,7 @@ const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision
   }
 
   const reportPersistFailure = (error: unknown) => {
+    if (error instanceof WorkspaceDisposedError) return
     if (!persistFailureMessage) console.error('[DB] persist:failed', { error })
     setPersistFailureMessage(PERSIST_FAILURE_MESSAGE)
   }
@@ -515,6 +561,7 @@ const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision
     sqlite: RivoloSqlite,
     database: IDBDatabase,
   ): Promise<void> => {
+    assertNotDisposed()
     assertDatabaseWritable()
     if (isDatabaseMutationActive()) {
       return waitForDatabaseMutation().then(() => submitSnapshot(db, sqlite, database))
@@ -545,6 +592,7 @@ const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision
     try {
       // The permission check belongs beside export and transaction creation: a
       // caller may have waited for a mutation barrier or storage handle above.
+      assertNotDisposed()
       assertDatabaseWritable()
       snapshot.dayDrafts = captureSnapshotDayDrafts(db, generation)
       const bytes = exportSerializedDatabase(sqlite, db)
@@ -594,6 +642,7 @@ const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision
   }
 
   const markDatabaseChanged = (db: RivoloDatabase) => {
+    if (disposed) throw new WorkspaceDisposedError(workspaceId)
     if (databaseTransactionDepth > 0) {
       databaseTransactionDirty = true
       return
@@ -608,6 +657,7 @@ const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision
   }
 
   const applyPendingDayDrafts = (db: RivoloDatabase) => {
+    if (disposed) throw new WorkspaceDisposedError(workspaceId)
     if (!pendingDayDrafts.size) return false
     assertDatabaseWritable()
     if (databaseTransactionDepth > 0 || bulkMutationDepth > 0) {
@@ -650,6 +700,7 @@ const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision
     contentMd: string,
     commit: PendingDayDraftCommitter,
   ) => {
+    assertNotDisposed()
     const generation = (latestDayDraftGeneration.get(dayId) ?? 0) + 1
     latestDayDraftGeneration.set(dayId, generation)
     const priorPendingDraft = pendingDayDrafts.get(dayId)
@@ -699,29 +750,40 @@ const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision
   }
 
   const registerDayDraftRecoveryHandler = (handler: DayDraftRecoveryHandler) => {
+    assertNotDisposed()
     dayDraftRecoveryHandler = handler
   }
 
   const markNewDayForRecovery = (dayId: string) => {
+    assertNotDisposed()
     unsavedDayCreationGeneration.set(dayId, appliedGeneration)
   }
 
   const getPendingDayDraft = (dayId: string) => {
+    assertNotDisposed()
     const draft = pendingDayDrafts.get(dayId)
     if (!draft) return null
     const { dayId: pendingDayId, contentMd, generation, baseContentMd, baseUpdatedAt, baseRowWasUnsaved } = draft
     return { dayId: pendingDayId, contentMd, generation, baseContentMd, baseUpdatedAt, baseRowWasUnsaved }
   }
 
-  const getPendingDayDraftIds = () => [...pendingDayDrafts.keys()]
+  const getPendingDayDraftIds = () => {
+    assertNotDisposed()
+    return [...pendingDayDrafts.keys()]
+  }
 
-  const getLatestDayDraftGeneration = (dayId: string) =>
-    latestDayDraftGeneration.get(dayId) ?? 0
+  const getLatestDayDraftGeneration = (dayId: string) => {
+    assertNotDisposed()
+    return latestDayDraftGeneration.get(dayId) ?? 0
+  }
 
-  const getCommittedDayDraftGeneration = (dayId: string) =>
-    committedDayDraftGeneration.get(dayId) ?? 0
+  const getCommittedDayDraftGeneration = (dayId: string) => {
+    assertNotDisposed()
+    return committedDayDraftGeneration.get(dayId) ?? 0
+  }
 
   const acknowledgePendingDayDraft = (dayId: string, generation: number) => {
+    assertNotDisposed()
     const current = pendingDayDrafts.get(dayId)
     if (current?.generation === generation) {
       pendingDayDrafts.delete(dayId)
@@ -741,6 +803,7 @@ const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision
   }
 
   const invalidatePendingDayDraft = (dayId: string) => {
+    assertNotDisposed()
     const generation = (latestDayDraftGeneration.get(dayId) ?? 0) + 1
     latestDayDraftGeneration.set(dayId, generation)
     pendingDayDrafts.delete(dayId)
@@ -750,9 +813,11 @@ const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision
     return generation
   }
 
-  const isDayDraftGenerationStale = (dayId: string, generation: number) =>
-    generation < (latestDayDraftGeneration.get(dayId) ?? 0) ||
-    generation <= (committedDayDraftGeneration.get(dayId) ?? 0)
+  const isDayDraftGenerationStale = (dayId: string, generation: number) => {
+    assertNotDisposed()
+    return generation < (latestDayDraftGeneration.get(dayId) ?? 0) ||
+      generation <= (committedDayDraftGeneration.get(dayId) ?? 0)
+  }
 
   const runAtomicDatabaseMutation = async <T>(
     callback: (db: RivoloDatabase) => T,
@@ -762,8 +827,9 @@ const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision
       persistImmediately?: boolean
     } = {},
   ) => {
-    assertDatabaseWritable()
+    await assertWorkspaceWritable()
     const db = await getDatabase()
+    assertNotDisposed()
     assertDatabaseWritable()
     let result!: T
     const outermostTransaction = databaseTransactionDepth === 0
@@ -809,22 +875,26 @@ const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision
   }
 
   const run = async (sql: string, params: (string | number | null)[] = []) => {
-    assertDatabaseWritable()
+    await assertWorkspaceWritable()
     const db = await getDatabase()
+    assertNotDisposed()
     assertDatabaseWritable()
     executeSql(db, sql, params)
     markDatabaseChanged(db)
   }
 
   const persistDatabase = async (db: RivoloDatabase) => {
-    assertDatabaseWritable()
+    await assertWorkspaceWritable()
     try {
       await waitForDatabaseMutation()
+      await assertWorkspaceWritable()
       assertDatabaseWritable()
       const [sqlite, database] = await Promise.all([ensureSql(), ensureIdb()])
+      await assertWorkspaceWritable()
       assertDatabaseWritable()
       return await submitSnapshot(db, sqlite, database)
     } catch (error) {
+      if (error instanceof WorkspaceDisposedError) throw error
       if (error instanceof Error && error.message === DATABASE_STALE_RELOAD_MESSAGE) throw error
       reportPersistFailure(error)
       throw error
@@ -832,14 +902,17 @@ const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision
   }
 
   const flushDatabaseSave = async () => {
-    assertDatabaseWritable()
+    await assertWorkspaceWritable()
     try {
       await waitForDatabaseMutation()
+      await assertWorkspaceWritable()
       assertDatabaseWritable()
       const db = await getDatabase()
 
+      assertNotDisposed()
       assertDatabaseWritable()
       await waitForDatabaseMutation()
+      await assertWorkspaceWritable()
       assertDatabaseWritable()
       applyPendingDayDrafts(db)
       if (saveTimer !== null) {
@@ -847,6 +920,7 @@ const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision
         saveTimer = null
       }
       const [sqlite, database] = await Promise.all([ensureSql(), ensureIdb()])
+      await assertWorkspaceWritable()
       assertDatabaseWritable()
       const generation = appliedGeneration
       if (generation <= durableGeneration) return
@@ -854,6 +928,7 @@ const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision
       if (inFlight) return inFlight.promise
       return await submitSnapshot(db, sqlite, database)
     } catch (error) {
+      if (error instanceof WorkspaceDisposedError) throw error
       if (error instanceof Error && error.message === DATABASE_STALE_RELOAD_MESSAGE) throw error
       reportPersistFailure(error)
       throw error
@@ -861,6 +936,7 @@ const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision
   }
 
   const checkpointDatabaseSynchronously = () => {
+    if (disposed) return false
     if (isDatabaseMutationActive()) {
       const drafts = draftsForSessionJournal()
       if (drafts.length) writeSessionDraftJournal(mergeSessionDraftJournal(drafts))
@@ -909,8 +985,11 @@ const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision
   }
 
   const warmDatabaseForVisiblePage = async () => {
+    await assertWorkspaceWritable()
     const db = await getDatabase()
+    assertNotDisposed()
     await ensureIdb()
+    assertNotDisposed()
     return db
   }
 
@@ -971,17 +1050,26 @@ const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision
   }
 
   const getDatabase = async () => {
+    await assertWorkspaceWritable()
     if (!dbPromise) {
       dbPromise = (async () => {
+        assertNotDisposed()
         const [sqlite, idb] = await Promise.all([ensureSql(), ensureIdb()])
+        assertNotDisposed()
         beginDatabaseSnapshotLoad()
         const stored = await readStoredSnapshot(idb)
+        assertNotDisposed()
         const db = openSerializedDatabase(sqlite, stored ? new Uint8Array(stored) : null)
+        if (disposed) {
+          db.close()
+          throw new WorkspaceDisposedError(workspaceId)
+        }
         const schema = ensureDatabaseSchema(db)
         ftsAvailable = schema.ftsAvailable
         dbHandle = db
         if (schema.ftsRebuilt || schema.hashtagIndexCreated) markDatabaseChanged(db)
         await recoverSessionDayDrafts(db, sqlite, idb)
+        assertNotDisposed()
         return db
       })().catch((error) => {
         dbPromise = null
@@ -990,11 +1078,13 @@ const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision
       })
     }
 
-    return dbPromise
+    const db = await dbPromise
+    assertNotDisposed()
+    return db
   }
 
   const runBulkDatabaseMutation = async <T>(callback: () => Promise<T>) => {
-    assertDatabaseWritable()
+    await assertWorkspaceWritable()
     const isOutermostBulk = bulkMutationDepth === 0
     if (isOutermostBulk) beginDatabaseMutationBarrier()
     bulkMutationDepth += 1
@@ -1014,10 +1104,12 @@ const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision
     const changed = isOutermostBulk && bulkMutationDirty
     if (isOutermostBulk) bulkMutationDirty = false
     try {
-      if (changed) {
+      if (changed && !disposed) {
         const db = dbHandle ?? await getDatabase()
-        appliedGeneration += 1
-        scheduleSave(db)
+        if (!disposed) {
+          appliedGeneration += 1
+          scheduleSave(db)
+        }
       }
     } finally {
       if (isOutermostBulk) releaseDatabaseMutationBarrier()
@@ -1042,8 +1134,9 @@ const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision
   }
 
   const runDatabaseTransaction = async <T>(callback: () => Promise<T>) => {
-    assertDatabaseWritable()
+    await assertWorkspaceWritable()
     const db = await getDatabase()
+    assertNotDisposed()
     assertDatabaseWritable()
     const outermostTransaction = databaseTransactionDepth === 0
     const ownsMutationBarrier =
@@ -1056,6 +1149,7 @@ const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision
       executeSql(db, 'BEGIN TRANSACTION')
       started = true
       const result = await callback()
+      assertNotDisposed()
       executeSql(db, 'COMMIT')
       started = false
       return result
@@ -1083,7 +1177,9 @@ const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision
     sql: string,
     params: (string | number | null)[] = [],
   ): Promise<T[]> => {
+    await assertWorkspaceWritable()
     const db = await getDatabase()
+    assertNotDisposed()
     return queryRows<T>(db, sql, params)
   }
 
@@ -1091,21 +1187,26 @@ const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision
     sql: string,
     params: (string | number | null)[] = [],
   ): Promise<T | null> => {
+    await assertWorkspaceWritable()
     const db = await getDatabase()
+    assertNotDisposed()
     return queryFirstRow<T>(db, sql, params)
   }
 
   const isFtsAvailable = async () => {
     await getDatabase()
+    assertNotDisposed()
     return Boolean(ftsAvailable)
   }
 
   const upsertFts = async (dayId: string, humanTitle: string, content: string) => {
-    assertDatabaseWritable()
+    await assertWorkspaceWritable()
     if (!(await isFtsAvailable())) return
 
+    assertNotDisposed()
     assertDatabaseWritable()
     const db = await getDatabase()
+    assertNotDisposed()
     assertDatabaseWritable()
     const rowid = dayFtsRowid(dayId)
     executeSql(db, 'DELETE FROM days_fts WHERE rowid = ?', [rowid])
@@ -1119,6 +1220,8 @@ const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision
   }
 
   const dispose = () => {
+    if (disposed) return
+    disposed = true
     if (saveTimer !== null) {
       if (typeof window !== 'undefined') window.clearTimeout(saveTimer)
       saveTimer = null
@@ -1136,7 +1239,7 @@ const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision
     for (const snapshot of pendingSnapshots) {
       if (!snapshot.settled) {
         snapshot.settled = true
-        snapshot.resolve()
+        snapshot.reject(new WorkspaceDisposedError(workspaceId))
       }
     }
     pendingSnapshots.clear()
@@ -1151,6 +1254,7 @@ const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision
     databaseTransactionDirty = false
     snapshotRequestedDuringMutation = false
     ftsAvailable = null
+    dayDraftRecoveryHandler = null
     appliedGeneration = 0
     durableGeneration = 0
     pendingDayDrafts.clear()
@@ -1159,6 +1263,9 @@ const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision
     committedDayDraftGeneration.clear()
     unsavedDayCreationGeneration.clear()
     persistFailureMessage = null
+    persistFailureListeners.clear()
+    persistedListeners.clear()
+    revision.dispose?.()
   }
 
   return {
@@ -1188,11 +1295,12 @@ const createDatabaseRuntime = (databaseKey: string, journalKey: string, revision
     queryOne,
     isFtsAvailable,
     upsertFts,
+    isDisposed: () => disposed,
     dispose,
   }
 }
 
-const legacyRuntime = createDatabaseRuntime(LEGACY_DATABASE_KEY, LEGACY_DRAFT_JOURNAL_KEY, {
+const legacyRuntime = createDatabaseRuntime(LEGACY_WORKSPACE_ID, LEGACY_DATABASE_KEY, LEGACY_DRAFT_JOURNAL_KEY, {
   assertDatabaseWritable: () => assertDatabaseWritable(),
   beginDatabaseSnapshotLoad: () => beginDatabaseSnapshotLoad(),
   broadcastDatabasePersisted: () => broadcastDatabasePersisted(),
@@ -1208,13 +1316,24 @@ export const getWorkspaceDatabaseRuntime = (workspaceId: string): DatabaseRuntim
   if (existing) return existing
   const databaseKey = workspaceDatabaseKey(workspaceId)
   const revision = createDatabaseRevisionScope(databaseKey)
-  const runtime = createDatabaseRuntime(databaseKey, `${LEGACY_DRAFT_JOURNAL_KEY}:${workspaceId}`, revision)
+  const runtime = createDatabaseRuntime(workspaceId, databaseKey, `${LEGACY_DRAFT_JOURNAL_KEY}:${workspaceId}`, revision)
   workspaceRuntimes.set(workspaceId, runtime)
   return runtime
 }
 
-// Other notebooks this tab opened, for page lifecycle checkpoints.
-export const listWorkspaceDatabaseRuntimes = () => [...workspaceRuntimes.values()]
+// Lives of every notebook this tab has opened, including the legacy notebook
+// while it is still alive. Disposed (deleted) notebooks are never reopened by
+// lifecycle checkpoints.
+export const listWorkspaceDatabaseRuntimes = (): DatabaseRuntime[] => {
+  const isRegistered = (workspaceId: string) =>
+    workspaceRegistrationCheck ? workspaceRegistrationCheck(workspaceId) : true
+  return [
+    ...(legacyRuntime.isDisposed() || !isRegistered(LEGACY_WORKSPACE_ID) ? [] : [legacyRuntime]),
+    ...[...workspaceRuntimes.entries()]
+      .filter(([workspaceId, runtime]) => !runtime.isDisposed() && isRegistered(workspaceId))
+      .map(([, runtime]) => runtime),
+  ]
+}
 
 const clearStoredDraftJournal = (journalKey: string) => {
   try {
@@ -1235,12 +1354,18 @@ const deleteStoredSnapshot = async (databaseKey: string) => {
   })
 }
 
-// Deleting a workspace closes its cached runtime and removes every local
-// trace: its SQLite snapshot and this tab's unsaved draft journal.
-export const deleteWorkspaceDatabase = async (workspaceId: string) => {
+// Marks a workspace runtime disposed immediately, before any snapshot,
+// journal or backup cleanup begins. A disposed runtime never reopens.
+export const disposeWorkspaceDatabaseRuntime = (workspaceId: string) => {
   const runtime = workspaceId === LEGACY_WORKSPACE_ID ? legacyRuntime : workspaceRuntimes.get(workspaceId)
   if (workspaceId !== LEGACY_WORKSPACE_ID) workspaceRuntimes.delete(workspaceId)
   runtime?.dispose()
+}
+
+// Deleting a workspace closes its cached runtime and removes every local
+// trace: its SQLite snapshot and this tab's unsaved draft journal.
+export const deleteWorkspaceDatabase = async (workspaceId: string) => {
+  disposeWorkspaceDatabaseRuntime(workspaceId)
   await deleteStoredSnapshot(workspaceDatabaseKey(workspaceId))
   clearStoredDraftJournal(
     workspaceId === LEGACY_WORKSPACE_ID

@@ -345,6 +345,77 @@ describe('useAgentAccess', () => {
   })
 })
 
+describe('useAgentAccess deletion serialization', () => {
+  it('waits for an in-flight setup before running a workspace deletion check', async () => {
+    let releaseStart!: () => void
+    let markStart!: () => void
+    const startGate = new Promise<void>((resolve) => { releaseStart = resolve })
+    const startRequested = new Promise<void>((resolve) => { markStart = resolve })
+    const fetchMock = vi.fn(async (url: string) => {
+      if (url === '/api/mcp/status') return Response.json({ enabled: false })
+      if (url === '/api/mcp/setup/start') {
+        markStart()
+        await startGate
+        return Response.json({
+          transactionId: '00000000-0000-4000-8000-000000000010',
+          workspaces: [{ workspaceKey: 'personal', workspaceLabel: 'Personal', displayOrder: 0 }],
+          expiresAt: '2026-12-15T12:10:00.000Z',
+        })
+      }
+      if (url === '/api/dropbox/mcp-enable') return Response.json({ staged: true })
+      if (url === '/api/mcp/setup/commit') {
+        return Response.json({
+          enabled: true,
+          mode: 'connection',
+          connectionId: '00000000-0000-4000-8000-000000000020',
+          members: [{
+            workspaceKey: 'personal',
+            workspaceLabel: 'Personal',
+            displayOrder: 0,
+            profile: dropboxProfile,
+          }],
+        })
+      }
+      throw new Error(`Unexpected request ${url}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const { result } = renderHook(() => useAgentAccess(true))
+    await waitFor(() => expect(result.current.view.state).toBe('disabled'))
+
+    const order: string[] = []
+    let setupPromise!: Promise<boolean>
+    await act(async () => {
+      setupPromise = result.current.enableWorkspaces([{
+        workspaceKey: 'personal',
+        workspaceLabel: 'Personal',
+        displayOrder: 0,
+        workspaceId: 'legacy',
+        provider: 'dropbox',
+        target: { provider: 'dropbox', path: '/personal.md' },
+      }]).then((enabled) => {
+        order.push('setup-done')
+        return enabled
+      })
+      await startRequested
+    })
+    let deletionPromise!: Promise<void>
+    await act(async () => {
+      deletionPromise = result.current.runExclusive(async (operations) => {
+        order.push(`delete-view-${operations.getView().state}`)
+      })
+      await Promise.resolve()
+    })
+    expect(order).toEqual([])
+
+    releaseStart()
+    await act(async () => {
+      await setupPromise
+      await deletionPromise
+    })
+    expect(order).toEqual(['setup-done', 'delete-view-enabled'])
+  })
+})
+
 describe('agentAccessRemoveNotebookWarning', () => {
   it('names the notebook removed and the one that stays enabled', () => {
     expect(agentAccessRemoveNotebookWarning('Studio', 'Personal', 'This will change the target')).toContain(

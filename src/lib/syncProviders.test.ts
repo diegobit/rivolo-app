@@ -172,7 +172,10 @@ describe.each(['dropbox', 'google-drive'] as const)('%s persisted sync boundary'
     cloud.rejectBearerOnce = true
     expect(await adapter.push()).toMatchObject({ status: 'pushed' })
     expect(cloud.tokens).toBe(2)
-    const requests = cloud.calls.filter((call) => call.url.origin !== 'https://rivolo.test')
+    const requests = cloud.calls.filter((call) =>
+      call.url.origin !== 'https://rivolo.test' &&
+      !call.url.pathname.endsWith('/users/get_current_account') &&
+      call.url.pathname !== '/drive/v3/about')
     expect(requests[0].headers.get('Authorization')).toBe(`Bearer ${provider}-token-1`)
     expect(requests[1].headers.get('Authorization')).toBe(`Bearer ${provider}-token-2`)
     expect(cloud.uploads[0]).toContain('local edit')
