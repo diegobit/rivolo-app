@@ -40,7 +40,10 @@ const providerFetch = async (input, init) => {
     if (params.get('grant_type') === 'authorization_code') {
       if (params.get('code') !== 'fixture-code' || !params.get('code_verifier')) throw new Error('Unexpected code exchange')
     } else if (params.get('refresh_token') !== 'fixture-provider-refresh') throw new Error('Unexpected provider refresh')
-    return Response.json({ access_token: 'fixture-provider-access', refresh_token: 'fixture-provider-refresh', expires_in: 3600 })
+    return Response.json({
+      account_id: params.get('grant_type') === 'authorization_code' ? account.account_id : undefined,
+      access_token: 'fixture-provider-access', refresh_token: 'fixture-provider-refresh', expires_in: 3600,
+    })
   }
   if (request.headers.get('Authorization') !== 'Bearer fixture-provider-access') throw new Error('Unexpected provider bearer')
   if (url.pathname === '/2/users/get_current_account') return Response.json(account)
