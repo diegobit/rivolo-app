@@ -407,4 +407,38 @@ describe('prepareWorkspaceDeleteAgentAccess', () => {
     })
     expect(disable).toHaveBeenCalledOnce()
   })
+
+  it('recomputes legacy ownership from the refreshed profile when another tab switches workspaces', async () => {
+    const personalProfile: AgentAccessProfile = {
+      ...profile,
+      profileId: 'prof-personal',
+      target: { path: '/Personal/inbox.md' },
+    }
+    const studioProfile: AgentAccessProfile = {
+      ...profile,
+      profileId: 'prof-studio',
+      target: { path: '/Studio/inbox.md' },
+    }
+    const disable = vi.fn(async () => true)
+    const resolveLegacyWorkspaceKey = vi.fn((refreshedProfile: AgentAccessProfile) =>
+      refreshedProfile.profileId === 'prof-studio' ? 'studio' : 'personal',
+    )
+
+    await prepareWorkspaceDeleteAgentAccess({
+      ...base,
+      view: { state: 'enabled', mode: 'profile', profile: personalProfile, message: null },
+      resolvedLegacyWorkspaceKey: 'personal',
+      resolveLegacyWorkspaceKey,
+      refresh: vi.fn(async () => ({
+        state: 'enabled' as const,
+        mode: 'profile' as const,
+        profile: studioProfile,
+        message: null,
+      })),
+      disable,
+    })
+
+    expect(resolveLegacyWorkspaceKey).toHaveBeenCalledWith(studioProfile)
+    expect(disable).toHaveBeenCalledOnce()
+  })
 })

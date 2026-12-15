@@ -300,7 +300,10 @@ export type WorkspaceDeleteAgentAccessInput = {
   workspaceKey: string
   workspaceName: string
   workspaceCount: number
-  resolvedLegacyWorkspaceKey: LegacyProfileWorkspaceResolution
+  resolvedLegacyWorkspaceKey?: LegacyProfileWorkspaceResolution
+  resolveLegacyWorkspaceKey?: (
+    profile: AgentAccessProfile,
+  ) => Promise<LegacyProfileWorkspaceResolution> | LegacyProfileWorkspaceResolution
   online: boolean
   view: AgentAccessViewState
   refresh: () => Promise<AgentAccessViewState>
@@ -350,17 +353,20 @@ export const prepareWorkspaceDeleteAgentAccess = async (
   }
 
   if (input.workspaceCount <= 1) return
-  if (input.resolvedLegacyWorkspaceKey === null) {
+  const resolvedLegacyWorkspaceKey = input.resolveLegacyWorkspaceKey
+    ? await input.resolveLegacyWorkspaceKey(view.profile)
+    : (input.resolvedLegacyWorkspaceKey ?? null)
+  if (resolvedLegacyWorkspaceKey === null) {
     throw new Error(
       'Agent access ownership for this workspace is still being checked. Wait for Agent access details to load and try again before deleting it.',
     )
   }
-  if (input.resolvedLegacyWorkspaceKey === 'ambiguous') {
+  if (resolvedLegacyWorkspaceKey === 'ambiguous') {
     throw new Error(
       'Agent access ownership is ambiguous for this workspace. Disable Agent access before deleting it.',
     )
   }
-  if (input.resolvedLegacyWorkspaceKey !== input.workspaceKey) return
+  if (resolvedLegacyWorkspaceKey !== input.workspaceKey) return
   const ok = await input.disable()
   if (!ok) {
     throw new Error('Agent access could not be updated. The workspace was not deleted.')

@@ -948,12 +948,28 @@ export default function Settings() {
 
   const performDeleteWorkspace = useCallback(
     async (workspace: { key: string; name: string }, deleteLocal: () => Promise<void>) => {
+      const priorProfileId =
+        agentAccess.view.state === 'enabled' && agentAccess.view.mode !== 'connection'
+          ? agentAccess.view.profile.profileId
+          : null
       await agentAccess.runExclusive(async (operations) => {
         await prepareWorkspaceDeleteAgentAccess({
           workspaceKey: workspace.key,
           workspaceName: workspace.name,
           workspaceCount,
-          resolvedLegacyWorkspaceKey,
+          resolveLegacyWorkspaceKey: async (refreshedProfile) => {
+            if (chosenLegacyWorkspaceKey && refreshedProfile.profileId === priorProfileId) {
+              return chosenLegacyWorkspaceKey
+            }
+            const latestRegistry = useWorkspaceStore.getState().registry ?? workspaceRegistry
+            if (!latestRegistry) return null
+            const freshCandidates = await loadWorkspaceAgentCandidates(latestRegistry)
+            return resolveLegacyProfileWorkspaceKey(
+              refreshedProfile,
+              freshCandidates,
+              storedAgentAccessWorkspaceMarker(),
+            )
+          },
           online,
           view: operations.getView(),
           refresh: async () => {
@@ -968,7 +984,8 @@ export default function Settings() {
     },
     [
       agentAccess,
-      resolvedLegacyWorkspaceKey,
+      chosenLegacyWorkspaceKey,
+      workspaceRegistry,
       workspaceCount,
       online,
     ],
