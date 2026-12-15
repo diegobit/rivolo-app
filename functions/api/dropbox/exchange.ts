@@ -38,8 +38,12 @@ export const onRequestPost: PagesFunction<DropboxOAuthEnv> = async ({ request, e
         409,
       )
     }
+    if (typeof token.account_id !== 'string' || !token.account_id.trim()) {
+      return jsonResponse({ code: 'DROPBOX_AUTH_FAILED', message: 'Dropbox did not return an account ID.' }, 502)
+    }
     return jsonResponse(
       {
+        accountId: token.account_id,
         accessToken: token.access_token,
         expiresAt: Date.now() + token.expires_in * 1000,
       },
