@@ -241,11 +241,11 @@ export default function WorkspaceAgentAccessSection({
           </span>
         </div>
         <p className="mt-0.5 text-sm text-slate-500">
-          Choose which notebooks external tools can access.
+          Choose which workspaces external tools can access.
         </p>
         {needsWorkspaceSync && (
           <p className="mt-2 text-sm text-slate-600">
-            Connect cloud sync for the notebook you want to share.
+            Connect cloud sync for the workspace you want to share.
           </p>
         )}
       </div>
@@ -273,12 +273,12 @@ export default function WorkspaceAgentAccessSection({
       {legacyAmbiguous && view.state === 'enabled' && (
         <div className="mt-4 space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-3">
           <p className="text-sm font-semibold text-amber-900">
-            Identify your existing Agent access notebook
+            Identify your existing Agent access workspace
           </p>
           <p className="text-xs text-amber-800">
             This browser already has Agent access enabled for{' '}
             <span className="font-semibold">{profileSummaryLine(view.profile)}</span>. Choose
-            which notebook it belongs to before adding another.
+            which workspace it belongs to before adding another.
           </p>
           <div className="flex flex-wrap gap-2">
             {(candidates ?? []).map((candidate) => (
@@ -399,7 +399,7 @@ export default function WorkspaceAgentAccessSection({
                       <input
                         type="checkbox"
                         aria-label={`Include ${candidate.label} in Agent access`}
-                        className="mt-0.5 h-5 w-5 shrink-0 cursor-pointer accent-[var(--theme-accent-text)] disabled:cursor-not-allowed"
+                        className="settings-checkbox mt-0.5 h-5 w-5 shrink-0 cursor-pointer disabled:cursor-not-allowed"
                         checked={selectedKeys.includes(candidate.workspaceKey)}
                         disabled={!candidate.ready || busy}
                         onChange={(event) => {
@@ -525,7 +525,7 @@ export default function WorkspaceAgentAccessSection({
             {busy ? 'Enabling…' : 'Enable Agent access'}
           </button>
           {!needsWorkspaceSync && candidates && selectedKeys.length === 0 && (
-            <p className="text-xs text-slate-600">Select at least one notebook.</p>
+            <p className="text-xs text-slate-600">Select at least one workspace.</p>
           )}
         </div>
       )}
@@ -548,10 +548,10 @@ export default function WorkspaceAgentAccessSection({
       {view.state === 'enabled' && hasAddableWorkspace && (
         <p className="mt-3 text-xs text-slate-500">
           {needsUpdate
-            ? 'Update the changed notebook before adding another.'
+            ? 'Update the changed workspace before adding another.'
             : !enabledWorkspacesReady
-              ? 'Restore sync for the enabled notebook before adding another.'
-              : 'Reconnect existing clients or create a new token to give them access to an added notebook.'}
+              ? 'Restore sync for the enabled workspace before adding another.'
+              : 'Reconnect existing clients or create a new token to give them access to an added workspace.'}
         </p>
       )}
 

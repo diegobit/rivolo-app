@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import {
   allowedColorsForWorkspace,
@@ -40,7 +40,7 @@ const ICON_NAMES: Record<WorkspaceIcon, string> = {
   compass: 'Compass',
 }
 
-type RowStatus = { text: string; connected: boolean }
+type RowStatus = { text: string; connected: boolean; localDirty: boolean }
 
 const formatSyncTime = (timestamp: number | null) => {
   if (!timestamp) return null
@@ -61,14 +61,27 @@ const useRowStatuses = (refreshKey: unknown) => {
     void Promise.all(registry.workspaces.map(async (workspace) => {
       const { sync } = getWorkspaceProviders(workspace.id)
       const provider = await sync.getActiveProviderId()
-      if (!provider) return [workspace.id, { text: 'On this device only', connected: false }] as const
+      if (!provider) {
+        return [workspace.id, {
+          text: 'On this device only',
+          connected: false,
+          localDirty: true,
+        }] as const
+      }
       const status = await sync.getActiveProviderStatus()
       const label = SYNC_PROVIDER_LABELS[provider]
-      if (!status.connected) return [workspace.id, { text: `${label} · Not connected`, connected: false }] as const
+      if (!status.connected) {
+        return [workspace.id, {
+          text: `${label} · Not connected`,
+          connected: false,
+          localDirty: status.localDirty,
+        }] as const
+      }
       const when = formatSyncTime(status.lastSyncAt)
       return [workspace.id, {
         text: when ? `${label} · ${when}` : `${label} · Connected`,
         connected: true,
+        localDirty: status.localDirty,
       }] as const
     })).then((entries) => {
       if (!cancelled) setStatuses(Object.fromEntries(entries))
@@ -109,11 +122,19 @@ function WorkspaceStatus({ status }: { status?: RowStatus }) {
   )
 }
 
+type EnqueueWrite = <T>(task: () => Promise<T>) => Promise<T>
+
 type WorkspaceEditorProps = {
   workspace: WorkspaceRecord
   workspaces: WorkspaceRecord[]
   index: number
   selectedWorkspaceId: string | null
+  status?: RowStatus
+  enqueueWrite: EnqueueWrite
+  announce: (message: string) => void
+  initialFocusName?: boolean
+  onInitialFocusNameHandled?: () => void
+  onDeleted?: (workspaceId: string, deletedIndex: number) => void
   onClose: () => void
   isWorkspaceInAgentAccess?: (workspaceKey: string) => boolean
   onBeforeDeleteWorkspace?: (workspace: WorkspaceRecord) => Promise<void>
@@ -124,6 +145,12 @@ function WorkspaceEditor({
   workspaces,
   index,
   selectedWorkspaceId,
+  status,
+  enqueueWrite,
+  announce,
+  initialFocusName = false,
+  onInitialFocusNameHandled,
+  onDeleted,
   onClose,
   isWorkspaceInAgentAccess,
   onBeforeDeleteWorkspace,
@@ -138,30 +165,86 @@ function WorkspaceEditor({
   const [nameTouched, setNameTouched] = useState(false)
   const [nameError, setNameError] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
-  const [pending, setPending] = useState(false)
+  const [nameSaving, setNameSaving] = useState(false)
+  const [colorSaving, setColorSaving] = useState(false)
+  const [iconSaving, setIconSaving] = useState(false)
+  const [deletePending, setDeletePending] = useState(false)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
+  const [optimisticColor, setOptimisticColor] = useState<WorkspaceColor | null>(null)
+  const [optimisticIcon, setOptimisticIcon] = useState<WorkspaceIcon | null>(null)
+
+  const mountedRef = useRef(true)
+  const nameInputRef = useRef<HTMLInputElement | null>(null)
+  const deleteButtonRef = useRef<HTMLButtonElement | null>(null)
+  const cancelDeleteRef = useRef<HTMLButtonElement | null>(null)
+  const moveUpRef = useRef<HTMLButtonElement | null>(null)
+  const moveDownRef = useRef<HTMLButtonElement | null>(null)
+  const returnFocusToDeleteRef = useRef(false)
+  const moveFocusOffsetRef = useRef<-1 | 1 | null>(null)
+
+  const nameDraftRef = useRef(nameDraft)
+  const lastWorkspaceNameRef = useRef(workspace.name)
+  const requestedNameRef = useRef(workspace.name)
+  const nameSeqRef = useRef(0)
+  const colorSeqRef = useRef(0)
+  const iconSeqRef = useRef(0)
+
+  useEffect(() => () => { mountedRef.current = false }, [])
 
   useEffect(() => {
-    setNameDraft(workspace.name)
+    nameDraftRef.current = nameDraft
+  }, [nameDraft])
+
+  useEffect(() => {
+    if (workspace.name === lastWorkspaceNameRef.current) return
+    const previous = lastWorkspaceNameRef.current
+    lastWorkspaceNameRef.current = workspace.name
+    if (requestedNameRef.current === previous) requestedNameRef.current = workspace.name
+    // Do not overwrite a draft the person has already changed.
+    if (nameDraftRef.current === previous) {
+      nameDraftRef.current = workspace.name
+      setNameDraft(workspace.name)
+    }
   }, [workspace.name])
+
+  useEffect(() => {
+    if (!initialFocusName) return
+    const frame = requestAnimationFrame(() => {
+      nameInputRef.current?.focus({ preventScroll: true })
+      onInitialFocusNameHandled?.()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [initialFocusName, onInitialFocusNameHandled])
+
+  useEffect(() => {
+    if (confirmingDelete) {
+      const frame = requestAnimationFrame(() => cancelDeleteRef.current?.focus())
+      return () => cancelAnimationFrame(frame)
+    }
+    if (!returnFocusToDeleteRef.current) return
+    returnFocusToDeleteRef.current = false
+    const frame = requestAnimationFrame(() => deleteButtonRef.current?.focus())
+    return () => cancelAnimationFrame(frame)
+  }, [confirmingDelete])
+
+  useEffect(() => {
+    const offset = moveFocusOffsetRef.current
+    if (offset === null) return
+    const frame = requestAnimationFrame(() => {
+      moveFocusOffsetRef.current = null
+      const preferred = offset === -1 ? moveUpRef.current : moveDownRef.current
+      const fallback = offset === -1 ? moveDownRef.current : moveUpRef.current
+      const target = preferred && !preferred.disabled ? preferred : fallback
+      target?.focus({ preventScroll: true })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [index])
 
   const settingsUrl = (workspaceKey: string) => {
     const params = new URLSearchParams(search)
     params.set('tab', 'workspaces')
     params.set('workspace', workspaceKey)
     return { pathname: '/settings', search: params.toString(), hash }
-  }
-
-  const run = async (action: () => Promise<void>) => {
-    setPending(true)
-    setActionError(null)
-    try {
-      await action()
-    } catch (error) {
-      setActionError(error instanceof Error ? error.message : 'Could not save the workspace. Try again.')
-    } finally {
-      setPending(false)
-    }
   }
 
   const commitName = async () => {
@@ -172,14 +255,76 @@ function WorkspaceEditor({
       return
     }
     const nextName = nameDraft.trim()
-    if (nextName === workspace.name) {
+    if (nextName === requestedNameRef.current) {
       setNameError(null)
       return
     }
-    await run(async () => {
-      await updateWorkspace(workspace.id, { name: nextName })
-      setNameDraft(nextName)
+    const seq = ++nameSeqRef.current
+    requestedNameRef.current = nextName
+    setNameSaving(true)
+    setActionError(null)
+    try {
+      await enqueueWrite(() => updateWorkspace(workspace.id, { name: nextName }))
+      if (!mountedRef.current || seq !== nameSeqRef.current) return
+      setNameDraft((current) => (current.trim() === nextName ? nextName : current))
       setNameError(null)
+    } catch (error) {
+      if (seq !== nameSeqRef.current) return
+      requestedNameRef.current = lastWorkspaceNameRef.current
+      if (mountedRef.current) {
+        setActionError(error instanceof Error ? error.message : 'Could not save the workspace. Try again.')
+      }
+    } finally {
+      if (seq === nameSeqRef.current && mountedRef.current) setNameSaving(false)
+    }
+  }
+
+  const effectiveColor = optimisticColor ?? workspace.color
+  const effectiveIcon = optimisticIcon ?? workspace.icon
+
+  const selectColor = (color: WorkspaceColor) => {
+    if (effectiveColor === color) return
+    const seq = ++colorSeqRef.current
+    setOptimisticColor(color)
+    setColorSaving(true)
+    setActionError(null)
+    void enqueueWrite(async () => {
+      try {
+        await updateWorkspace(workspace.id, { color })
+        if (!mountedRef.current || seq !== colorSeqRef.current) return
+        setOptimisticColor(null)
+      } catch (error) {
+        if (seq !== colorSeqRef.current) return
+        if (mountedRef.current) {
+          setOptimisticColor(null)
+          setActionError(error instanceof Error ? error.message : 'Could not save the workspace. Try again.')
+        }
+      } finally {
+        if (seq === colorSeqRef.current && mountedRef.current) setColorSaving(false)
+      }
+    })
+  }
+
+  const selectIcon = (icon: WorkspaceIcon) => {
+    if (effectiveIcon === icon) return
+    const seq = ++iconSeqRef.current
+    setOptimisticIcon(icon)
+    setIconSaving(true)
+    setActionError(null)
+    void enqueueWrite(async () => {
+      try {
+        await updateWorkspace(workspace.id, { icon })
+        if (!mountedRef.current || seq !== iconSeqRef.current) return
+        setOptimisticIcon(null)
+      } catch (error) {
+        if (seq !== iconSeqRef.current) return
+        if (mountedRef.current) {
+          setOptimisticIcon(null)
+          setActionError(error instanceof Error ? error.message : 'Could not save the workspace. Try again.')
+        }
+      } finally {
+        if (seq === iconSeqRef.current && mountedRef.current) setIconSaving(false)
+      }
     })
   }
 
@@ -194,24 +339,62 @@ function WorkspaceEditor({
     const orderedIds = workspaces.map((item) => item.id)
     const [moved] = orderedIds.splice(index, 1)
     orderedIds.splice(target, 0, moved)
-    void run(() => reorderWorkspaces(orderedIds))
+    moveFocusOffsetRef.current = offset
+    setActionError(null)
+    void enqueueWrite(async () => {
+      try {
+        await reorderWorkspaces(orderedIds)
+        if (mountedRef.current) {
+          announce(`Workspace “${workspace.name}” moved ${offset === -1 ? 'up' : 'down'}.`)
+        }
+      } catch (error) {
+        if (mountedRef.current) {
+          moveFocusOffsetRef.current = null
+          setActionError(error instanceof Error ? error.message : 'Could not save the workspace. Try again.')
+        }
+      }
+    })
   }
 
   const inAgentAccess = isWorkspaceInAgentAccess?.(workspace.key) ?? false
+  const cloudSyncedClean = Boolean(status?.connected && !status.localDirty)
+  const deleteDescription = cloudSyncedClean
+    ? 'Local notes on this device will be removed. Cloud files in Dropbox or Google Drive stay untouched.'
+    : status?.connected && status.localDirty
+      ? "This workspace has unsynced local changes that can't be recovered. Export it from Data first if you need a copy."
+      : "These notes exist only on this device and can't be recovered. Export it from Data first if you need a copy."
+
+  const closeDeleteConfirm = () => {
+    if (deletePending) return
+    returnFocusToDeleteRef.current = true
+    setConfirmingDelete(false)
+  }
 
   const handleDelete = async () => {
-    await run(async () => {
-      // Always check server-side Agent access before deleting, even when this
-      // device's cached view says the workspace is not included.
-      await onBeforeDeleteWorkspace?.(workspace)
-      await deleteWorkspace(workspace.id)
+    setDeletePending(true)
+    setActionError(null)
+    try {
+      await enqueueWrite(async () => {
+        // Always check server-side Agent access before deleting, even when this
+        // device's cached view says the workspace is not included.
+        await onBeforeDeleteWorkspace?.(workspace)
+        await deleteWorkspace(workspace.id)
+      })
       const remaining = useWorkspaceStore.getState().registry?.workspaces ?? []
       if (selectedWorkspaceId === workspace.id && remaining[0]) {
         navigate(settingsUrl(remaining[0].key), { replace: true })
       }
+      announce(`Workspace “${workspace.name}” deleted.`)
       setConfirmingDelete(false)
+      onDeleted?.(workspace.id, index)
       onClose()
-    })
+    } catch (error) {
+      if (mountedRef.current) {
+        setActionError(error instanceof Error ? error.message : 'Could not delete the workspace. Try again.')
+      }
+    } finally {
+      if (mountedRef.current) setDeletePending(false)
+    }
   }
 
   const visibleNameError = nameTouched ? validateWorkspaceName(nameDraft) : nameError
@@ -227,15 +410,17 @@ function WorkspaceEditor({
           Name
         </label>
         <input
+          ref={nameInputRef}
           id={`${prefix}-name`}
           value={nameDraft}
           maxLength={40}
           autoComplete="off"
           readOnly={!canRenameOrReorder}
           aria-readonly={!canRenameOrReorder}
+          aria-busy={nameSaving}
           aria-invalid={Boolean(visibleNameError)}
           aria-describedby={visibleNameError ? `${prefix}-name-error` : undefined}
-          className="mt-1 min-h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2 text-base text-slate-700 outline-none transition focus:border-slate-400"
+          className="mt-1 min-h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2 text-base text-slate-700 outline-none transition focus:border-slate-400 focus-visible:ring-2 focus-visible:ring-[var(--theme-accent-muted-text)]"
           onChange={(event) => {
             setNameDraft(event.target.value)
             if (nameTouched) setNameError(validateWorkspaceName(event.target.value))
@@ -258,7 +443,7 @@ function WorkspaceEditor({
         )}
       </div>
 
-      <fieldset disabled={pending}>
+      <fieldset aria-busy={colorSaving}>
         <legend className="text-xs font-semibold uppercase tracking-wide text-slate-500">Color</legend>
         <div className="mt-1 grid grid-cols-2 gap-1 sm:grid-cols-3">
           {allowedColors.map((color) => (
@@ -270,23 +455,18 @@ function WorkspaceEditor({
                 type="radio"
                 name={`${prefix}-color`}
                 value={color}
-                checked={workspace.color === color}
-                onChange={() => {
-                  if (workspace.color === color) return
-                  void run(async () => {
-                    await updateWorkspace(workspace.id, { color })
-                  })
-                }}
+                checked={effectiveColor === color}
+                onChange={() => selectColor(color)}
                 className="sr-only"
               />
               <span
                 aria-hidden="true"
                 data-tone={color}
                 className={`workspace-tone grid h-6 w-6 shrink-0 place-items-center rounded-full bg-[var(--ws-swatch)] text-[var(--ws-swatch-mark)] ${
-                  workspace.color === color ? 'outline outline-2 outline-offset-2 outline-[var(--ws-swatch)]' : ''
+                  effectiveColor === color ? 'outline outline-2 outline-offset-2 outline-[var(--ws-swatch)]' : ''
                 }`}
               >
-                {workspace.color === color && (
+                {effectiveColor === color && (
                   <svg viewBox="0 0 12 12" className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <path d="m2.5 6.2 2.3 2.3 4.7-5" />
                   </svg>
@@ -298,7 +478,7 @@ function WorkspaceEditor({
         </div>
       </fieldset>
 
-      <fieldset disabled={pending}>
+      <fieldset aria-busy={iconSaving}>
         <legend className="text-xs font-semibold uppercase tracking-wide text-slate-500">Icon</legend>
         <div className="mt-1 grid grid-cols-2 gap-1 sm:grid-cols-4">
           {WORKSPACE_ICONS.map((icon) => (
@@ -310,16 +490,11 @@ function WorkspaceEditor({
                 type="radio"
                 name={`${prefix}-icon`}
                 value={icon}
-                checked={workspace.icon === icon}
-                onChange={() => {
-                  if (workspace.icon === icon) return
-                  void run(async () => {
-                    await updateWorkspace(workspace.id, { icon })
-                  })
-                }}
+                checked={effectiveIcon === icon}
+                onChange={() => selectIcon(icon)}
                 className="sr-only"
               />
-              <WorkspaceBadge icon={icon} color={workspace.color} size="option" />
+              <WorkspaceBadge icon={icon} color={effectiveColor} size="option" />
               {ICON_NAMES[icon]}
             </label>
           ))}
@@ -329,19 +504,21 @@ function WorkspaceEditor({
       {workspaces.length > 1 && (
         <div className="flex flex-wrap gap-2">
           <button
+            ref={moveUpRef}
             type="button"
             className={`${buttonSecondary} min-h-11`}
             aria-label={`Move ${workspace.name} up`}
-            disabled={pending || !canRenameOrReorder || index === 0}
+            disabled={!canRenameOrReorder || index === 0}
             onClick={() => move(-1)}
           >
             Move up
           </button>
           <button
+            ref={moveDownRef}
             type="button"
             className={`${buttonSecondary} min-h-11`}
             aria-label={`Move ${workspace.name} down`}
-            disabled={pending || !canRenameOrReorder || index === workspaces.length - 1}
+            disabled={!canRenameOrReorder || index === workspaces.length - 1}
             onClick={() => move(1)}
           >
             Move down
@@ -349,35 +526,39 @@ function WorkspaceEditor({
         </div>
       )}
 
-      {canDelete && (
+      {canDelete && workspaces.length > 1 && (
         <div className="border-t border-slate-200 pt-3">
           {!confirmingDelete ? (
-            <>
-              <button
-                type="button"
-                className={`${buttonDanger} min-h-11`}
-                disabled={pending || workspaces.length <= 1}
-                onClick={() => setConfirmingDelete(true)}
-              >
-                Delete workspace
-              </button>
-              {workspaces.length <= 1 && (
-                <p className="mt-1 text-xs text-slate-500">At least one workspace is required.</p>
-              )}
-            </>
+            <button
+              ref={deleteButtonRef}
+              type="button"
+              className={`${buttonDanger} min-h-11`}
+              disabled={deletePending}
+              onClick={() => {
+                returnFocusToDeleteRef.current = false
+                setConfirmingDelete(true)
+              }}
+            >
+              Delete workspace
+            </button>
           ) : (
             <div
               role="alertdialog"
               aria-labelledby={`${prefix}-delete-title`}
               aria-describedby={`${prefix}-delete-description`}
               className="rounded-xl border border-rose-200 bg-rose-50 p-3"
+              onKeyDown={(event) => {
+                if (event.key !== 'Escape') return
+                event.preventDefault()
+                event.stopPropagation()
+                closeDeleteConfirm()
+              }}
             >
               <p id={`${prefix}-delete-title`} className="text-sm font-semibold text-rose-800">
                 Delete “{workspace.name}”?
               </p>
               <p id={`${prefix}-delete-description`} className="mt-1 text-xs text-rose-700">
-                Local notes on this device will be removed. Cloud files in Dropbox or Google
-                Drive stay untouched.
+                {deleteDescription}
               </p>
               {inAgentAccess && (
                 <p className="mt-2 rounded-lg border border-rose-200 bg-rose-100 px-2.5 py-2 text-xs font-semibold text-rose-800">
@@ -388,16 +569,17 @@ function WorkspaceEditor({
                 <button
                   type="button"
                   className={`${buttonDanger} min-h-11`}
-                  disabled={pending}
+                  disabled={deletePending}
                   onClick={() => void handleDelete()}
                 >
                   Delete from this device
                 </button>
                 <button
+                  ref={cancelDeleteRef}
                   type="button"
                   className={`${buttonSecondary} min-h-11`}
-                  disabled={pending}
-                  onClick={() => setConfirmingDelete(false)}
+                  disabled={deletePending}
+                  onClick={closeDeleteConfirm}
                 >
                   Cancel
                 </button>
@@ -437,13 +619,44 @@ export default function WorkspacesSection({
   const [addName, setAddName] = useState('')
   const [addError, setAddError] = useState<string | null>(null)
   const [addPending, setAddPending] = useState(false)
+  const [announcement, setAnnouncement] = useState('')
+  const [initialFocusWorkspaceId, setInitialFocusWorkspaceId] = useState<string | null>(null)
+  const [pendingRowFocusId, setPendingRowFocusId] = useState<string | null>(null)
   const addFieldId = useId()
+  const addInputRef = useRef<HTMLInputElement | null>(null)
+  const rowLinkRefs = useRef(new Map<string, HTMLAnchorElement>())
+  const writeQueueRef = useRef<Promise<unknown>>(Promise.resolve())
 
-  const workspaces = registry?.workspaces ?? []
+  const enqueueWrite: EnqueueWrite = <T,>(task: () => Promise<T>): Promise<T> => {
+    const next = writeQueueRef.current.then(task, task)
+    writeQueueRef.current = next.then(() => undefined, () => undefined)
+    return next
+  }
+
+  const workspaces = useMemo(() => registry?.workspaces ?? [], [registry])
   const selectedWorkspace = workspaces.find((workspace) => workspace.id === selectedWorkspaceId) ?? null
   const canAdd = canManageWorkspaces() && workspaces.length < MAX_CUSTOM_WORKSPACES
   const addColor = nextUnusedColor(workspaces)
   const addIcon = nextUnusedIcon(workspaces)
+
+  const clearInitialFocus = useCallback(() => setInitialFocusWorkspaceId(null), [])
+
+  useEffect(() => {
+    if (!addOpen) return
+    const frame = requestAnimationFrame(() => addInputRef.current?.focus())
+    return () => cancelAnimationFrame(frame)
+  }, [addOpen])
+
+  useEffect(() => {
+    if (!pendingRowFocusId) return
+    const frame = requestAnimationFrame(() => {
+      const target = rowLinkRefs.current.get(pendingRowFocusId)
+      if (!target) return
+      target.focus({ preventScroll: true })
+      setPendingRowFocusId(null)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [pendingRowFocusId, workspaces])
 
   const workspaceUrl = (workspace: WorkspaceRecord) => {
     const params = new URLSearchParams(search)
@@ -462,14 +675,16 @@ export default function WorkspacesSection({
     setAddPending(true)
     setAddError(null)
     try {
-      const created = await createWorkspace({
+      const created = await enqueueWrite(() => createWorkspace({
         name: addName.trim(),
         color: addColor,
         icon: addIcon,
-      })
+      }))
       setAddName('')
       setAddOpen(false)
       setExpandedId(created.id)
+      setInitialFocusWorkspaceId(created.id)
+      setAnnouncement(`Workspace “${created.name}” created.`)
       navigate(workspaceUrl(created), { replace: true })
     } catch (createError) {
       setAddError(createError instanceof Error ? createError.message : 'Could not add the workspace.')
@@ -478,8 +693,19 @@ export default function WorkspacesSection({
     }
   }
 
+  const handleEditorDeleted = (deletedId: string, deletedIndex: number) => {
+    const current = useWorkspaceStore.getState().registry?.workspaces ?? []
+    const remaining = current.filter((workspace) => workspace.id !== deletedId)
+    const target = remaining.find((workspace) => workspace.id === selectedWorkspaceId) ??
+      remaining[Math.min(deletedIndex, remaining.length - 1)] ??
+      remaining[0]
+    setExpandedId(null)
+    setPendingRowFocusId(target?.id ?? null)
+  }
+
   return (
     <section aria-label="Workspaces" className="space-y-4">
+      <p role="status" aria-live="polite" className="sr-only">{announcement}</p>
       {workspaces.length > 0 && (
         <div className="settings-card divide-y divide-slate-200 overflow-hidden !p-0">
           {workspaces.map((workspace, index) => {
@@ -496,6 +722,10 @@ export default function WorkspacesSection({
                 )}
                 <div className="flex items-center gap-1 px-2 sm:px-3">
                   <Link
+                    ref={(node) => {
+                      if (node) rowLinkRefs.current.set(workspace.id, node)
+                      else rowLinkRefs.current.delete(workspace.id)
+                    }}
                     to={workspaceUrl(workspace)}
                     replace
                     aria-current={selected ? 'true' : undefined}
@@ -516,7 +746,7 @@ export default function WorkspacesSection({
                     className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-xl px-2 text-xs font-semibold text-slate-600 outline-none transition hover:bg-[var(--theme-hover)] focus-visible:ring-2 focus-visible:ring-[var(--theme-accent-text)]"
                     aria-label={`Customize ${workspace.name}`}
                     aria-expanded={expanded}
-                    aria-controls={panelId}
+                    aria-controls={expanded ? panelId : undefined}
                     onClick={() => setExpandedId((current) => current === workspace.id ? null : workspace.id)}
                   >
                     <span className="hidden sm:inline">Customize</span>
@@ -541,6 +771,12 @@ export default function WorkspacesSection({
                       workspaces={workspaces}
                       index={index}
                       selectedWorkspaceId={selectedWorkspaceId}
+                      status={statuses[workspace.id]}
+                      enqueueWrite={enqueueWrite}
+                      announce={setAnnouncement}
+                      initialFocusName={initialFocusWorkspaceId === workspace.id}
+                      onInitialFocusNameHandled={clearInitialFocus}
+                      onDeleted={handleEditorDeleted}
                       isWorkspaceInAgentAccess={isWorkspaceInAgentAccess}
                       onBeforeDeleteWorkspace={onBeforeDeleteWorkspace}
                       onClose={() => setExpandedId(null)}
@@ -574,7 +810,9 @@ export default function WorkspacesSection({
                 <div className="min-w-0">
                   <h3 className="settings-title text-base">New workspace</h3>
                   <p className="text-xs text-slate-500">
-                    {COLOR_NAMES[addColor]} · {ICON_NAMES[addIcon]}
+                    <span>{COLOR_NAMES[addColor]} · {ICON_NAMES[addIcon]}</span>
+                    {' · '}
+                    <span>You can change these next.</span>
                   </p>
                 </div>
               </div>
@@ -583,15 +821,17 @@ export default function WorkspacesSection({
                   Name
                 </label>
                 <input
+                  ref={addInputRef}
                   id={addFieldId}
                   value={addName}
                   maxLength={40}
                   autoComplete="off"
                   placeholder="Work"
+                  aria-busy={addPending}
                   aria-invalid={Boolean(addError)}
                   aria-describedby={addError ? `${addFieldId}-error` : undefined}
                   disabled={addPending}
-                  className="mt-1 min-h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2 text-base text-slate-700 outline-none transition focus:border-slate-400"
+                  className="mt-1 min-h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2 text-base text-slate-700 outline-none transition focus:border-slate-400 focus-visible:ring-2 focus-visible:ring-[var(--theme-accent-muted-text)]"
                   onChange={(event) => {
                     setAddName(event.target.value)
                     if (addError) setAddError(validateWorkspaceName(event.target.value))
@@ -634,8 +874,7 @@ export default function WorkspacesSection({
             >
               {selectedWorkspace.name}
             </h2>
-            <span aria-hidden="true" className="text-sm text-slate-500">·</span>
-            <span className="text-sm text-slate-500">sync and data</span>
+            <span className="whitespace-nowrap text-sm text-slate-500">· sync and data</span>
           </div>
           {children}
         </section>

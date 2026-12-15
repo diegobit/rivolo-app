@@ -247,13 +247,13 @@ describe('WorkspacesSection', () => {
     }
   })
 
-  it('disables deleting the only workspace', async () => {
+  it('hides deletion while only one workspace exists', async () => {
     const user = userEvent.setup()
     renderSection('/settings?tab=workspaces&workspace=personal')
 
     await user.click(screen.getByRole('button', { name: 'Customize Personal' }))
-    expect(screen.getByRole('button', { name: 'Delete workspace' })).toBeDisabled()
-    expect(screen.getByText('At least one workspace is required.')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Delete workspace' })).not.toBeInTheDocument()
+    expect(screen.queryByText('At least one workspace is required.')).not.toBeInTheDocument()
   })
 
   it('confirms deletion of a second workspace and selects the survivor', async () => {
@@ -264,8 +264,9 @@ describe('WorkspacesSection', () => {
     await user.click(screen.getByRole('button', { name: 'Customize Work' }))
     await user.click(screen.getByRole('button', { name: 'Delete workspace' }))
     const dialog = screen.getByRole('alertdialog')
-    expect(dialog).toHaveTextContent('Local notes on this device will be removed')
-    expect(dialog).toHaveTextContent('Cloud files in Dropbox or Google Drive stay untouched')
+    expect(dialog).toHaveTextContent("These notes exist only on this device and can't be recovered")
+    expect(dialog).toHaveTextContent('Export it from Data first')
+    expect(dialog).not.toHaveTextContent('Cloud files in Dropbox or Google Drive stay untouched')
 
     await user.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()

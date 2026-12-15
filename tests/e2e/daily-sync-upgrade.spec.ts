@@ -69,6 +69,9 @@ test('Dropbox upgrade keeps the original and enables daily sync', async ({ page 
   await capture('after')
 
   await page.reload()
-  await page.getByRole('button', { name: /^Dropbox / }).click()
+  const dropboxRow = page.getByRole('button', { name: /^Dropbox / })
+  if ((await dropboxRow.getAttribute('aria-expanded')) !== 'true') {
+    await dropboxRow.click()
+  }
   await expect(status).toBeVisible()
 })

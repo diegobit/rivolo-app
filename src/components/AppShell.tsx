@@ -611,6 +611,7 @@ export default function AppShell() {
       data-desktop-card-open={isDesktopChatMode || isDesktopSearchCardOpen ? 'true' : 'false'}
       data-desktop-panel-expanded={desktopPanelExpanded ? 'true' : 'false'}
       data-mobile-home={isMobileHome ? 'true' : 'false'}
+      data-page={isSettings ? 'settings' : undefined}
       data-mode={mode}
     >
       {/* Fixed header blur: full width, fading out downwards (see .app-shell-header-blur) */}
@@ -697,20 +698,22 @@ export default function AppShell() {
           header, balanced against an empty left slot. Chat renders its own brand
           bar inside the overlay. */}
       {showShellLogoHeader && (
-        <header className="app-shell-fixed-header-width mobile-shell-gutters relative left-0 z-30 mx-auto mt-4 grid h-16 grid-cols-[1fr_auto_1fr] items-center">
-          <span />
-          {logoLink}
-          <div className="flex justify-self-end">
-            {showWorkspaceChooser && (
-              <div
-                className="workspace-title relative z-10 flex justify-self-end"
-                data-keep-chooser={chooserOnHero ? 'true' : undefined}
-              >
-                {workspaceChooser}
-              </div>
-            )}
-          </div>
-        </header>
+        <div className="relative z-30 h-20">
+          <header className="app-shell-fixed-header-width mobile-shell-gutters sticky top-0 mx-auto grid h-16 grid-cols-[1fr_auto_1fr] items-center">
+            <span />
+            {logoLink}
+            <div className="flex justify-self-end">
+              {showWorkspaceChooser && (
+                <div
+                  className="workspace-title relative z-10 flex justify-self-end"
+                  data-keep-chooser={chooserOnHero ? 'true' : undefined}
+                >
+                  {workspaceChooser}
+                </div>
+              )}
+            </div>
+          </header>
+        </div>
       )}
 
       {tabSync.databaseStale && (

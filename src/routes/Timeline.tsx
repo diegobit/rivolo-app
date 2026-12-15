@@ -1390,10 +1390,14 @@ export default function Timeline() {
     const savedPosition = takeWorkspaceScroll(workspace.id)
     const position = requestedDayId ? null : savedPosition
     const dayId = requestedDayId ?? position?.dayId ?? null
+    const scrollYAtRestore = window.scrollY
     if (!dayId) {
       // A workspace opened for the first time in this tab starts at the top.
       if (useWorkspaceStore.getState().status === 'ready') {
-        requestAnimationFrame(() => window.scrollTo(0, position?.y ?? 0))
+        requestAnimationFrame(() => {
+          if (window.scrollY !== scrollYAtRestore) return
+          window.scrollTo(0, position?.y ?? 0)
+        })
       }
       return
     }
@@ -1401,7 +1405,13 @@ export default function Timeline() {
       if (!days.some((day) => day.dayId === dayId)) {
         // Only an existing day is opened; this never creates one.
         if (!(await workspace.days.getDay(dayId)) || timelineUnmounted.current) {
-          if (position && !timelineUnmounted.current) window.scrollTo(0, position.y)
+          if (
+            position &&
+            !timelineUnmounted.current &&
+            window.scrollY === scrollYAtRestore
+          ) {
+            window.scrollTo(0, position.y)
+          }
           return
         }
         await loadDay(dayId, workspace.id)
@@ -1409,6 +1419,8 @@ export default function Timeline() {
       }
       if (position) {
         requestAnimationFrame(() => requestAnimationFrame(() => {
+          // A person who already scrolled keeps their position.
+          if (timelineUnmounted.current || window.scrollY !== scrollYAtRestore) return
           const node = dayRefs.current.get(dayId)
           if (node) window.scrollBy(0, node.getBoundingClientRect().top - position.offset)
           else window.scrollTo(0, position.y)

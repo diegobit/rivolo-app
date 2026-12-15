@@ -73,16 +73,16 @@ describe('WorkspaceChooser', () => {
     const all = within(menu).getByRole('menuitemradio', { name: /All/ })
     expect(studio).toHaveAttribute('aria-checked', 'true')
     expect(work).toHaveAttribute('aria-checked', 'false')
-    expect(work).toHaveTextContent('Notebook')
+    expect(work).toHaveTextContent('Notes')
+    expect(studio).toHaveTextContent('Notes')
     expect(all).toHaveAttribute('aria-checked', 'false')
     expect(all).toHaveTextContent('Both workspaces · read-only')
     expect(work.querySelector('.workspace-badge')).toHaveAttribute('data-tone', 'green')
     expect(work.querySelector('.workspace-badge')).toHaveAttribute('data-icon', 'briefcase')
     expect(all.querySelector('.workspace-badge')).toHaveAttribute('data-icon', 'all')
-    expect(screen.getByRole('link', { name: 'Manage workspaces' })).toHaveAttribute(
-      'href',
-      '/settings?tab=workspaces',
-    )
+    const manage = screen.getByRole('menuitem', { name: 'Manage workspaces' })
+    expect(manage).toHaveAttribute('href', '/settings?tab=workspaces')
+    expect(manage).toHaveAttribute('tabindex', '-1')
   })
 
   it('switches through the menu and announces the result', async () => {
@@ -116,8 +116,16 @@ describe('WorkspaceChooser', () => {
     const studio = await screen.findByRole('menuitemradio', { name: /Studio/ })
     await waitFor(() => expect(studio).toHaveFocus())
     fireEvent.keyDown(studio, { key: 'ArrowUp' })
+    expect(screen.getByRole('menuitem', { name: 'Manage workspaces' })).toHaveFocus()
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Manage workspaces' }), { key: 'ArrowUp' })
     expect(screen.getByRole('menuitemradio', { name: /All/ })).toHaveFocus()
-    fireEvent.keyDown(screen.getByRole('menuitemradio', { name: /All/ }), { key: 'Home' })
+    fireEvent.keyDown(screen.getByRole('menuitemradio', { name: /All/ }), { key: 'ArrowDown' })
+    expect(screen.getByRole('menuitem', { name: 'Manage workspaces' })).toHaveFocus()
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Manage workspaces' }), { key: 'ArrowDown' })
+    expect(studio).toHaveFocus()
+    fireEvent.keyDown(studio, { key: 'End' })
+    expect(screen.getByRole('menuitem', { name: 'Manage workspaces' })).toHaveFocus()
+    fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Manage workspaces' }), { key: 'Home' })
     expect(studio).toHaveFocus()
 
     fireEvent.keyDown(studio, { key: 'Escape' })

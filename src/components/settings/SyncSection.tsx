@@ -61,7 +61,7 @@ type SyncSectionProps = {
 type ArmableAction = 'force-pull' | 'force-push' | 'alert-use-cloud' | 'alert-keep-local'
 
 const inputClass =
-  'min-h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2 text-base outline-none transition focus:border-slate-400'
+  'min-h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2 text-base outline-none transition focus:border-slate-400 focus-visible:ring-2 focus-visible:ring-[var(--theme-accent-muted-text)]'
 
 export default function SyncSection({
   activeProvider,

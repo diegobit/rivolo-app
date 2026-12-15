@@ -11,10 +11,14 @@ async function startToday(page: Page, origin = '/') {
   await expect(editor(page)).toBeVisible()
 }
 
-async function openSettings(page: Page) {
+async function openSettings(page: Page, tab: 'appearance' | 'assistant' = 'appearance') {
   if (mobile(page)) await page.getByRole('button', { name: /^Menu(?:,|$)/ }).click()
   await page.getByRole('link', { name: 'Settings', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Appearance', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible()
+  await page.getByRole('link', {
+    name: tab === 'appearance' ? 'Appearance' : 'Assistant',
+    exact: true,
+  }).click()
   await waitForPersistedContent(page, (saved) => {
     const providers = JSON.parse(saved.settings['llm.providers'] ?? '{}') as Record<string, unknown>
     return Boolean(providers['openai-compatible'])
@@ -68,7 +72,7 @@ test('provider activation survives immediate navigation and reaches its configur
   const endpoint = await createFixtureProvider()
   try {
     await startToday(page, origin)
-    await openSettings(page)
+    await openSettings(page, 'assistant')
     await page.getByRole('button', { name: /OpenAI-compatible/ }).click()
     await page.getByLabel('Base URL', { exact: true }).fill(endpoint.url)
     await page.getByLabel('Base URL', { exact: true }).press('Enter')
@@ -112,9 +116,7 @@ test('provider activation survives immediate navigation and reaches its configur
 
 test('Strong appearance selection survives immediate reload', async ({ page }, testInfo) => {
   await startToday(page)
-  await openSettings(page)
-  await page.getByRole('button', { name: 'Advanced', exact: true }).click()
-  await waitForPersistedContent(page, (saved) => saved.settings['settings.view'] === 'advanced')
+  await openSettings(page, 'appearance')
   await page.getByRole('button', { name: 'Rivolo Strong', exact: true }).click()
   await expect(page.getByRole('button', { name: 'Rivolo Strong', exact: true })).toHaveAttribute(
     'aria-pressed',

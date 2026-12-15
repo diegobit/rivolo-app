@@ -46,6 +46,32 @@ describe('buildAttentionItems', () => {
     })).toEqual([])
   })
 
+  it('names the workspace in the Cloud sync is off setup reminder when workspaces exist', () => {
+    const items = buildAttentionItems({
+      persistFailureMessage: null,
+      syncAttentionMessage: null,
+      setupNotices: [{
+        id: 'sync',
+        title: 'Cloud sync is off',
+        description: 'Everything stays on this device.',
+        settingsSectionId: 'settings-sync',
+      }],
+      activeSyncProvider: null,
+      workspaceKey: 'work',
+      workspaceName: 'Work',
+    })
+    expect(items).toEqual([
+      expect.objectContaining({
+        id: 'sync',
+        title: 'Work: Cloud sync is off',
+        workspaceKey: 'work',
+      }),
+    ])
+    expect(getAttentionSettingsHref(items[0])).toBe(
+      '/settings?tab=workspaces&workspace=work#settings-sync',
+    )
+  })
+
   it('links a named workspace to its Settings workspace tab and names it in the warning', () => {
     const items = buildAttentionItems({
       persistFailureMessage: null,

@@ -90,6 +90,11 @@ export const buildAttentionItems = ({
       : []),
     ...setupNotices.map((notice) => ({
       ...notice,
+      title:
+        notice.id === 'sync' && workspaceName
+          ? `${workspaceName}: ${notice.title}`
+          : notice.title,
+      ...(notice.id === 'sync' ? notebook : {}),
       dismissibleSetupNoticeId: notice.id,
     })),
   ]

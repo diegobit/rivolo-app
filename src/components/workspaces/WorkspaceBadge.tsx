@@ -136,7 +136,7 @@ export const WorkspaceTag = ({ icon, color, name, onClick, label }: WorkspaceTag
     <button
       type="button"
       data-tone={color}
-      className="workspace-tone relative inline-flex min-h-7 max-w-full items-center gap-1.5 rounded-full border border-[var(--ws-ring)] bg-[var(--ws-bg)] px-2.5 text-xs font-medium text-[var(--ws-ink)] transition after:absolute after:-inset-x-1 after:-inset-y-2 after:content-[''] hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ws-ink)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--theme-surface)]"
+      className="workspace-tone relative inline-flex min-h-7 max-w-full items-center gap-1.5 rounded-full border border-[var(--ws-ring)] bg-[var(--ws-bg)] px-2.5 text-xs font-medium text-[var(--ws-ink)] transition after:absolute after:-inset-x-1 after:-inset-y-[9px] after:content-[''] hover:brightness-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ws-ink)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--theme-surface)]"
       aria-label={accessibleLabel}
       title={accessibleLabel}
       onClick={onClick}

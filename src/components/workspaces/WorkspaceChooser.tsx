@@ -12,7 +12,6 @@ import { useWorkspaceStore } from '../../lib/workspaceRuntime'
 import type {
   WorkspaceColor,
   WorkspaceIcon,
-  WorkspaceRecord,
   WorkspaceRegistry,
 } from '../../lib/workspaceRegistry'
 import WorkspaceBadge from './WorkspaceBadge'
@@ -28,12 +27,8 @@ type BadgeOption = {
   color: WorkspaceColor | 'neutral'
 }
 
-const workspaceDetail = (workspace: WorkspaceRecord) =>
-  workspace.key === 'personal'
-    ? 'Your notes'
-    : workspace.key === 'team'
-      ? 'Shared with your team'
-      : 'Notebook'
+const WORKSPACE_DETAIL = 'Notes'
+const MANAGE_MENU_KEY = '__manage-workspaces__'
 
 const badgeForView = (registry: WorkspaceRegistry | null, view: string) => {
   if (view === 'all') {
@@ -108,7 +103,7 @@ export default function WorkspaceChooser({ narrow, mobileButtonClassName, shortc
     ...workspaces.map((workspace) => ({
       value: workspace.id,
       name: workspace.name,
-      detail: workspaceDetail(workspace),
+      detail: WORKSPACE_DETAIL,
       icon: workspace.icon,
       color: workspace.color,
     })),
@@ -123,13 +118,14 @@ export default function WorkspaceChooser({ narrow, mobileButtonClassName, shortc
       : []),
   ]
   const optionValues = options.map((option) => option.value)
+  const menuValues = [...optionValues, MANAGE_MENU_KEY]
   const currentBadge = badgeForView(registry, view)
   const currentName = workspaceViewLabel(registry, view)
   const [open, setOpen] = useState(false)
   const [announcement, setAnnouncement] = useState('')
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
-  const optionRefs = useRef(new Map<string, HTMLButtonElement>())
+  const optionRefs = useRef(new Map<string, HTMLElement>())
   const panelId = useId()
 
   const restoreFocusRef = useRef(false)
@@ -277,17 +273,17 @@ export default function WorkspaceChooser({ narrow, mobileButtonClassName, shortc
       }
       return
     }
-    if (event.nativeEvent.isComposing || !optionValues.length) return
-    const current = optionValues.findIndex((candidate) => optionRefs.current.get(candidate) === document.activeElement)
+    if (event.nativeEvent.isComposing || !menuValues.length) return
+    const current = menuValues.findIndex((candidate) => optionRefs.current.get(candidate) === document.activeElement)
     const destinations: Record<string, number> = {
-      ArrowDown: current < 0 ? 0 : (current + 1) % optionValues.length,
-      ArrowUp: current < 0 ? optionValues.length - 1 : (current + optionValues.length - 1) % optionValues.length,
+      ArrowDown: current < 0 ? 0 : (current + 1) % menuValues.length,
+      ArrowUp: current < 0 ? menuValues.length - 1 : (current + menuValues.length - 1) % menuValues.length,
       Home: 0,
-      End: optionValues.length - 1,
+      End: menuValues.length - 1,
     }
     if (event.key in destinations) {
       event.preventDefault()
-      optionRefs.current.get(optionValues[destinations[event.key]])?.focus()
+      optionRefs.current.get(menuValues[destinations[event.key]])?.focus()
     }
   }
 
@@ -332,7 +328,7 @@ export default function WorkspaceChooser({ narrow, mobileButtonClassName, shortc
         {workspaces.map((workspace) => renderOption({
           value: workspace.id,
           name: workspace.name,
-          detail: workspaceDetail(workspace),
+          detail: WORKSPACE_DETAIL,
           icon: workspace.icon,
           color: workspace.color,
         }))}
@@ -348,12 +344,17 @@ export default function WorkspaceChooser({ narrow, mobileButtonClassName, shortc
             })}
           </>
         )}
-      </div>
-      <div className="mt-0.5 border-t border-[var(--theme-border)] pt-0.5">
+        <div role="separator" className="mx-2 my-0.5 h-px bg-[var(--theme-border)]" />
         <Link
+          ref={(node) => {
+            if (node) optionRefs.current.set(MANAGE_MENU_KEY, node)
+            else optionRefs.current.delete(MANAGE_MENU_KEY)
+          }}
           to="/settings?tab=workspaces"
+          role="menuitem"
+          tabIndex={-1}
           onClick={() => close(false)}
-          className="flex min-h-11 items-center justify-center rounded-xl px-2.5 text-xs font-semibold text-[var(--theme-text-muted)] transition hover:bg-[var(--theme-hover)] hover:text-[var(--theme-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)]"
+          className="flex min-h-11 items-center justify-center rounded-xl px-2.5 text-xs font-semibold text-[var(--theme-text-muted)] outline-none transition hover:bg-[var(--theme-hover)] hover:text-[var(--theme-text)] focus-visible:ring-2 focus-visible:ring-[var(--theme-accent)]"
         >
           Manage workspaces
         </Link>
