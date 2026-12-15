@@ -7,6 +7,7 @@ export type DropboxOAuthEnv = {
 }
 
 type DropboxTokenResponse = {
+  account_id?: string
   access_token?: string
   expires_in?: number
   refresh_token?: string

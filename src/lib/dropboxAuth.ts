@@ -1,3 +1,4 @@
+import { redirectToProviderSignIn } from './providerSignInRedirect'
 import { getDropboxState, updateDropboxState } from './dropboxState'
 import { createAuthorizedFetch, parseApiError } from './syncAuth'
 
@@ -108,7 +109,7 @@ export const startDropboxAuth = async () => {
     state,
   })
 
-  window.location.assign(`${DROPBOX_AUTH}?${params.toString()}`)
+  await redirectToProviderSignIn(`${DROPBOX_AUTH}?${params.toString()}`)
 }
 
 const exchangeAuthorizationCode = async (code: string, codeVerifier: string) => {
@@ -122,8 +123,12 @@ const exchangeAuthorizationCode = async (code: string, codeVerifier: string) => 
     body: JSON.stringify({ code, codeVerifier }),
   })
   if (!response.ok) throw await parseApiError(response, 'Dropbox connect failed.')
-  memoryToken = (await response.json()) as TokenPayload
-  return memoryToken
+  const token = (await response.json()) as TokenPayload & { accountId: string }
+  if (typeof token.accountId !== 'string' || !token.accountId.trim()) {
+    throw new Error('Dropbox did not return an account ID. Please reconnect.')
+  }
+  memoryToken = token
+  return token
 }
 
 export const completeDropboxAuth = async (code: string, returnedState: string | null) => {
@@ -137,16 +142,20 @@ export const completeDropboxAuth = async (code: string, returnedState: string | 
   clearOAuthSession()
 
   const token = await exchangeAuthorizationCode(code, oauthSession.codeVerifier)
-  await updateDropboxState({ connected: true })
-  try {
-    const account = await fetchDropboxAccount(token.accessToken)
+  await updateDropboxState({
+    connected: true,
+    accountId: token.accountId,
+    accountEmail: null,
+    accountName: null,
+  })
+
+  // Only display labels depend on the optional profile lookup.
+  const account = await fetchDropboxAccount(token.accessToken).catch(() => null)
+  if (account?.account_id === token.accountId) {
     await updateDropboxState({
-      accountId: account.account_id,
       accountEmail: account.email,
-      accountName: account.name.display_name,
+      accountName: account.name?.display_name ?? null,
     })
-  } catch {
-    // Account metadata is optional; the Dropbox grant itself is enough to sync.
   }
 }
 
