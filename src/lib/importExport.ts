@@ -1,6 +1,7 @@
 import { exportMarkdown, parseMarkdown } from './markdown'
 import * as legacyDays from './dayRepository'
-import { LEGACY_WORKSPACE_ID, runBulkDatabaseMutation, type DatabaseRuntime } from './db'
+import { LEGACY_WORKSPACE_ID, runBulkDatabaseMutation, type DatabaseRuntime, WorkspaceDisposedError } from './db'
+import { isWorkspaceDeleting } from './workspaceLifecycle'
 import { formatDayTitle } from './dates'
 import { del, get, set, update } from 'idb-keyval'
 import { deflateSync, inflateSync, strFromU8, strToU8 } from 'fflate'
@@ -71,8 +72,15 @@ const decodeBackups = (stored: unknown): ImportRollbackBackup[] => Array.isArray
   : []
 
 export const createRollbackBackups = (workspaceId?: string) => {
-  const legacy = workspaceId === undefined || workspaceId === LEGACY_WORKSPACE_ID
-  const backupKey = legacy ? IMPORT_ROLLBACK_BACKUPS_KEY : `${IMPORT_ROLLBACK_BACKUPS_KEY}:${workspaceId}`
+  const resolvedId = workspaceId ?? LEGACY_WORKSPACE_ID
+  const legacy = resolvedId === LEGACY_WORKSPACE_ID
+  const backupKey = legacy ? IMPORT_ROLLBACK_BACKUPS_KEY : `${IMPORT_ROLLBACK_BACKUPS_KEY}:${resolvedId}`
+  let disposed = false
+  const assertWritable = () => {
+    if (disposed || isWorkspaceDeleting(resolvedId)) {
+      throw new WorkspaceDisposedError(resolvedId)
+    }
+  }
   const listRollbackBackups = async () => {
     const backups = decodeBackups(await get(backupKey))
     const prior = legacy ? await readLegacyRollbackBackup() : null
@@ -80,6 +88,7 @@ export const createRollbackBackups = (workspaceId?: string) => {
     return backups.sort((a, b) => b.createdAt - a.createdAt)
   }
   const saveRollbackBackup = async (contentMd: string) => {
+    assertWritable()
     const entry = {
       createdAt: Date.now(),
       contentMd,
@@ -87,21 +96,32 @@ export const createRollbackBackups = (workspaceId?: string) => {
     }
     if (legacy) {
       const backups = [entry, ...(await listRollbackBackups())].slice(0, MAX_ROLLBACK_BACKUPS)
+      assertWritable()
       await set(backupKey, backups.map(deflateBackup))
       await del(IMPORT_ROLLBACK_BACKUP_KEY)
       return
     }
-    await update(backupKey, (stored) =>
-      [entry, ...decodeBackups(stored)].slice(0, MAX_ROLLBACK_BACKUPS).map(deflateBackup))
+    await update(backupKey, (stored) => {
+      assertWritable()
+      return [entry, ...decodeBackups(stored)].slice(0, MAX_ROLLBACK_BACKUPS).map(deflateBackup)
+    })
+  }
+  const disposeRollbackBackups = () => {
+    disposed = true
   }
   const deleteRollbackBackups = async () => {
     await del(backupKey)
     if (legacy) await del(IMPORT_ROLLBACK_BACKUP_KEY)
   }
-  return { listRollbackBackups, saveRollbackBackup, deleteRollbackBackups }
+  return { listRollbackBackups, saveRollbackBackup, deleteRollbackBackups, disposeRollbackBackups }
 }
 
-export const { listRollbackBackups, saveRollbackBackup, deleteRollbackBackups } = createRollbackBackups()
+export const {
+  listRollbackBackups,
+  saveRollbackBackup,
+  deleteRollbackBackups,
+  disposeRollbackBackups,
+} = createRollbackBackups()
 
 export type ImportSafetyReason =
   | 'no-day-markers'

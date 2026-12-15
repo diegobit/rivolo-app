@@ -260,11 +260,20 @@ describe('WorkspacesSection', () => {
     const user = userEvent.setup()
     setWorkspaces([personal, work])
     renderSection('/settings?tab=workspaces&workspace=work')
+    await screen.findByText('On this device only')
+    await screen.findByText('Google Drive · Not connected')
 
+    // Local-only workspace warns that notes exist only on this device.
+    await user.click(screen.getByRole('button', { name: 'Customize Personal' }))
+    await user.click(screen.getByRole('button', { name: 'Delete workspace' }))
+    expect(screen.getByRole('alertdialog')).toHaveTextContent("These notes exist only on this device and can't be recovered")
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    // Disconnected cloud workspace warns that it may not be fully synced.
     await user.click(screen.getByRole('button', { name: 'Customize Work' }))
     await user.click(screen.getByRole('button', { name: 'Delete workspace' }))
     const dialog = screen.getByRole('alertdialog')
-    expect(dialog).toHaveTextContent("These notes exist only on this device and can't be recovered")
+    expect(dialog).toHaveTextContent("This workspace may not be fully synced. Local notes on this device will be removed and can't be recovered")
     expect(dialog).toHaveTextContent('Export it from Data first')
     expect(dialog).not.toHaveTextContent('Cloud files in Dropbox or Google Drive stay untouched')
 

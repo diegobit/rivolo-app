@@ -351,6 +351,19 @@ describe('prepareWorkspaceDeleteAgentAccess', () => {
     expect(disableWorkspace).not.toHaveBeenCalled()
   })
 
+  it('refreshes even when the cached view is disabled to catch cross-tab enables', async () => {
+    const disableWorkspace = vi.fn(async () => true)
+    const refresh = vi.fn(async () => connectionView)
+    await prepareWorkspaceDeleteAgentAccess({
+      ...base,
+      view: { state: 'disabled', profile: null, connectionId: null, members: [], message: null },
+      refresh,
+      disableWorkspace,
+    })
+    expect(refresh).toHaveBeenCalledOnce()
+    expect(disableWorkspace).toHaveBeenCalledWith('studio', 'Studio')
+  })
+
   it('blocks deletion while legacy profile ownership is unresolved', async () => {
     const legacyView = {
       state: 'enabled' as const,
@@ -358,16 +371,19 @@ describe('prepareWorkspaceDeleteAgentAccess', () => {
       profile,
       message: null,
     }
+    const refreshLegacy = vi.fn(async () => legacyView)
     const disable = vi.fn(async () => true)
     await expect(prepareWorkspaceDeleteAgentAccess({
       ...base,
       view: legacyView,
+      refresh: refreshLegacy,
       resolvedLegacyWorkspaceKey: null,
       disable,
     })).rejects.toThrow('still being checked')
     await expect(prepareWorkspaceDeleteAgentAccess({
       ...base,
       view: legacyView,
+      refresh: refreshLegacy,
       resolvedLegacyWorkspaceKey: 'ambiguous',
       disable,
     })).rejects.toThrow('ownership is ambiguous')
@@ -376,6 +392,7 @@ describe('prepareWorkspaceDeleteAgentAccess', () => {
     await prepareWorkspaceDeleteAgentAccess({
       ...base,
       view: legacyView,
+      refresh: refreshLegacy,
       resolvedLegacyWorkspaceKey: 'personal',
       disable,
     })
@@ -384,6 +401,7 @@ describe('prepareWorkspaceDeleteAgentAccess', () => {
     await prepareWorkspaceDeleteAgentAccess({
       ...base,
       view: legacyView,
+      refresh: refreshLegacy,
       resolvedLegacyWorkspaceKey: 'studio',
       disable,
     })

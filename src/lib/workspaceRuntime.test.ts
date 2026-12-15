@@ -378,3 +378,35 @@ it('sends an OAuth callback to the workspace Settings tab without switching the 
   )
   expect(useWorkspaceStore.getState().activeId).toBe(legacyId)
 })
+
+it('rejects rollback backup writes after a workspace is deleted', async () => {
+  const { useWorkspaceStore, getWorkspaceStorage } = await loadRuntime()
+  await useWorkspaceStore.getState().initialize()
+  const work = await useWorkspaceStore.getState().createWorkspace({ name: 'Work' })
+  const workStorage = getWorkspaceStorage(work.id)
+
+  await useWorkspaceStore.getState().deleteWorkspace(work.id)
+
+  await expect(workStorage.backups.saveRollbackBackup('# 2026-04-01\nlate backup'))
+    .rejects.toThrow(/deleted/i)
+  expect(await workStorage.backups.listRollbackBackups()).toEqual([])
+})
+
+it('clears the deleting marker when a leave hook aborts deletion', async () => {
+  const { useWorkspaceStore, registerWorkspaceLeaveHook } = await loadRuntime()
+  const { isWorkspaceDeleting } = await import('./workspaceLifecycle')
+  await useWorkspaceStore.getState().initialize()
+  const work = await useWorkspaceStore.getState().createWorkspace({ name: 'Work' })
+  await useWorkspaceStore.getState().selectView(work.id)
+
+  const unregister = registerWorkspaceLeaveHook(() => {
+    throw new Error('save failed')
+  })
+  try {
+    await expect(useWorkspaceStore.getState().deleteWorkspace(work.id)).rejects.toThrow('save failed')
+    expect(isWorkspaceDeleting(work.id)).toBe(false)
+    expect(useWorkspaceStore.getState().registry?.workspaces.map((item) => item.id)).toContain(work.id)
+  } finally {
+    unregister()
+  }
+})

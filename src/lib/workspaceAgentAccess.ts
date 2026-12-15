@@ -313,18 +313,18 @@ export type WorkspaceDeleteAgentAccessInput = {
 export const prepareWorkspaceDeleteAgentAccess = async (
   input: WorkspaceDeleteAgentAccessInput,
 ) => {
-  let view = input.view
-  if (view.state === 'loading' || view.state === 'error' || !input.online) {
-    try {
-      view = await input.refresh()
-    } catch {
-      view = {
-        state: 'error',
-        profile: null,
-        connectionId: null,
-        members: [],
-        message: 'Agent access status could not be loaded.',
-      }
+  // Always fetch authoritative server status before deleting — another tab or
+  // device may have enabled Agent access after this tab cached "disabled".
+  let view: AgentAccessViewState
+  try {
+    view = await input.refresh()
+  } catch {
+    view = {
+      state: 'error',
+      profile: null,
+      connectionId: null,
+      members: [],
+      message: 'Agent access status could not be loaded.',
     }
   }
   if (!input.online) {

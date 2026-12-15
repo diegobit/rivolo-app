@@ -40,7 +40,13 @@ import { DEFAULT_DROPBOX_PATH } from './dropbox'
 import { runWorkspaceLeaveHooks } from './workspaceLeaveHooks'
 import { setWorkspaceSyncGate, type GateCandidate } from './workspaceSyncGate'
 import { emitWorkspaceSyncCompleted } from './workspaceEvents'
-import { cancelWorkspaceSyncOperations, isWorkspaceDeleting } from './workspaceLifecycle'
+import {
+  cancelWorkspaceSyncOperations,
+  clearWorkspaceDeleting,
+  isWorkspaceDeleting,
+  markWorkspaceDeleted,
+  markWorkspacesLive,
+} from './workspaceLifecycle'
 
 export { registerWorkspaceLeaveHook } from './workspaceLeaveHooks'
 export { getWorkspaceProviders } from './workspaceProviders'
@@ -212,6 +218,7 @@ const requireReady = (state: Pick<WorkspaceState, 'status' | 'registry'>): Works
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
   const applyRegistry = (registry: WorkspaceRegistry, preferredView?: WorkspaceView, preferredActive?: string) => {
+    markWorkspacesLive(registry.workspaces.map((workspace) => workspace.id))
     const ids = new Set(registry.workspaces.map((workspace) => workspace.id))
     const tabView = preferredView ?? readTabView()
     const tabActive = preferredActive ?? readTabActive()
@@ -340,81 +347,83 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
       const survivor = registry.workspaces.find((workspace) => workspace.id !== id)
       if (!survivor) throw new Error('You need at least one workspace.')
 
-      // Stop delayed and in-flight sync before anything is deleted.
-      await cancelWorkspaceSyncOperations(id)
-      if (wasActive) await runWorkspaceLeaveHooks(id)
-
-      const opened = openedStorages.get(id)
-      if (opened) {
-        try {
-          await opened.database.flushDatabaseSave()
-        } catch (error) {
-          console.error('[Workspaces] flush before delete failed', { workspaceId: id, error })
-        }
-      }
-
-      // Disconnect this notebook's own provider bindings. A shared Google
-      // account keeps its grant while another workspace still uses it.
       try {
-        const providers = getWorkspaceProviders(id)
-        const [dropboxState, googleDriveState, activeProvider] = await Promise.all([
-          providers.dropboxState.getDropboxState(),
-          providers.googleDriveState.getGoogleDriveState(),
-          providers.sync.getActiveProviderId(),
-        ])
-        if (dropboxState.connected || activeProvider === 'dropbox') {
-          await providers.sync.disconnectProvider('dropbox')
-        }
-        if (googleDriveState.connected || activeProvider === 'google-drive') {
-          const keepGrant = await isProviderAccountSharedWithOtherWorkspace(id, 'google-drive')
-          await providers.sync.disconnectProvider('google-drive', { keepGrant })
-        }
-      } catch (error) {
-        console.error('[Workspaces] provider disconnect before delete failed', { workspaceId: id, error })
-      }
+        // Stop delayed and in-flight sync before anything is deleted.
+        await cancelWorkspaceSyncOperations(id)
+        if (wasActive) await runWorkspaceLeaveHooks(id)
 
-      const applyRemoved = (remaining: WorkspaceRegistry) => {
-        const remainingIds = new Set(remaining.workspaces.map((workspace) => workspace.id))
-        let nextView = view
-        if (nextView === id || (!remainingIds.has(nextView) && nextView !== 'all')) {
-          nextView = remaining.workspaces[0].id
-        }
-        if (nextView === 'all' && remaining.workspaces.length < 2) {
-          nextView = remaining.workspaces[0].id
-        }
-        let nextActive = activeId
-        if (nextActive === id || !remainingIds.has(nextActive)) {
-          nextActive = nextView !== 'all' ? nextView : remaining.workspaces[0].id
-        }
-        if (nextView !== 'all') nextActive = nextView
-        writeTabView(nextView, nextActive)
-        set({ registry: remaining, view: nextView, activeId: nextActive, switching: false, error: null })
-      }
-
-      if (wasAppSettingsHost) {
-        const { runExclusiveSettingsOperation } = await import('../store/useSettingsStore')
-        await runExclusiveSettingsOperation(async () => {
+        const opened = openedStorages.get(id)
+        if (opened) {
           try {
+            await opened.database.flushDatabaseSave()
+          } catch (error) {
+            console.error('[Workspaces] flush before delete failed', { workspaceId: id, error })
+          }
+        }
+
+        // Disconnect this notebook's own provider bindings. A shared Google
+        // account keeps its grant while another workspace still uses it.
+        try {
+          const providers = getWorkspaceProviders(id)
+          const [dropboxState, googleDriveState, activeProvider] = await Promise.all([
+            providers.dropboxState.getDropboxState(),
+            providers.googleDriveState.getGoogleDriveState(),
+            providers.sync.getActiveProviderId(),
+          ])
+          if (dropboxState.connected || activeProvider === 'dropbox') {
+            await providers.sync.disconnectProvider('dropbox')
+          }
+          if (googleDriveState.connected || activeProvider === 'google-drive') {
+            const keepGrant = await isProviderAccountSharedWithOtherWorkspace(id, 'google-drive')
+            await providers.sync.disconnectProvider('google-drive', { keepGrant })
+          }
+        } catch (error) {
+          console.error('[Workspaces] provider disconnect before delete failed', { workspaceId: id, error })
+        }
+
+        const applyRemoved = (remaining: WorkspaceRegistry) => {
+          const remainingIds = new Set(remaining.workspaces.map((workspace) => workspace.id))
+          let nextView = view
+          if (nextView === id || (!remainingIds.has(nextView) && nextView !== 'all')) {
+            nextView = remaining.workspaces[0].id
+          }
+          if (nextView === 'all' && remaining.workspaces.length < 2) {
+            nextView = remaining.workspaces[0].id
+          }
+          let nextActive = activeId
+          if (nextActive === id || !remainingIds.has(nextActive)) {
+            nextActive = nextView !== 'all' ? nextView : remaining.workspaces[0].id
+          }
+          if (nextView !== 'all') nextActive = nextView
+          writeTabView(nextView, nextActive)
+          set({ registry: remaining, view: nextView, activeId: nextActive, switching: false, error: null })
+        }
+
+        if (wasAppSettingsHost) {
+          const { runExclusiveSettingsOperation } = await import('../store/useSettingsStore')
+          await runExclusiveSettingsOperation(async () => {
             const oldStorage = getWorkspaceStorage(id)
             await oldStorage.database.flushDatabaseSave()
             await copyAppWideSettings(id, survivor.id)
-          } catch (error) {
-            console.error('[Workspaces] settings host transfer failed', { workspaceId: id, error })
-          }
-          const remaining = await removeCustomWorkspaceFromRegistry(id, {
-            settingsHostId: survivor.id,
+            const remaining = await removeCustomWorkspaceFromRegistry(id, {
+              settingsHostId: survivor.id,
+            })
+            // Repoint the store before releasing the settings queue so the next
+            // queued operation reads and writes the surviving host.
+            applyRemoved(remaining)
           })
-          // Repoint the store before releasing the settings queue so the next
-          // queued operation reads and writes the surviving host.
+        } else {
+          const remaining = await removeCustomWorkspaceFromRegistry(id)
           applyRemoved(remaining)
-        })
-      } else {
-        const remaining = await removeCustomWorkspaceFromRegistry(id)
-        applyRemoved(remaining)
+        }
+      } catch (error) {
+        clearWorkspaceDeleting(id)
+        throw error
       }
 
-      // Registry removal happened first: the disposed runtime can no longer
-      // persist or reopen snapshots, journals or backups.
+      // Registry removal happened first: mark deleted so the disposed runtime
+      // can no longer persist or reopen snapshots, journals or backups.
+      markWorkspaceDeleted(id)
       openedStorages.delete(id)
       try {
         await disposeWorkspaceProviders(id)
@@ -451,6 +460,7 @@ const adoptRefreshedRegistry = (registry: WorkspaceRegistry) => {
   if (state.status !== 'ready') return
   if (state.registry && registry.revision < state.registry.revision) return
   if (sameRegistry(state.registry, registry)) return
+  markWorkspacesLive(registry.workspaces.map((workspace) => workspace.id))
   const nextIds = new Set(registry.workspaces.map((workspace) => workspace.id))
   if (state.registry) {
     for (const workspace of state.registry.workspaces) {

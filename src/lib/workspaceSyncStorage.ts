@@ -66,6 +66,7 @@ export const disposeWorkspaceSyncStorage = async (workspaceId: string) => {
   workspaces.delete(workspaceId)
   // Dispose before removing backups, snapshot or journal so no in-flight write
   // can recreate them after deletion.
+  stored?.backups.disposeRollbackBackups()
   disposeWorkspaceDatabaseRuntime(workspaceId)
   try {
     await (stored?.backups ?? createRollbackBackups(workspaceId)).deleteRollbackBackups()

@@ -40,7 +40,7 @@ const ICON_NAMES: Record<WorkspaceIcon, string> = {
   compass: 'Compass',
 }
 
-type RowStatus = { text: string; connected: boolean; localDirty: boolean }
+type RowStatus = { text: string; provider: string | null; connected: boolean; localDirty: boolean }
 
 const formatSyncTime = (timestamp: number | null) => {
   if (!timestamp) return null
@@ -64,6 +64,7 @@ const useRowStatuses = (refreshKey: unknown) => {
       if (!provider) {
         return [workspace.id, {
           text: 'On this device only',
+          provider: null,
           connected: false,
           localDirty: true,
         }] as const
@@ -73,6 +74,7 @@ const useRowStatuses = (refreshKey: unknown) => {
       if (!status.connected) {
         return [workspace.id, {
           text: `${label} · Not connected`,
+          provider,
           connected: false,
           localDirty: status.localDirty,
         }] as const
@@ -80,6 +82,7 @@ const useRowStatuses = (refreshKey: unknown) => {
       const when = formatSyncTime(status.lastSyncAt)
       return [workspace.id, {
         text: when ? `${label} · ${when}` : `${label} · Connected`,
+        provider,
         connected: true,
         localDirty: status.localDirty,
       }] as const
@@ -138,6 +141,7 @@ type WorkspaceEditorProps = {
   onClose: () => void
   isWorkspaceInAgentAccess?: (workspaceKey: string) => boolean
   onBeforeDeleteWorkspace?: (workspace: WorkspaceRecord) => Promise<void>
+  onDeleteWorkspace?: (workspace: WorkspaceRecord, deleteLocal: () => Promise<void>) => Promise<void>
 }
 
 function WorkspaceEditor({
@@ -154,6 +158,7 @@ function WorkspaceEditor({
   onClose,
   isWorkspaceInAgentAccess,
   onBeforeDeleteWorkspace,
+  onDeleteWorkspace,
 }: WorkspaceEditorProps) {
   const navigate = useNavigate()
   const { search, hash } = useLocation()
@@ -189,7 +194,10 @@ function WorkspaceEditor({
   const colorSeqRef = useRef(0)
   const iconSeqRef = useRef(0)
 
-  useEffect(() => () => { mountedRef.current = false }, [])
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
 
   useEffect(() => {
     nameDraftRef.current = nameDraft
@@ -362,7 +370,9 @@ function WorkspaceEditor({
     ? 'Local notes on this device will be removed. Cloud files in Dropbox or Google Drive stay untouched.'
     : status?.connected && status.localDirty
       ? "This workspace has unsynced local changes that can't be recovered. Export it from Data first if you need a copy."
-      : "These notes exist only on this device and can't be recovered. Export it from Data first if you need a copy."
+      : !status || status.provider
+        ? "This workspace may not be fully synced. Local notes on this device will be removed and can't be recovered. Export it from Data first if you need a copy."
+        : "These notes exist only on this device and can't be recovered. Export it from Data first if you need a copy."
 
   const closeDeleteConfirm = () => {
     if (deletePending) return
@@ -377,8 +387,12 @@ function WorkspaceEditor({
       await enqueueWrite(async () => {
         // Always check server-side Agent access before deleting, even when this
         // device's cached view says the workspace is not included.
-        await onBeforeDeleteWorkspace?.(workspace)
-        await deleteWorkspace(workspace.id)
+        if (onDeleteWorkspace) {
+          await onDeleteWorkspace(workspace, () => deleteWorkspace(workspace.id))
+        } else {
+          await onBeforeDeleteWorkspace?.(workspace)
+          await deleteWorkspace(workspace.id)
+        }
       })
       const remaining = useWorkspaceStore.getState().registry?.workspaces ?? []
       if (selectedWorkspaceId === workspace.id && remaining[0]) {
@@ -406,7 +420,7 @@ function WorkspaceEditor({
       )}
 
       <div>
-        <label htmlFor={`${prefix}-name`} className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+        <label htmlFor={`${prefix}-name`} className="text-xs font-semibold uppercase tracking-wide text-slate-600">
           Name
         </label>
         <input
@@ -444,7 +458,7 @@ function WorkspaceEditor({
       </div>
 
       <fieldset aria-busy={colorSaving}>
-        <legend className="text-xs font-semibold uppercase tracking-wide text-slate-500">Color</legend>
+        <legend className="text-xs font-semibold uppercase tracking-wide text-slate-600">Color</legend>
         <div className="mt-1 grid grid-cols-2 gap-1 sm:grid-cols-3">
           {allowedColors.map((color) => (
             <label
@@ -479,7 +493,7 @@ function WorkspaceEditor({
       </fieldset>
 
       <fieldset aria-busy={iconSaving}>
-        <legend className="text-xs font-semibold uppercase tracking-wide text-slate-500">Icon</legend>
+        <legend className="text-xs font-semibold uppercase tracking-wide text-slate-600">Icon</legend>
         <div className="mt-1 grid grid-cols-2 gap-1 sm:grid-cols-4">
           {WORKSPACE_ICONS.map((icon) => (
             <label
@@ -599,6 +613,7 @@ type WorkspacesSectionProps = {
   refreshKey?: string
   isWorkspaceInAgentAccess?: (workspaceKey: string) => boolean
   onBeforeDeleteWorkspace?: (workspace: WorkspaceRecord) => Promise<void>
+  onDeleteWorkspace?: (workspace: WorkspaceRecord, deleteLocal: () => Promise<void>) => Promise<void>
   children?: ReactNode
 }
 
@@ -607,6 +622,7 @@ export default function WorkspacesSection({
   refreshKey = '',
   isWorkspaceInAgentAccess,
   onBeforeDeleteWorkspace,
+  onDeleteWorkspace,
   children,
 }: WorkspacesSectionProps) {
   const { search, hash } = useLocation()
@@ -779,6 +795,7 @@ export default function WorkspacesSection({
                       onDeleted={handleEditorDeleted}
                       isWorkspaceInAgentAccess={isWorkspaceInAgentAccess}
                       onBeforeDeleteWorkspace={onBeforeDeleteWorkspace}
+                      onDeleteWorkspace={onDeleteWorkspace}
                       onClose={() => setExpandedId(null)}
                     />
                   </div>

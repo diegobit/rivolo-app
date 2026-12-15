@@ -946,8 +946,8 @@ export default function Settings() {
     [agentAccess.view, resolvedLegacyWorkspaceKey],
   )
 
-  const beforeDeleteWorkspace = useCallback(
-    async (workspace: { key: string; name: string }) => {
+  const performDeleteWorkspace = useCallback(
+    async (workspace: { key: string; name: string }, deleteLocal: () => Promise<void>) => {
       await agentAccess.runExclusive(async (operations) => {
         await prepareWorkspaceDeleteAgentAccess({
           workspaceKey: workspace.key,
@@ -963,6 +963,7 @@ export default function Settings() {
           disable: operations.disable,
           disableWorkspace: operations.disableWorkspace,
         })
+        await deleteLocal()
       })
     },
     [
@@ -1116,7 +1117,7 @@ export default function Settings() {
             selectedWorkspaceId={selectedWorkspace?.id ?? null}
             refreshKey={`${notebookVersion}:${activeId}:${syncing}:${activeSyncStatus.lastSyncAt ?? ''}:${activeProvider ?? ''}:${workspaceView}`}
             isWorkspaceInAgentAccess={isWorkspaceInAgentAccess}
-            onBeforeDeleteWorkspace={beforeDeleteWorkspace}
+            onDeleteWorkspace={performDeleteWorkspace}
           >
             {notebookSettings}
           </WorkspacesSection>

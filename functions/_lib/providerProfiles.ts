@@ -273,6 +273,34 @@ export class ProviderProfileRepository {
       profile.provider === 'google-drive' ? profile.target.folderId : null
     const googleFileName =
       profile.provider === 'google-drive' ? profile.target.fileName : null
+    const canonicalTargetKey = providerProfileTargetKey(profile)
+
+    // Self-heal any pre-0006 Dropbox profile whose non-Latin uppercase path
+    // could not be folded by SQLite lower() during migration backfill.
+    if (profile.provider === 'dropbox') {
+      const existing = await this.db
+        .prepare(
+          `SELECT profile_id, dropbox_path, target_key
+           FROM mcp_provider_profiles
+           WHERE provider = 'dropbox' AND provider_account_id = ? AND revoked_at IS NULL`,
+        )
+        .bind(profile.providerAccountId)
+        .all<{ profile_id: string; dropbox_path: string | null; target_key: string }>()
+      for (const candidate of existing.results ?? []) {
+        if (
+          candidate.dropbox_path &&
+          candidate.dropbox_path.toLowerCase() === canonicalTargetKey &&
+          candidate.target_key !== canonicalTargetKey
+        ) {
+          await this.db
+            .prepare(
+              `UPDATE mcp_provider_profiles SET target_key = ? WHERE profile_id = ? AND revoked_at IS NULL`,
+            )
+            .bind(canonicalTargetKey, candidate.profile_id)
+            .run()
+        }
+      }
+    }
 
     const row = await this.db
       .prepare(

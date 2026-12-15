@@ -217,4 +217,34 @@ describe('migration 0006', () => {
     expect(count(db, 'mcp_personal_tokens') + count(db, 'mcp_oauth_token_grants')).toBe(0)
     db.close()
   })
+
+  it('folds Latin-1 uppercase Dropbox paths consistently during 0006 backfill', () => {
+    const db = new DatabaseSync(':memory:')
+    db.exec('PRAGMA foreign_keys = ON')
+    apply(db, (name) => name < '0006')
+
+    const existingId = '33333333-3333-4333-8333-333333333333'
+    db.prepare(`
+      INSERT INTO mcp_provider_profiles (
+        profile_id, provider, provider_account_id, dropbox_path, time_zone,
+        encrypted_refresh_token, created_at, updated_at
+      ) VALUES (?, 'dropbox', 'dbid:accent', '/ÉCOLE.md', 'UTC', 'enc', '2026-02-01T00:00:00.000Z', '2026-02-01T00:00:00.000Z')
+    `).run(existingId)
+
+    apply(db, (name) => name >= '0006')
+
+    expect(
+      db.prepare('SELECT target_key FROM mcp_provider_profiles WHERE profile_id = ?').get(existingId),
+    ).toEqual({ target_key: '/école.md' })
+
+    expect(() =>
+      db.prepare(`
+        INSERT INTO mcp_provider_profiles (
+          profile_id, provider, provider_account_id, target_key, dropbox_path, time_zone,
+          encrypted_refresh_token, created_at, updated_at
+        ) VALUES ('44444444-4444-4444-8444-444444444444', 'dropbox', 'dbid:accent', '/école.md', '/école.md', 'UTC', 'enc2', 'now', 'now')
+      `).run(),
+    ).toThrow(/UNIQUE/)
+    db.close()
+  })
 })

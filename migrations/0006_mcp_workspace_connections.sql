@@ -65,7 +65,18 @@ INSERT INTO mcp_provider_profiles_v6 (
 SELECT
   profile_id, provider, provider_account_id,
   CASE provider
-    WHEN 'dropbox' THEN lower(dropbox_path)
+    -- SQLite lower() only folds ASCII A-Z; fold Latin-1 uppercase accented
+    -- characters too so migrated Dropbox paths match JS toLowerCase().
+    WHEN 'dropbox' THEN
+      replace(replace(replace(replace(replace(replace(replace(replace(
+      replace(replace(replace(replace(replace(replace(replace(replace(
+      replace(replace(replace(replace(replace(replace(replace(replace(
+      replace(replace(replace(replace(replace(replace(
+        lower(dropbox_path),
+        'À', 'à'), 'Á', 'á'), 'Â', 'â'), 'Ã', 'ã'), 'Ä', 'ä'), 'Å', 'å'), 'Æ', 'æ'), 'Ç', 'ç'),
+        'È', 'è'), 'É', 'é'), 'Ê', 'ê'), 'Ë', 'ë'), 'Ì', 'ì'), 'Í', 'í'), 'Î', 'î'), 'Ï', 'ï'),
+        'Ð', 'ð'), 'Ñ', 'ñ'), 'Ò', 'ò'), 'Ó', 'ó'), 'Ô', 'ô'), 'Õ', 'õ'), 'Ö', 'ö'), 'Ø', 'ø'),
+        'Ù', 'ù'), 'Ú', 'ú'), 'Û', 'û'), 'Ü', 'ü'), 'Ý', 'ý'), 'Þ', 'þ')
     WHEN 'google-drive' THEN google_file_id
   END,
   provider_email, provider_name,
