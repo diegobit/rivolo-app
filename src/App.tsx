@@ -1,28 +1,29 @@
 import { lazy, Suspense } from 'react'
 import { Navigate, Route, Routes } from 'react-router-dom'
 import AppShell from './components/AppShell'
-import Timeline from './routes/Timeline.tsx'
+import WorkspaceHome from './routes/WorkspaceHome.tsx'
+import WorkspaceUnavailable from './routes/WorkspaceUnavailable.tsx'
 import { useWorkspaceStore } from './lib/workspaceRuntime'
 
 const DropboxCallback = lazy(() => import('./routes/DropboxCallback.tsx'))
 const Privacy = lazy(() => import('./routes/Privacy.tsx'))
 const Settings = lazy(() => import('./routes/Settings.tsx'))
 
-// Each writable notebook gets its own Timeline instance, so editors, undo
-// history and queued saves never cross from one workspace to another.
-function WorkspaceTimeline() {
-  const activeId = useWorkspaceStore((state) => state.activeId)
-  return <Timeline key={activeId} />
+function WorkspaceSettings() {
+  const status = useWorkspaceStore((state) => state.status)
+  if (status === 'loading') return null
+  if (status === 'error') return <WorkspaceUnavailable />
+  return <Settings />
 }
 
 export default function App() {
   return (
     <Routes>
       <Route element={<AppShell />}>
-        <Route path="/" element={<WorkspaceTimeline />} />
+        <Route path="/" element={<WorkspaceHome />} />
         <Route
           path="/settings"
-          element={<Suspense fallback={null}><Settings /></Suspense>}
+          element={<Suspense fallback={null}><WorkspaceSettings /></Suspense>}
         />
         <Route
           path="/privacy"

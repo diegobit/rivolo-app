@@ -3,7 +3,32 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TIMELINE_NEW_CHAT_EVENT } from '../lib/timelineEvents'
+import { useWorkspaceStore } from '../lib/workspaceRuntime'
+import type { WorkspaceRecord } from '../lib/workspaceRegistry'
 import AppShell from './AppShell'
+
+const personalWorkspace: WorkspaceRecord = {
+  id: 'legacy', key: 'personal', name: 'Personal', color: 'blue', icon: 'book', createdAt: 0,
+}
+const workWorkspace: WorkspaceRecord = {
+  id: 'work-id', key: 'work', name: 'Work', color: 'green', icon: 'briefcase', createdAt: 1,
+}
+
+const setWorkspaces = (workspaces: WorkspaceRecord[], overrides: { view?: string; activeId?: string } = {}) => {
+  useWorkspaceStore.setState({
+    status: 'ready',
+    registry: { version: 2, workspaces },
+    view: overrides.view ?? workspaces[0].id,
+    activeId: overrides.activeId ?? overrides.view ?? workspaces[0].id,
+    switching: false,
+    error: null,
+    initialize: vi.fn().mockResolvedValue(undefined),
+    selectView: vi.fn(async (view: string) => {
+      useWorkspaceStore.setState({ view })
+      return true
+    }),
+  })
+}
 
 const stores = vi.hoisted(() => ({
   settings: {
@@ -110,6 +135,7 @@ const getHeaderSlots = () => {
 describe('AppShell attention and stale tab states', () => {
   beforeEach(() => {
     installMatchMedia(false)
+    setWorkspaces([personalWorkspace])
     document.head.innerHTML = '<meta name="theme-color" content="#ffffff" />'
     document.documentElement.removeAttribute('data-theme')
     document.documentElement.removeAttribute('data-theme-preference')
@@ -827,6 +853,7 @@ describe('AppShell launcher mode buttons', () => {
 
   beforeEach(() => {
     installMatchMedia(false)
+    setWorkspaces([personalWorkspace])
     stores.tabSync = { isPrimary: true, databaseStale: false }
     stores.days = { loaded: true, loading: false, days: [{}] }
     stores.settings.dismissedSetupNotices = { ai: true, sync: true }
@@ -1081,5 +1108,136 @@ describe('AppShell launcher mode buttons', () => {
 
     fireEvent.keyDown(window, { key: 'k', metaKey: true })
     expect(stores.ui.setMode).toHaveBeenLastCalledWith('chat')
+  })
+})
+
+describe('AppShell workspace chrome', () => {
+  const renderHome = () => (
+    <MemoryRouter initialEntries={['/']}>
+      <Routes>
+        <Route path="/" element={<AppShell />}>
+          <Route index element={<div>Timeline content</div>} />
+        </Route>
+      </Routes>
+    </MemoryRouter>
+  )
+
+  beforeEach(() => {
+    installMatchMedia(false)
+    stores.tabSync = { isPrimary: true, databaseStale: false }
+    stores.days = { loaded: true, loading: false, days: [{}] }
+    stores.settings.dismissedSetupNotices = { ai: true, sync: true }
+    stores.settings.llmSecrets = { gemini: { apiKey: 'test-key' } }
+    stores.sync.activeProvider = 'google-drive'
+    stores.sync.status.connected = true
+    stores.sync.syncAttention = null
+    stores.ui.mode = 'timeline'
+    stores.ui.chatPanelOpen = false
+    stores.ui.chatMessageCount = 0
+    stores.ui.timelineEmpty = null
+    stores.viewport.isNarrow = false
+    stores.ui.setMode.mockClear()
+    setWorkspaces([personalWorkspace])
+  })
+
+  it('shows plain Rivolo without workspace chrome for one notebook', () => {
+    render(renderHome())
+    expect(screen.getByRole('link', { name: 'Home' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: /^Change workspace/ })).not.toBeInTheDocument()
+    expect(document.querySelector('.workspace-title')).toBeNull()
+    expect(screen.getByRole('banner')).not.toHaveTextContent('×')
+    fireEvent.keyDown(window, { key: 's', ctrlKey: true, shiftKey: true })
+    expect(stores.ui.setMode).toHaveBeenCalledWith('chat')
+  })
+
+  it('shows Rivolo × [badge] on Timeline with two workspaces', () => {
+    setWorkspaces([personalWorkspace, workWorkspace], { view: workWorkspace.id })
+    render(renderHome())
+    const header = screen.getByRole('banner')
+    expect(header).toHaveTextContent('×')
+    expect(header.querySelector('.workspace-title')).not.toBeNull()
+    expect(screen.getByRole('button', { name: 'Change workspace · Work' })).toBeVisible()
+  })
+
+  it('shows the static workspace badge in Settings', () => {
+    setWorkspaces([personalWorkspace, workWorkspace])
+    render(
+      <MemoryRouter initialEntries={['/settings']}>
+        <Routes>
+          <Route path="/" element={<AppShell />}>
+            <Route path="settings" element={<div>Settings content</div>} />
+          </Route>
+        </Routes>
+      </MemoryRouter>,
+    )
+    expect(screen.getByRole('banner')).toHaveTextContent('×')
+    expect(screen.getByRole('img', { name: 'Personal' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: /^Change workspace/ })).not.toBeInTheDocument()
+  })
+
+  it('keeps the mobile header balanced with the workspace trigger and static badge', () => {
+    setWorkspaces([personalWorkspace, workWorkspace])
+    stores.viewport.isNarrow = true
+    stores.ui.mode = 'chat'
+    const view = render(renderHome())
+    const header = screen.getByRole('banner')
+    expect(header).toHaveClass('mobile-shell-gutters')
+    expect(screen.getByRole('button', { name: 'Change workspace · Personal' })).toBeVisible()
+    expect(screen.getByRole('link', { name: 'Home' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Menu' })).toBeVisible()
+    view.unmount()
+
+    render(
+      <MemoryRouter initialEntries={['/settings']}>
+        <Routes>
+          <Route path="/" element={<AppShell />}>
+            <Route path="settings" element={<div>Settings content</div>} />
+          </Route>
+        </Routes>
+      </MemoryRouter>,
+    )
+    const settingsHeader = screen.getByRole('banner')
+    expect(settingsHeader).toHaveClass('mobile-workspace-header', 'mobile-shell-gutters')
+    expect(screen.getByRole('img', { name: 'Personal' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: /^Change workspace/ })).not.toBeInTheDocument()
+  })
+
+  it('prefixes sync attention with the active workspace name only when chrome is visible', async () => {
+    stores.sync.syncAttention = { operation: 'push', message: 'Google Drive changed remotely.', at: 0 }
+    setWorkspaces([personalWorkspace, workWorkspace], { view: workWorkspace.id })
+    const view = render(renderHome())
+    await userEvent.click(screen.getByRole('button', { name: '1 item needs attention' }))
+    expect(screen.getByRole('button', { name: '1 item needs attention' })).toBeVisible()
+    expect(screen.getByText('Work: Google Drive changed remotely.')).toBeVisible()
+    view.unmount()
+
+    setWorkspaces([personalWorkspace])
+    render(renderHome())
+    await userEvent.click(await screen.findByRole('button', { name: '1 item needs attention' }))
+    expect(screen.getByText('Google Drive changed remotely.')).toBeVisible()
+  })
+
+  it('hides the desktop tray on All and keeps a read-only mobile menu', async () => {
+    setWorkspaces([personalWorkspace, workWorkspace], { view: 'all' })
+    const view = render(renderHome())
+    expect(screen.queryByRole('button', { name: 'Chat' })).not.toBeInTheDocument()
+    view.unmount()
+
+    stores.viewport.isNarrow = true
+    stores.ui.mode = 'chat'
+    render(renderHome())
+    expect(screen.getByRole('button', { name: 'Menu' })).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: 'Menu' }))
+    expect(screen.queryByRole('button', { name: 'Clear chat' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Mode' })).not.toBeInTheDocument()
+  })
+
+  it('does not toggle the chat card with Cmd+Shift+S when workspace switching owns it', () => {
+    setWorkspaces([personalWorkspace, workWorkspace])
+    stores.ui.mode = 'chat'
+    vi.spyOn(window.navigator, 'platform', 'get').mockReturnValue('MacIntel')
+    render(renderHome())
+    fireEvent.keyDown(window, { key: 's', metaKey: true, shiftKey: true })
+    expect(stores.ui.setMode).not.toHaveBeenCalled()
   })
 })

@@ -279,6 +279,44 @@ describe('Mobile menu quick actions', () => {
     expect(screen.getByRole('button', { name: 'Push, 2h ago, unsynced edits' })).toBeEnabled()
   })
 
+  it('hides chat, search and sync controls in the read-only All view', () => {
+    useSyncStore.setState({ activeProvider: 'dropbox', status: connectedStatus })
+    render(
+      <MemoryRouter>
+        <MobileMenu
+          databaseStale={false}
+          syncing={false}
+          attentionItems={[
+            {
+              id: 'sync-attention',
+              title: 'Sync needs attention',
+              description: 'Dropbox changed remotely.',
+              settingsSectionId: 'settings-sync',
+            },
+            {
+              id: 'ai',
+              title: "AI assistant isn't set up",
+              description: 'Open a provider and add an API key.',
+              settingsSectionId: 'settings-ai',
+            },
+          ]}
+          onDismissSetupNotice={vi.fn()}
+          onNavigate={vi.fn()}
+          readOnlyView
+        />
+      </MemoryRouter>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Menu' }))
+    const dialog = screen.getByRole('dialog', { name: 'Menu' })
+    expect(within(dialog).queryByRole('group', { name: 'Mode' })).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: 'Clear chat' })).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole('region', { name: /Sync/ })).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole('link', { name: /Sync needs attention/ })).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('link', { name: /AI assistant/ })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Theme: Light' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('link', { name: 'Settings' })).toBeInTheDocument()
+  })
+
   it('opens from the chat composer and shares its badge count with it', () => {
     const { unmount } = render(
       <MemoryRouter>

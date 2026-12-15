@@ -111,6 +111,7 @@ export default function WorkspaceBadge({
     <span
       aria-hidden="true"
       data-tone={color}
+      data-icon={icon}
       data-artwork={artwork ?? undefined}
       className={`workspace-tone workspace-badge grid shrink-0 place-items-center text-[var(--ws-ink)] ${shape}`}
     >

@@ -4,13 +4,14 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import ShortcutsPopover from './ShortcutsPopover'
 
-const renderPopover = (showShortcuts: boolean, onToggle = vi.fn()) => {
+const renderPopover = (showShortcuts: boolean, onToggle = vi.fn(), showWorkspaceShortcut = false) => {
   render(
     <ShortcutsPopover
       shortcutsRef={createRef<HTMLDivElement>()}
       showShortcuts={showShortcuts}
       onToggle={onToggle}
       buttonClassName="test-button"
+      showWorkspaceShortcut={showWorkspaceShortcut}
     />,
   )
   return onToggle
@@ -73,5 +74,32 @@ describe('ShortcutsPopover', () => {
       'Click to complete or reopen; right-click to cancel or reopen.',
     )
     expect(dialog.textContent).not.toMatch(/touch\s*screen/i)
+  })
+
+  it('shows Switch workspace instead of Show/hide chat only when workspace chrome is visible', () => {
+    const view = render(
+      <ShortcutsPopover
+        shortcutsRef={createRef<HTMLDivElement>()}
+        showShortcuts
+        onToggle={vi.fn()}
+        buttonClassName="test-button"
+        showWorkspaceShortcut={false}
+      />,
+    )
+    expect(screen.getByRole('dialog', { name: 'Keyboard shortcuts' })).toHaveTextContent('Show/hide chat')
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('Switch workspace')
+    view.unmount()
+
+    render(
+      <ShortcutsPopover
+        shortcutsRef={createRef<HTMLDivElement>()}
+        showShortcuts
+        onToggle={vi.fn()}
+        buttonClassName="test-button"
+        showWorkspaceShortcut
+      />,
+    )
+    expect(screen.getByRole('dialog', { name: 'Keyboard shortcuts' })).toHaveTextContent('Switch workspace')
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('Show/hide chat')
   })
 })
