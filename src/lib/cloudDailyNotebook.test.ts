@@ -581,6 +581,13 @@ it.each(['dropbox', 'google-drive'] as const)('preserves post-cutover legacy edi
 // The shared engine owns forced replacement and file identity across deletion.
 // Exercise both daily protocols with the real journal and persisted backups.
 describe.each(['dropbox', 'google-drive'] as const)('%s daily recovery', (provider) => {
+  type Call = [input: RequestInfo | URL, init?: RequestInit]
+  const isListing = ([input]: Call) => {
+    const q = new URL(String(input)).searchParams.get('q')
+    return provider === 'dropbox' ? String(input).endsWith('/list_folder')
+      : Boolean(q?.includes('rivoloNotebook') && !q.includes('rivoloDay'))
+  }
+  const isUpload = ([input]: Call) => String(input).includes(provider === 'dropbox' ? '/files/upload' : 'uploadType=')
   const start = async (archive?: string) => {
     const cloud = makeCloud(provider)
     if (archive) cloud.changeOriginal(archive)
@@ -604,6 +611,11 @@ describe.each(['dropbox', 'google-drive'] as const)('%s daily recovery', (provid
     await sync.pullFromSync({ dayIds })
     expect(cloud.fetch).toHaveBeenCalledTimes(2)
     expect((await storage.repository.getDay(ids[0]))?.contentMd).toBe('Before')
+
+    // A few notices go straight to their own files, even after a listing.
+    cloud.fetch.mockClear()
+    await sync.pullFromSync({ dayIds: ids.slice(1, 4) })
+    expect(cloud.fetch.mock.calls.some(isListing)).toBe(false)
 
     cloud.reviseDay(ids[1], day(ids[1], 'Changed'))
     cloud.trashDay(ids[2])
@@ -672,6 +684,101 @@ describe.each(['dropbox', 'google-drive'] as const)('%s daily recovery', (provid
     await sync.pushToSync()
     expect(cloud.current(today)).toContain('New file by Bob')
     expect((await storage.repository.getDay(today))?.contentMd).toBe('New file by Bob')
+  })
+
+  it('keeps days typed or saved while a forced download is still listing the notebook', async () => {
+    const { cloud, sync } = await start()
+    const other = '2026-10-04'
+    const { registerPendingEditorSaves } = await import('./pendingEditorSaves')
+    const unregister = registerPendingEditorSaves(() => [yesterday])
+    cloud.reviseDay(today, day(today, 'Updated cloud'))
+    cloud.reviseDay(yesterday, day(yesterday, 'Must not replace the draft'))
+    let saved = false
+    vi.stubGlobal('fetch', async (...call: Call) => {
+      if (!saved && isListing(call)) {
+        saved = true
+        await storage.repository.saveDay(other, 'New during listing', 'Notebook')
+      }
+      return cloud.fetch(...call)
+    })
+    try {
+      const result = await sync.pullFromSync({ force: true })
+      expect(new Set(result.deferredDayIds)).toEqual(new Set([yesterday, other]))
+    } finally { unregister() }
+    expect((await storage.repository.getDay(yesterday))?.contentMd).toBe('History')
+    expect((await storage.repository.getDay(other))?.contentMd).toBe('New during listing')
+    expect((await storage.repository.getDay(today))?.contentMd).toBe('Updated cloud')
+    expect(await sync.getActiveProviderStatus()).toMatchObject({ offlineReady: false })
+  })
+
+  it('downloads clean days after a failed push without retrying or losing the pending ones', async () => {
+    const { cloud, sync } = await start()
+    const { DailyPushError } = await import('./syncState')
+    const other = '2026-11-16'
+    await storage.repository.saveDay(other, 'Third', 'Notebook')
+    await sync.pushToSync()
+    // Keeping this device's copy of an unedited day is pending work too.
+    cloud.reviseDay(other, day(other, 'Cloud copy not chosen'))
+    const offline = async (...call: Call) => isUpload(call) ? new Response('{}', { status: 503 }) : cloud.fetch(...call)
+    vi.stubGlobal('fetch', offline)
+    await expect(sync.pushToSync(true)).rejects.toBeInstanceOf(DailyPushError)
+    await storage.repository.saveDay(today, 'Still pending', 'Notebook')
+    await expect(sync.pushToSync()).rejects.toBeInstanceOf(DailyPushError)
+
+    cloud.reviseDay(yesterday, day(yesterday, 'Independent update'))
+    const uploads: string[] = []
+    vi.stubGlobal('fetch', async (...call: Call) => {
+      if (isUpload(call)) uploads.push(String(call[0]))
+      return offline(...call)
+    })
+    expect(await sync.pullFromSync({ skipDirty: true })).toMatchObject({ status: 'pulled' })
+    expect(uploads).toEqual([])
+    expect((await storage.repository.getDay(yesterday))?.contentMd).toBe('Independent update')
+    expect((await storage.repository.getDay(today))?.contentMd).toBe('Still pending')
+    expect((await storage.repository.getDay(other))?.contentMd).toBe('Third')
+    expect(await sync.getActiveProviderStatus()).toMatchObject({ localDirty: true, offlineReady: false })
+
+    // A catch-up download that fails itself is still reported.
+    cloud.reviseDay(yesterday, 'No day marker')
+    await expect(sync.pullFromSync({ skipDirty: true })).rejects.toThrow('valid day marker')
+
+    // The pending edit survives a restart and reaches the cloud once it can.
+    storage = await reopenStorage(storage)
+    vi.stubGlobal('fetch', cloud.fetch)
+    await (await import('./sync')).pushToSync()
+    expect(cloud.current(today)).toContain('Still pending')
+  })
+
+  it('writes a plain upload checkpoint once and still stores the revision applied by a merge', async () => {
+    const { cloud, sync } = await start()
+    const putsDuring = async (run: () => Promise<unknown>) => {
+      await storage.db.flushDatabaseSave()
+      const put = vi.spyOn(IDBObjectStore.prototype, 'put')
+      try { await run(); return put.mock.calls.length } finally { put.mockRestore() }
+    }
+    await storage.repository.saveDay(today, 'First\n\nMine', 'Notebook')
+    const plain = await putsDuring(() => sync.pushToSync())
+    // Pending upload, checkpoint and summary. Drive also records its revision race.
+    expect(plain).toBe(provider === 'dropbox' ? 3 : 4)
+
+    await storage.repository.saveDay(today, 'First\n\nMine\n\nMore', 'Notebook')
+    cloud.reviseDay(today, day(today, 'Theirs\n\nFirst\n\nMine'))
+    expect(await putsDuring(() => sync.pushToSync())).toBeGreaterThan(plain)
+    storage = await reopenStorage(storage)
+    expect((await storage.repository.getDay(today))?.contentMd).toBe('Theirs\n\nFirst\n\nMine\n\nMore')
+    const reopened = await import('./sync')
+    expect(await reopened.getActiveProviderStatus()).toMatchObject({ localDirty: false })
+    expect(await reopened.pullFromSync()).toMatchObject({ status: 'noop' })
+  })
+
+  it('does not delete a file that replaced the synced one', async () => {
+    const { cloud, sync } = await start()
+    cloud.trashDay(today)
+    cloud.duplicate(today, day(today, 'Replacement by Bob'))
+    await storage.repository.deleteDay(today)
+    await sync.pushToSync()
+    expect(cloud.current(today)).toContain('Replacement by Bob')
+    expect((await storage.repository.getDay(today))?.contentMd).toBe('Replacement by Bob')
   })
 })
 
