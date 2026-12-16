@@ -5,6 +5,9 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
+import { connect as connectSocket } from 'node:net'
+import { build } from 'esbuild'
+import { Miniflare } from 'miniflare'
 
 // Built UI + actual Pages handlers. Only external provider HTTP is simulated.
 const port = Number(process.env.E2E_PORT ?? 4175)
@@ -38,6 +41,27 @@ const envFor = (db, withOneDrive) => ({
   } : {}),
 })
 const oneDriveFixtures = new Set()
+// Live updates are optional, so only a journey that names its cloud gets them:
+// the real endpoint and events Worker in Cloudflare's local runtime, one per
+// cloud. Their provider requests go to the journey that owns the cloud.
+const liveClouds = new Map()
+const startLiveUpdates = async (cloud) => {
+  const compile = async (contents) => (await build({ stdin: { contents, resolveDir: process.cwd(), loader: 'ts' }, bundle: true, write: false, format: 'esm' })).outputFiles[0].text
+  const [endpoint, rooms] = await Promise.all([
+    compile(`import { onRequestGet, onRequestPost } from './functions/api/sync/daily-events'
+      export default { fetch: (request, env) => (request.method === 'GET' ? onRequestGet : onRequestPost)({ request, env }) }`),
+    compile(`export { DailyEvents, default } from './workers/daily-events'`),
+  ])
+  const { MCP_DB: _database, ...bindings } = envFor(null, true)
+  const runtime = new Miniflare({ port: 0, workers: [
+    { name: 'endpoint', modules: true, script: endpoint, compatibilityDate: '2026-06-21', bindings,
+      durableObjects: { DAILY_EVENTS: { className: 'DailyEvents', scriptName: 'events' } },
+      outboundService: async (request) => fetchCloud(cloud, { method: 'POST', headers: { ...Object.fromEntries(request.headers), 'x-cloud-url': request.url, 'x-cloud-method': request.method }, body: await request.text() }) },
+    { name: 'events', modules: true, script: rooms, compatibilityDate: '2026-06-21', durableObjects: { DAILY_EVENTS: { className: 'DailyEvents', useSQLite: true } } },
+  ] })
+  return { runtime, address: await runtime.ready, down: false, sockets: new Set() }
+}
+const fetchCloud = globalThis.fetch
 const account = { account_id: 'browser-fixture-account', email: 'fixture@example.test', name: { display_name: 'Browser Fixture' } }
 const metadata = { '.tag': 'file', name: 'inbox.md', id: 'fixture-file', path_display: '/rivolo/inbox.md', path_lower: '/rivolo/inbox.md', rev: 'fixture-rev', size: 32 }
 const googleAccount = {
@@ -137,6 +161,7 @@ const routes = new Map([
   ['/api/onedrive/exchange', '/functions/api/onedrive/exchange.ts'],
   ['/api/onedrive/token', '/functions/api/onedrive/token.ts'],
   ['/api/onedrive/disconnect', '/functions/api/onedrive/disconnect.ts'],
+  ['/api/sync/daily-events', '/functions/api/sync/daily-events.ts'],
   ['/api/mcp/status', '/functions/api/mcp/status.ts'],
   ['/api/mcp/disable', '/functions/api/mcp/disable.ts'],
   ['/api/mcp/daily-target', '/functions/api/mcp/daily-target.ts'],
@@ -168,6 +193,11 @@ const handle = async (req, res, next) => {
       const id = randomUUID()
       fixtures.set(id, new SqliteD1())
       if (url.searchParams.has('onedrive')) oneDriveFixtures.add(id)
+      const cloud = url.searchParams.get('cloud')
+      if (cloud) {
+        if (!liveClouds.has(cloud)) liveClouds.set(cloud, startLiveUpdates(cloud))
+        liveClouds.set(id, await liveClouds.get(cloud))
+      }
       return send(Response.json({ ok: true }, { headers: { 'Set-Cookie': `e2e_fixture=${id}; Path=/; HttpOnly; SameSite=Lax` } }), res)
     }
     const id = request.headers.get('Cookie')?.match(/(?:^|;\s*)e2e_fixture=([^;]+)/)?.[1]
@@ -188,6 +218,19 @@ const handle = async (req, res, next) => {
       codes: db.all('SELECT used_at FROM mcp_oauth_authorization_codes'),
       grants: db.all('SELECT scopes, access_revoked_at, refresh_used_at FROM mcp_oauth_token_grants'),
     }), res)
+    const live = liveClouds.get(id)
+    if (url.pathname === '/__fixtures/live' && live) {
+      live.down = url.searchParams.has('down')
+      if (live.down) for (const socket of live.sockets) socket.destroy()
+      return send(Response.json({ ok: true }), res)
+    }
+    if (url.pathname === '/api/sync/daily-events' && live) {
+      if (live.down) return send(Response.json({ code: 'relay_unreachable' }, { status: 503 }), res)
+      const answer = await fetchCloud(new URL(url.pathname, live.address), { method: request.method, headers: request.headers, body: Buffer.concat(chunks) })
+      // Headers of that local HTTP/1 connection do not belong on this one.
+      const headers = new Headers(['Content-Type', 'Retry-After'].flatMap((name) => answer.headers.has(name) ? [[name, answer.headers.get(name)]] : []))
+      return send(new Response(answer.status === 204 ? null : await answer.arrayBuffer(), { status: answer.status, headers }), res)
+    }
     const env = envFor(db, oneDriveFixtures.has(id))
     if (url.pathname === '/mcp') {
       const { default: worker } = await ssr.ssrLoadModule('/mcp/worker.ts')
@@ -212,12 +255,27 @@ const callback = createHttpServer((req, res) => {
 })
 await new Promise(resolve => callback.listen(port + 1, '127.0.0.1', resolve))
 const built = await preview({ preview: { host: '127.0.0.1', port, strictPort: true, https: { key: readFileSync(join(certificateDir, 'key.pem')), cert: readFileSync(join(certificateDir, 'cert.pem')) } }, plugins: [{ name: 'actual-pages-fixture', configurePreviewServer(server) { server.middlewares.use(handle) } }] })
+built.httpServer.on('upgrade', (req, socket, head) => {
+  const live = liveClouds.get(req.headers.cookie?.match(/(?:^|;\s*)e2e_fixture=([^;]+)/)?.[1])
+  socket.on('error', () => {})
+  if (!live || live.down || !req.url.startsWith('/api/sync/daily-events?')) return socket.destroy()
+  const upstream = connectSocket(Number(live.address.port), live.address.hostname, () => {
+    const headers = req.rawHeaders.reduce((lines, value, index) => index % 2 ? `${lines}${value}\r\n` : `${lines}${value}: `, '')
+    upstream.write(`GET ${req.url} HTTP/1.1\r\n${headers}\r\n`)
+    upstream.write(head)
+    socket.pipe(upstream).pipe(socket)
+  })
+  live.sockets.add(socket)
+  upstream.on('error', () => socket.destroy()).on('close', () => socket.destroy())
+  socket.on('close', () => { live.sockets.delete(socket); upstream.destroy() })
+})
 // Service workers reject untrusted TLS certificates even when page navigation accepts
 // them. Secure loopback HTTP exercises the generated worker without bypassing TLS.
 const offline = await preview({ preview: { host: '127.0.0.1', port: port + 2, strictPort: true } })
 console.log(`Built browser fixture ready at ${origin}; callback at ${port + 1}; offline at ${port + 2}`)
 const stop = async () => {
   callback.close()
+  await Promise.all([...new Set(liveClouds.values())].map(async (live) => (await live).runtime.dispose().catch(() => undefined)))
   await Promise.all([built, offline].map(server => new Promise(resolve => server.httpServer.close(resolve))))
   await ssr.close()
   closeTestDatabases()

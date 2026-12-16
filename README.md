@@ -107,7 +107,7 @@ A OneDrive notebook is a folder with one Markdown file per day, arranged by year
 
 Rivolo saves the writer's Microsoft account name and the edit date with each line, in a comment at the end of the day's file. Everyone with access to the folder can see them. Dropbox and Google Drive files do not contain this.
 
-Changes arrive when the app starts, every few minutes while it is open, and when you return to it or reconnect. If the first sync finds different notes for the same day, Rivolo keeps both copies and asks which to use. A single Markdown file cannot be used as a OneDrive notebook, and Rivolo does not change one if you choose it. Agent access does not support OneDrive yet.
+Changes arrive when the app starts, every few minutes while it is open, and when you return to it or reconnect. With [live updates](#live-updates-optional) they also arrive within seconds. If the first sync finds different notes for the same day, Rivolo keeps both copies and asks which to use. A single Markdown file cannot be used as a OneDrive notebook, and Rivolo does not change one if you choose it. Agent access does not support OneDrive yet.
 
 #### Turning OneDrive off
 
@@ -137,6 +137,29 @@ before retrying.
 If hosted Agent access is enabled, Rivolo moves its profile to the daily folder
 after the first sync. If that step is interrupted, choose **Move Agent access to
 daily sync** in Settings. Manual export still produces one Markdown notebook.
+
+### Live updates (optional)
+
+Notebooks that sync by day can tell other open devices which day changed, so an edit appears there within seconds. This needs one extra Cloudflare Worker, `workers/daily-events`. Without it, devices find changes when they start, every few minutes, and when you return to them. Single-file notebooks always sync that way.
+
+The Worker passes on the provider's file ID, the day, its revision and the kind of change. It never receives note text, author names or provider credentials. Before a device can listen, and before each change is passed on, a Pages Function uses that device's provider access token to check that it can open the notebook folder. The token is not stored. A listener has to pass that check again every 10 minutes.
+
+Production and dev use separate Workers with separate data. For each environment, deploy the Worker before its binding. A Pages deployment fails when its binding names a Worker that does not exist:
+
+```bash
+npx wrangler deploy --config workers/daily-events/wrangler.toml --env dev         # then --env production
+```
+
+Then uncomment the matching `DAILY_EVENTS` binding in `wrangler.toml` and deploy Pages. The Function reuses each provider's allowed origins and token encryption key, so there is nothing else to set.
+
+To try it locally, run the Worker and the built app in two terminals:
+
+```bash
+npx wrangler dev --config workers/daily-events/wrangler.toml
+npx wrangler pages dev dist --do DAILY_EVENTS=DailyEvents@rivolo-daily-events-local
+```
+
+To turn live updates off, remove the Pages binding and deploy. Devices go back to checking every few minutes; a device already listening stops within 10 minutes. Changes that were not announced yet stay in each device's database and are announced if live updates return. Delete the Worker only after the binding is gone.
 
 ## Hosted MCP deployment
 
@@ -298,6 +321,7 @@ npm test                 # Fast contracts and real storage/handler integration
 npm run lint
 npm run test:e2e         # Build, then Chromium desktop and mobile WebKit journeys
 npm run test:mcp-runtime # Shipped Worker + migrations in local workerd/D1
+npm run test:events-runtime # Live updates: Pages Function + Worker + browser client in local workerd
 ```
 
 `npm run test:e2e:built` reuses an existing build. Browser fixtures use synthetic

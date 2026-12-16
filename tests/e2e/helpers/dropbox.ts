@@ -6,8 +6,8 @@ export type RemoteArchive = { content: string; rev: string }
 // use actual Pages handlers. Mutable remote content models a new cloud revision.
 export async function connectDropbox(page: Page, remote: RemoteArchive = {
   content: '<!-- day:2024-01-03 -->\nJanuary 3\n---\n\nCloud fixture\n', rev: 'fixture-rev',
-}) {
-  expect((await page.request.post('/__fixtures/new')).ok()).toBe(true)
+}, fixture = '') {
+  expect((await page.request.post(`/__fixtures/new?${fixture}`)).ok()).toBe(true)
   // Simulate only Dropbox's external authorization and provider responses.
   // Session state, callback, code exchange, cookie encryption, and persistence are real.
   await page.context().route('https://www.dropbox.com/oauth2/authorize?**', route => {
