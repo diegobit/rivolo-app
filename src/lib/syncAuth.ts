@@ -1,5 +1,6 @@
 import { connectionHeaders } from './connectionSlot'
 import { createSignInAccountCheck } from './signInAccountCheck'
+import type { SyncProviderId } from './syncState'
 
 type ApiErrorPayload = {
   code?: string
@@ -20,7 +21,7 @@ export type TokenPayload = { accessToken: string; expiresAt: number }
 // One cache per provider and workspace. Replacing the sign-in invalidates
 // outstanding requests, including their account checks and cleanup handlers.
 export const createAccessTokenCache = (
-  provider: 'dropbox' | 'google-drive',
+  provider: SyncProviderId,
   workspaceId: string | undefined,
   account: Parameters<typeof createSignInAccountCheck>[0],
 ) => {

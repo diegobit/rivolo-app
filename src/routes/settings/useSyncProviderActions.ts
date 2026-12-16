@@ -87,11 +87,11 @@ export const useSyncProviderActions = ({
     // Sign-in completes into this notebook, even after a redirect or a
     // change of selection, and into that workspace's own credential.
     const workspaceId = workspaceFor()
-    const { dropboxAuth, googleDriveAuth, sync } = getWorkspaceProviders(workspaceId)
+    const { dropboxAuth, googleDriveAuth, oneDriveAuth, sync } = getWorkspaceProviders(workspaceId)
 
-    if (provider === 'dropbox') {
-      void dropboxAuth.startDropboxAuth().catch((error) => {
-        setStatus(error instanceof Error ? error.message : 'Dropbox connect failed.')
+    if (provider !== 'google-drive') {
+      void (provider === 'dropbox' ? dropboxAuth.startDropboxAuth() : oneDriveAuth.startOneDriveAuth()).catch((error) => {
+        setStatus(error instanceof Error ? error.message : `${label} connect failed.`)
       })
       return
     }
@@ -165,7 +165,13 @@ export const useSyncProviderActions = ({
     const message = error instanceof Error ? error.message : `${label} ${operation} failed.`
     setStatus(message)
     // Attention belongs to the shown notebook; another one reports here.
-    if (daily && !quiet()) recordSyncAttention(operation, message)
+    if (!daily) return
+    if (!quiet()) recordSyncAttention(operation, message)
+    else {
+      // The message may ask for a choice between the copies. Offer both here.
+      setPullRefused(true)
+      setPushBlocked(true)
+    }
   }
 
   const runPull = async (options: { force: boolean; allowUnsafeImport: boolean }) => {

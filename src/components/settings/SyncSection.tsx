@@ -32,6 +32,10 @@ type SyncSectionProps = {
   advanced?: boolean
   daily?: boolean
   openRequest?: number
+  // The providers to offer, for deployments without every sign-in.
+  providers?: readonly SyncProviderId[]
+  // Why the saved target cannot be used, when known.
+  targetMessage?: string | null
   onMigrate?: () => Promise<void>
   onMigrateAgent?: () => Promise<void>
   // Progressive disclosure: each force button renders only while its
@@ -77,6 +81,8 @@ export default function SyncSection({
   advanced = false,
   daily = false,
   openRequest = 0,
+  providers = SYNC_PROVIDER_IDS,
+  targetMessage = null,
   onMigrate,
   onMigrateAgent,
   showForcePull,
@@ -95,9 +101,12 @@ export default function SyncSection({
   const summary = summaries[provider]
   const label = SYNC_PROVIDER_LABELS[provider]
   const isActive = activeProvider === provider
-  const targetLabel = provider === 'dropbox' ? 'Dropbox path' : 'Managed file name'
+  const isOneDrive = provider === 'onedrive'
+  const targetLabel = isOneDrive ? 'OneDrive folder path or sharing link' : provider === 'dropbox' ? 'Dropbox path' : 'Managed file name'
   const targetHint =
-    provider === 'dropbox'
+    isOneDrive
+      ? 'Each day has its own Markdown file in this folder. To share a notebook, enter a link to a folder you can edit.'
+      : provider === 'dropbox'
       ? 'Rivolo reads and writes this Markdown path in Dropbox.'
       : 'Rivolo creates this visible Markdown file in the /rivolo folder in My Drive and tracks it by file ID.'
   const syncControlsDisabled = syncBusy || syncPaused
@@ -174,7 +183,7 @@ export default function SyncSection({
 
   const renderProviderRows = () => (
     <div className="space-y-2">
-      {SYNC_PROVIDER_IDS.map((id) => {
+      {providers.map((id) => {
         const rowSummary = summaries[id]
         const isSelected = id === provider
         const rowLabel = SYNC_PROVIDER_LABELS[id]
@@ -208,7 +217,7 @@ export default function SyncSection({
                 )}
                 {advanced && (
                   <div className="grid gap-2 text-xs text-slate-500 sm:grid-cols-2">
-                    <div className="min-w-0 break-words">{daily ? 'Folder' : 'File'}: {summary.target || '—'}</div>
+                    <div className="min-w-0 break-words">{daily || isOneDrive ? 'Folder' : 'File'}: {summary.target || '—'}</div>
                     <div>Remote version: {summary.remoteVersion}</div>
                     <div>Local changes: {summary.dirty ? 'Not synced' : 'Synced'}</div>
                     <div>Network: {online ? 'Online' : 'Offline'}</div>
@@ -240,7 +249,7 @@ export default function SyncSection({
                       )}
                       {renderArmedButton(
                         'alert-keep-local',
-                        daily ? "Keep this device’s days — replaces matching cloud days" : "Keep this device's notes — replaces the cloud copy",
+                        daily || isOneDrive ? "Keep this device’s days — replaces matching cloud days" : "Keep this device's notes — replaces the cloud copy",
                         'Confirm — replace the cloud copy',
                         () => void onPush(true),
                       )}
@@ -248,6 +257,11 @@ export default function SyncSection({
                   </div>
                 )}
 
+                {isOneDrive && (
+                  <p className="text-xs text-slate-500">
+                    Rivolo saves your Microsoft account name and the edit date with the lines you write. Everyone with access to the folder can see them.
+                  </p>
+                )}
                 {!summary.connected && (
                   <button
                     className={`${buttonPrimary} min-h-11`}
@@ -285,9 +299,9 @@ export default function SyncSection({
 
                 {(advanced || daily) && (
                   <>
-                    <p className="break-words text-xs text-slate-500">{daily ? 'Daily sync is on. Each day has its own Markdown file.' : targetHint}</p>
+                    <p className="break-words text-xs text-slate-500">{daily && !isOneDrive ? 'Daily sync is on. Each day has its own Markdown file.' : targetHint}</p>
 
-                    {!daily && <div>
+                    {(!daily || isOneDrive) && <div>
                       <label
                         htmlFor="sync-target"
                         className="text-xs font-semibold uppercase tracking-wide text-slate-500"
@@ -298,6 +312,8 @@ export default function SyncSection({
                         <input
                           id="sync-target"
                           autoComplete="off"
+                          placeholder={isOneDrive ? '/Rivolo' : undefined}
+                          aria-describedby={targetMessage ? 'sync-target-message' : undefined}
                           className={inputClass}
                           value={targetDraft}
                           disabled={syncPaused || Boolean(agentAccess && !agentAccess.statusKnown)}
@@ -314,6 +330,9 @@ export default function SyncSection({
                             : 'Save'}
                         </button>
                       </div>
+                      {targetMessage && targetMessage !== attention && (
+                        <p id="sync-target-message" className="mt-2 break-words text-xs text-amber-700">{targetMessage}</p>
+                      )}
                     </div>}
 
                     <div className="flex flex-wrap gap-2">
@@ -343,7 +362,7 @@ export default function SyncSection({
                       {showForcePush &&
                         renderArmedButton(
                           'force-push',
-                          daily ? 'Force push (overwrite matching days)' : 'Force push (overwrite remote)',
+                          daily || isOneDrive ? 'Force push (overwrite matching days)' : 'Force push (overwrite remote)',
                           'Confirm force push',
                           () => void onPush(true),
                         )}
@@ -364,7 +383,8 @@ export default function SyncSection({
                   <AgentAccessPanel {...agentAccess} provider={provider} advanced={advanced} />
                 )}
 
-                {summary.connected && (
+                {/* An expired sign-in can still be removed from this notebook. */}
+                {(summary.connected || isOneDrive && isActive) && (
                   <button
                     className={`${buttonDangerQuiet} -ml-3 min-h-11 text-left`}
                     type="button"

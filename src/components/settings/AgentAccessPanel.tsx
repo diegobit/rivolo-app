@@ -118,7 +118,9 @@ export default function AgentAccessPanel({
           </button>
           {!targetReady && (
             <p className="text-xs text-amber-700">
-              Sync this provider once before enabling Agent access.
+              {provider === 'onedrive'
+                ? 'Agent access does not support OneDrive notebooks yet.'
+                : 'Sync this provider once before enabling Agent access.'}
             </p>
           )}
           {view.message && (

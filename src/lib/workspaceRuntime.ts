@@ -37,6 +37,7 @@ import {
 } from './workspaceRegistry'
 import { DEFAULT_GOOGLE_DRIVE_FILE_NAME, DEFAULT_GOOGLE_DRIVE_FOLDER_NAME } from './googleDriveState'
 import { DEFAULT_DROPBOX_PATH } from './dropbox'
+import { DEFAULT_ONEDRIVE_PATH } from './oneDriveGraph'
 import { runWorkspaceLeaveHooks } from './workspaceLeaveHooks'
 import { setWorkspaceSyncGate, type GateCandidate } from './workspaceSyncGate'
 import { emitWorkspaceSyncCompleted } from './workspaceEvents'
@@ -365,13 +366,17 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => {
         // account keeps its grant while another workspace still uses it.
         try {
           const providers = getWorkspaceProviders(id)
-          const [dropboxState, googleDriveState, activeProvider] = await Promise.all([
+          const [dropboxState, googleDriveState, oneDriveState, activeProvider] = await Promise.all([
             providers.dropboxState.getDropboxState(),
             providers.googleDriveState.getGoogleDriveState(),
+            providers.oneDriveState.getOneDriveState(),
             providers.sync.getActiveProviderId(),
           ])
           if (dropboxState.connected || activeProvider === 'dropbox') {
             await providers.sync.disconnectProvider('dropbox')
+          }
+          if (oneDriveState.connected || activeProvider === 'onedrive') {
+            await providers.sync.disconnectProvider('onedrive')
           }
           if (googleDriveState.connected || activeProvider === 'google-drive') {
             const keepGrant = await isProviderAccountSharedWithOtherWorkspace(id, 'google-drive')
@@ -621,6 +626,16 @@ const readNotebookIdentity = async (workspaceId: string, provider: SyncProviderI
       connected: state.connected,
     }
   }
+  if (provider === 'onedrive') {
+    const state = await providers.oneDriveState.getOneDriveState()
+    return {
+      ids: state.folderId ? [state.folderId] : [],
+      ancestors: state.folderAncestors,
+      path: oneDriveNotebookPath(state.filePath),
+      account: state.accountId,
+      connected: state.connected,
+    }
+  }
   // Every Google notebook lives in the shared Rivolo folder, and its daily
   // folder is chosen there by file name. Two files with one name collide even
   // with different IDs, and a daily folder ID is the notebook's channel.
@@ -646,6 +661,13 @@ const dropboxNotebookPaths = (filePath: string) => {
 
 const googleNotebookPath = (fileName: string) =>
   normalizePath(`/${DEFAULT_GOOGLE_DRIVE_FOLDER_NAME}/${fileName.trim() || DEFAULT_GOOGLE_DRIVE_FILE_NAME}`)
+
+// A sharing link or a canonical address names a folder only by exact text. Its
+// verified ID and ancestors decide everything else.
+const oneDriveNotebookPath = (target: string | null) => {
+  const path = target?.trim() || DEFAULT_ONEDRIVE_PATH
+  return path.startsWith('/') && !path.startsWith('/drives/') ? normalizePath(path) : path
+}
 
 // Identical notebooks and nested folders in the same account would let one
 // workspace's sync overwrite the other's notes.
@@ -681,7 +703,7 @@ const workspaceName = (workspaceId: string) => {
 }
 
 const providerTargetLabel = (provider: SyncProviderId) =>
-  provider === 'dropbox' ? 'Dropbox location' : 'Google Drive notebook'
+  provider === 'google-drive' ? 'Google Drive notebook' : `${SYNC_PROVIDER_LABELS[provider]} ${provider === 'dropbox' ? 'location' : 'folder'}`
 
 const conflictMessage = (otherId: string, provider: SyncProviderId) =>
   `${workspaceName(otherId)} already syncs with this ${providerTargetLabel(provider)}. Choose a separate ${provider === 'google-drive' ? 'file name' : 'folder'} for each workspace.`
@@ -697,7 +719,9 @@ export const findNotebookTargetConflict = async (
   const { account } = await readNotebookIdentity(workspaceId, provider)
   const candidate: NotebookIdentity = provider === 'google-drive'
     ? { ids: [], ancestors: [], path: googleNotebookPath(target), account, connected: true }
-    : { ...dropboxNotebookPaths(target), ids: [], ancestors: [], account, connected: true }
+    : provider === 'onedrive'
+      ? { ids: [], ancestors: [], path: oneDriveNotebookPath(target), account, connected: true }
+      : { ...dropboxNotebookPaths(target), ids: [], ancestors: [], account, connected: true }
   for (const otherId of await otherWorkspaceIds(workspaceId)) {
     if ((await getWorkspaceProviders(otherId).sync.getActiveProviderId()) !== provider) continue
     if (overlaps(candidate, await readNotebookIdentity(otherId, provider))) {

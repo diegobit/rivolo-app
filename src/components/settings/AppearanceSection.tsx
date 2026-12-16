@@ -23,6 +23,8 @@ type AppearanceSectionProps = {
   themePreference: ThemePreference
   wallpaper: 'none' | 'thoughts-light' | 'thoughts-high'
   autocorrection: boolean
+  // Omitted when no notebook records line authors.
+  lineAuthors?: boolean
   animations: boolean
   fontPreset: FontPreset | 'custom'
   titleFont: TitleFont
@@ -31,6 +33,7 @@ type AppearanceSectionProps = {
   onThemePreferenceChange: (value: ThemePreference) => void
   onWallpaperChange: (value: 'none' | 'thoughts-light' | 'thoughts-high') => void
   onAutocorrectionChange: (enabled: boolean) => void
+  onLineAuthorsChange?: (enabled: boolean) => void
   onAnimationsChange: (enabled: boolean) => void
   onFontPresetChange: (preset: FontPreset) => void
   onTitleFontChange: (titleFont: TitleFont) => void
@@ -45,6 +48,7 @@ export default function AppearanceSection({
   themePreference,
   wallpaper,
   autocorrection,
+  lineAuthors,
   animations,
   fontPreset,
   bodyFontChoice,
@@ -52,6 +56,7 @@ export default function AppearanceSection({
   onThemePreferenceChange,
   onWallpaperChange,
   onAutocorrectionChange,
+  onLineAuthorsChange,
   onAnimationsChange,
   onFontPresetChange,
   onBodyFontChoiceChange,
@@ -219,6 +224,9 @@ export default function AppearanceSection({
             label="Autocorrection"
             onChange={onAutocorrectionChange}
           />
+          {lineAuthors !== undefined && onLineAuthorsChange && (
+            <SettingsToggle checked={lineAuthors} label="Line authors in OneDrive notebooks" onChange={onLineAuthorsChange} />
+          )}
           {advanced && <SettingsToggle checked={animations} label="Animations" onChange={onAnimationsChange} />}
         </div>
       </div>

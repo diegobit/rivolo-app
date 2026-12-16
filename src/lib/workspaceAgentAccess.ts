@@ -110,6 +110,25 @@ export const loadWorkspaceAgentCandidate = async (
     }
   }
 
+  if (provider === 'onedrive') {
+    const state = await providers.oneDriveState.getOneDriveState()
+    return {
+      ...base,
+      provider,
+      connected: state.connected,
+      accountId: state.accountId,
+      accountLabel: formatAccount(state.accountEmail, state.accountName),
+      targetLabel: state.filePath,
+      daily: true,
+      dailyFolderId: null,
+      offlineReady: Boolean(status.offlineReady),
+      localDirty: Boolean(status.localDirty),
+      enableTarget: null,
+      ready: false,
+      notReadyReason: 'Agent access does not support OneDrive notebooks yet.',
+    }
+  }
+
   const state = await providers.googleDriveState.getGoogleDriveState()
   const savedName = state.fileName?.trim() || DEFAULT_GOOGLE_DRIVE_FILE_NAME
   const daily = Boolean(status.daily)

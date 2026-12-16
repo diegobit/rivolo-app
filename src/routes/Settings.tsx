@@ -61,7 +61,13 @@ import { useDaysStore } from '../store/useDaysStore'
 import { updateDropboxTarget, useDropboxStore } from '../store/useDropboxStore'
 import { updateGoogleDriveTarget, useGoogleDriveStore } from '../store/useGoogleDriveStore'
 import { useSettingsStore } from '../store/useSettingsStore'
+import { updateOneDriveTarget, useOneDriveStore } from '../store/useOneDriveStore'
 import { useSyncStore } from '../store/useSyncStore'
+import { useShowAuthors } from '../components/timeline/useDayAttribution'
+import { useOneDriveWorkspaces } from '../store/useOneDriveWorkspaces'
+import { useOneDriveAvailable } from './settings/useOneDriveAvailable'
+import { DEFAULT_ONEDRIVE_PATH, validateOneDriveTarget } from '../lib/oneDriveGraph'
+import { SYNC_PROVIDER_IDS } from '../lib/syncState'
 
 const formatSyncTime = (timestamp: number | null) => {
   if (!timestamp) return 'Never'
@@ -198,7 +204,10 @@ function LoadedNotebookSettings({
   refresh,
 }: NotebookSettingsProps & { notebook: NotebookSyncView; refresh: () => Promise<void> }) {
   const location = useLocation()
-  const { dropbox, googleDrive, activeProvider, status: activeSyncStatus } = notebook
+  const { dropbox, googleDrive, oneDrive, activeProvider, status: activeSyncStatus } = notebook
+  // Kept for a notebook that already uses OneDrive, so it can be disconnected.
+  const oneDriveAvailable = useOneDriveAvailable(online)
+  const showOneDrive = oneDriveAvailable || oneDrive.hasAuth || activeProvider === 'onedrive'
   const workspaceRegistry = useWorkspaceStore((state) => state.registry)
   const [running, setRunning] = useState(false)
   // Only the shown notebook drives the Timeline's sync indicator and
@@ -213,6 +222,7 @@ function LoadedNotebookSettings({
   const [syncStatus, setSyncStatus] = useState<string | null>(null)
   const [dropboxPathDraft, setDropboxPathDraft] = useState<string | null>(null)
   const [googleDriveFileNameDraft, setGoogleDriveFileNameDraft] = useState<string | null>(null)
+  const [oneDriveTargetDraft, setOneDriveTargetDraft] = useState<string | null>(null)
 
   const { provider: selectedSyncProvider, selectProvider: setSyncProviderDraft, openRequest: syncOpenRequest } =
     useSyncPanelNavigation(activeProvider, true, 'dropbox')
@@ -223,6 +233,9 @@ function LoadedNotebookSettings({
   const savedGoogleDriveFileName = googleDrive.fileName || DEFAULT_GOOGLE_DRIVE_FILE_NAME
   const googleFileName = googleDriveFileNameDraft ?? savedGoogleDriveFileName
   const isGoogleFileNameDirty = googleFileName.trim() !== savedGoogleDriveFileName
+
+  const savedOneDriveTarget = oneDrive.filePath || DEFAULT_ONEDRIVE_PATH
+  const oneDriveTarget = oneDriveTargetDraft ?? savedOneDriveTarget
 
   useEffect(() => {
     if (selectedSyncProvider !== 'google-drive') return
@@ -250,9 +263,22 @@ function LoadedNotebookSettings({
     target: activeProvider === 'google-drive' && activeSyncStatus.daily ? activeSyncStatus.targetName ?? getGoogleDrivePath(savedGoogleDriveFileName) : getGoogleDrivePath(savedGoogleDriveFileName),
   }
 
-  const selectedSummary = selectedSyncProvider === 'dropbox' ? dropboxSummary : googleDriveSummary
-  const selectedTarget = selectedSyncProvider === 'dropbox' ? dropboxPath : googleFileName
-  const selectedTargetDirty = selectedSyncProvider === 'dropbox' ? isDropboxPathDirty : isGoogleFileNameDirty
+  const oneDriveSummary = {
+    connected: oneDrive.hasAuth,
+    lastSync: formatSyncTime(oneDrive.lastSyncAt),
+    remoteVersion: '—',
+    dirty: oneDrive.localDirty,
+    account: accountLabel(oneDrive.accountName, oneDrive.accountEmail),
+    target: savedOneDriveTarget,
+  }
+
+  const summaries = { dropbox: dropboxSummary, 'google-drive': googleDriveSummary, onedrive: oneDriveSummary }
+  const selectedSummary = summaries[selectedSyncProvider]
+  const { value: selectedTarget, dirty: selectedTargetDirty, setDraft: setTargetDraft } = {
+    dropbox: { value: dropboxPath, dirty: isDropboxPathDirty, setDraft: setDropboxPathDraft },
+    'google-drive': { value: googleFileName, dirty: isGoogleFileNameDirty, setDraft: setGoogleDriveFileNameDraft },
+    onedrive: { value: oneDriveTarget, dirty: oneDriveTarget.trim() !== savedOneDriveTarget, setDraft: setOneDriveTargetDraft },
+  }[selectedSyncProvider]
 
   const activeMember = useMemo(() => {
     if (agentAccess.view.state !== 'enabled') return null
@@ -360,6 +386,15 @@ function LoadedNotebookSettings({
         return
       }
       setDropboxPathDraft(null)
+    } else if (selectedSyncProvider === 'onedrive') {
+      const nextTarget = validateOneDriveTarget(oneDriveTarget)
+      const conflict = await findNotebookTargetConflict('onedrive', nextTarget, settingsWorkspaceId)
+      if (conflict) {
+        setSyncStatus(conflict)
+        return
+      }
+      await runSyncTargetChange(() => updateOneDriveTarget(settingsWorkspaceId, nextTarget))
+      setOneDriveTargetDraft(null)
     } else {
       const nextFileName = googleFileName.trim() || DEFAULT_GOOGLE_DRIVE_FILE_NAME
       if (nextFileName.includes('/') || !nextFileName.toLowerCase().endsWith('.md')) {
@@ -429,7 +464,7 @@ function LoadedNotebookSettings({
 
   const finishAgentUpgrade = async () => {
     const { activeProvider: active, status } = await readNotebookSyncView(settingsWorkspaceId)
-    if (!active || active !== selectedSyncProvider ||
+    if (!active || active === 'onedrive' || active !== selectedSyncProvider ||
       !status.daily || !status.notebookChannel) return
     if (status.localDirty || !status.offlineReady) throw new Error('Finish syncing your days before moving Agent access.')
     await moveAgentAccessToDailyNotebook({
@@ -536,10 +571,9 @@ function LoadedNotebookSettings({
         <SyncSection
           activeProvider={activeProvider}
           provider={selectedSyncProvider}
-          summaries={{
-            dropbox: dropboxSummary,
-            'google-drive': googleDriveSummary,
-          }}
+          summaries={summaries}
+          providers={SYNC_PROVIDER_IDS.filter((id) => id !== 'onedrive' || showOneDrive)}
+          targetMessage={selectedSyncProvider === 'onedrive' ? oneDrive.targetMessage : null}
           online={online}
           syncPaused={!tabSync.isPrimary}
           attention={selectedAttention?.message ?? null}
@@ -562,10 +596,7 @@ function LoadedNotebookSettings({
           onConnect={handleConnect}
           onDisconnect={handleDisconnectWithAgentSafety}
           onActivate={handleActivateWithAgentSafety}
-          onTargetChange={(value) => {
-            if (selectedSyncProvider === 'dropbox') setDropboxPathDraft(value)
-            else setGoogleDriveFileNameDraft(value)
-          }}
+          onTargetChange={setTargetDraft}
           onSaveTarget={whileRunning(async () => {
             try {
               await handleSaveSyncTarget()
@@ -581,7 +612,8 @@ function LoadedNotebookSettings({
             busy: agentAccess.busy,
             online,
             targetReady:
-              selectedSyncProvider === 'dropbox'
+              selectedSyncProvider === 'onedrive' ? false
+                : selectedSyncProvider === 'dropbox'
                 ? Boolean(savedDropboxPath.trim())
                 : Boolean(googleDrive.fileId || activeSyncStatus.daily && activeSyncStatus.notebookChannel),
             statusKnown: agentAccess.statusKnown,
@@ -612,7 +644,7 @@ function NotebookDataSettings({ workspaceId: settingsWorkspaceId, workspaceName,
 }) {
   const [importStatus, setImportStatus] = useState<string | null>(null)
   const loadTimeline = useDaysStore((state) => state.loadTimeline)
-  const { dropbox, googleDrive, activeProvider, status: activeSyncStatus } = notebook
+  const { dropbox, googleDrive, oneDrive, activeProvider, status: activeSyncStatus } = notebook
   const savedDropboxPath = dropbox.filePath || DEFAULT_DROPBOX_PATH
   const savedGoogleDriveFileName = googleDrive.fileName || DEFAULT_GOOGLE_DRIVE_FILE_NAME
   const cloudHistory: CloudVersionHistory | null =
@@ -630,7 +662,9 @@ function NotebookDataSettings({ workspaceId: settingsWorkspaceId, workspaceName,
               ? `https://drive.google.com/drive/folders/${googleDrive.folderId}`
               : 'https://drive.google.com/drive/my-drive',
           }
-        : null
+        : activeProvider === 'onedrive' && oneDrive.hasAuth
+          ? { provider: 'onedrive' }
+          : null
 
   // The Timeline reloads only when it shows the notebook that changed.
   const reloadShownTimeline = async () => {
@@ -662,7 +696,7 @@ function NotebookDataSettings({ workspaceId: settingsWorkspaceId, workspaceName,
   }
 
   const exportFileName =
-    activeSyncStatus.targetName?.startsWith('https://')
+    activeProvider === 'onedrive'
       ? 'rivolo-notes.md'
       : (activeSyncStatus.targetName || savedDropboxPath).split('/').pop() || 'inbox.md'
 
@@ -710,7 +744,8 @@ function AssistantAgentAccess({ workspaceId, workspaceKey, workspaceName, online
   const provider = view.activeProvider ?? 'dropbox'
   const savedDropboxPath = view.dropbox.filePath || DEFAULT_DROPBOX_PATH
   const connected = provider === 'dropbox' ? view.dropbox.hasAuth : view.googleDrive.connected
-  const targetReady = connected && (provider === 'dropbox'
+  // Agents cannot open OneDrive notebooks yet.
+  const targetReady = provider !== 'onedrive' && connected && (provider === 'dropbox'
     ? Boolean(savedDropboxPath.trim())
     : Boolean(view.googleDrive.fileId || view.status.daily && view.status.notebookChannel))
 
@@ -736,7 +771,7 @@ function AssistantAgentAccess({ workspaceId, workspaceKey, workspaceName, online
           { provider: 'dropbox', path: savedDropboxPath, dailyFolderId },
           workspaceId,
         )
-      : googleFile
+      : provider === 'google-drive' && googleFile
         ? await agentAccess.enable(
             { provider: 'google-drive', fileId: googleFile, dailyFolderId },
             workspaceId,
@@ -828,6 +863,7 @@ export default function Settings() {
   const activeSyncStatus = useSyncStore((state) => state.status)
   const loadDropboxState = useDropboxStore((state) => state.loadState)
   const loadGoogleDriveState = useGoogleDriveStore((state) => state.loadState)
+  const loadOneDriveState = useOneDriveStore((state) => state.loadState)
 
   useEffect(() => {
     window.scrollTo(0, 0)
@@ -840,9 +876,10 @@ export default function Settings() {
       loadSettings(),
       loadDropboxState(),
       loadGoogleDriveState(),
+      loadOneDriveState(),
       loadSyncState(),
     ]).finally(() => setInitialLoadDone(true))
-  }, [loadDropboxState, loadGoogleDriveState, loadSettings, loadSyncState])
+  }, [loadDropboxState, loadGoogleDriveState, loadOneDriveState, loadSettings, loadSyncState])
 
   // A notebook the Timeline does not show syncs quietly; its progress still
   // refreshes the workspace rows.
@@ -1055,7 +1092,7 @@ export default function Settings() {
 
   const handleMigrateWorkspaceAgentDaily = async (workspaceKey: string) => {
     const candidate = workspaceCandidates?.find((item) => item.workspaceKey === workspaceKey)
-    if (!candidate || !candidate.provider || !candidate.dailyFolderId) return
+    if (!candidate || !candidate.provider || candidate.provider === 'onedrive' || !candidate.dailyFolderId) return
     if (candidate.localDirty || !candidate.offlineReady) {
       setAgentActionStatus(
         `Finish syncing ${candidate.label} before moving Agent access to daily sync.`,
@@ -1227,6 +1264,7 @@ function LlmSettings() {
 function AppearanceSettings() {
   const updateThemePreference = useSettingsStore((state) => state.updateThemePreference)
   const updateWallpaper = useSettingsStore((state) => state.updateWallpaper)
+  const updateLineAuthors = useSettingsStore((state) => state.updateLineAuthors)
   const updateAutocorrection = useSettingsStore((state) => state.updateAutocorrection)
   const updateAnimations = useSettingsStore((state) => state.updateAnimations)
   const updateFontPreset = useSettingsStore((state) => state.updateFontPreset)
@@ -1235,6 +1273,8 @@ function AppearanceSettings() {
   const themePreference = useSettingsStore((state) => state.themePreference)
   const wallpaper = useSettingsStore((state) => state.wallpaper)
   const autocorrection = useSettingsStore((state) => state.autocorrection)
+  const showAuthors = useShowAuthors()
+  const recordsAuthors = useOneDriveWorkspaces().length > 0
   const animations = useSettingsStore((state) => state.animations)
   const fontPreference = useSettingsStore((state) => state.fontPreference)
   const bodyFont = useSettingsStore((state) => state.bodyFont)
@@ -1249,6 +1289,10 @@ function AppearanceSettings() {
       themePreference={themePreference}
       wallpaper={wallpaper}
       autocorrection={autocorrection}
+      lineAuthors={recordsAuthors ? showAuthors : undefined}
+      onLineAuthorsChange={(enabled) => {
+        void updateLineAuthors(enabled)
+      }}
       animations={animations}
       fontPreset={fontPreset}
       titleFont={titleFont}
