@@ -1,22 +1,22 @@
 import { redirectToProviderSignIn } from './providerSignInRedirect'
 import { getDropboxState, updateDropboxState } from './dropboxState'
-import { createAuthorizedFetch, parseApiError } from './syncAuth'
+import { createAccessTokenCache, createAuthorizedFetch, parseApiError, type TokenPayload } from './syncAuth'
+import { lazy } from './lazy'
+import { LEGACY_WORKSPACE_ID } from './workspaceIds'
+import { connectionHeaders } from './connectionSlot'
+import { isWorkspaceRegistered } from './workspaceRegistry'
 
 const DROPBOX_AUTH = 'https://www.dropbox.com/oauth2/authorize'
 const DROPBOX_API = 'https://api.dropboxapi.com/2'
 const DROPBOX_SCOPE = 'files.content.read files.content.write files.metadata.read account_info.read'
 const DROPBOX_OAUTH_STORAGE = 'dropbox.oauth'
-const ACCESS_TOKEN_REFRESH_BUFFER = 60_000
-
-type TokenPayload = {
-  accessToken: string
-  expiresAt: number
-}
 
 type DropboxOAuthSession = {
   codeVerifier: string
   state: string
   createdAt: number
+  // The workspace that started sign-in. The callback completes into it.
+  workspaceId?: string
 }
 
 type DropboxAccount = {
@@ -26,8 +26,6 @@ type DropboxAccount = {
     display_name: string
   }
 }
-
-let memoryToken: TokenPayload | null = null
 
 const encoder = new TextEncoder()
 
@@ -80,6 +78,10 @@ const clearOAuthSession = () => {
   sessionStorage.removeItem(DROPBOX_OAUTH_STORAGE)
 }
 
+export const cancelPendingDropboxAuth = () => {
+  clearOAuthSession()
+}
+
 const fetchDropboxAccount = async (accessToken: string) => {
   const response = await fetch(`${DROPBOX_API}/users/get_current_account`, {
     method: 'POST',
@@ -91,12 +93,12 @@ const fetchDropboxAccount = async (accessToken: string) => {
   return (await response.json()) as DropboxAccount
 }
 
-export const startDropboxAuth = async () => {
+const startAuth = async (workspaceId?: string) => {
   const clientId = await getDropboxClientId()
   const codeVerifier = createCodeVerifier()
   const codeChallenge = await createCodeChallenge(codeVerifier)
   const state = createRandomToken()
-  saveOAuthSession({ codeVerifier, state, createdAt: Date.now() })
+  saveOAuthSession({ codeVerifier, state, createdAt: Date.now(), ...(workspaceId ? { workspaceId } : {}) })
 
   const params = new URLSearchParams({
     response_type: 'code',
@@ -112,13 +114,14 @@ export const startDropboxAuth = async () => {
   await redirectToProviderSignIn(`${DROPBOX_AUTH}?${params.toString()}`)
 }
 
-const exchangeAuthorizationCode = async (code: string, codeVerifier: string) => {
+const exchangeAuthorizationCode = async (code: string, codeVerifier: string, workspaceId?: string) => {
   const response = await fetch('/api/dropbox/exchange', {
     method: 'POST',
     credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       'X-Requested-With': 'XmlHttpRequest',
+      ...connectionHeaders(workspaceId),
     },
     body: JSON.stringify({ code, codeVerifier }),
   })
@@ -127,78 +130,104 @@ const exchangeAuthorizationCode = async (code: string, codeVerifier: string) => 
   if (typeof token.accountId !== 'string' || !token.accountId.trim()) {
     throw new Error('Dropbox did not return an account ID. Please reconnect.')
   }
-  memoryToken = token
   return token
 }
 
-export const completeDropboxAuth = async (code: string, returnedState: string | null) => {
-  const oauthSession = loadOAuthSession()
-  if (!oauthSession) {
-    throw new Error('Dropbox login expired. Please try again.')
-  }
-  if (returnedState !== oauthSession.state) {
-    throw new Error('Dropbox auth state mismatch.')
-  }
-  clearOAuthSession()
+// The workspace that started the sign-in waiting for this tab's callback.
+export const getPendingDropboxAuthWorkspaceId = () => loadOAuthSession()?.workspaceId ?? LEGACY_WORKSPACE_ID
 
-  const token = await exchangeAuthorizationCode(code, oauthSession.codeVerifier)
-  await updateDropboxState({
-    connected: true,
-    accountId: token.accountId,
-    accountEmail: null,
-    accountName: null,
-  })
-
-  // Only display labels depend on the optional profile lookup.
-  const account = await fetchDropboxAccount(token.accessToken).catch(() => null)
-  if (account?.account_id === token.accountId) {
-    await updateDropboxState({
-      accountEmail: account.email,
-      accountName: account.name?.display_name ?? null,
-    })
-  }
+export type DropboxAuthState = {
+  getDropboxState: typeof getDropboxState
+  updateDropboxState: typeof updateDropboxState
 }
 
-export const getDropboxAccessToken = async (forceRefresh = false) => {
-  if (
-    !forceRefresh &&
-    memoryToken &&
-    Date.now() < memoryToken.expiresAt - ACCESS_TOKEN_REFRESH_BUFFER
-  ) {
-    return memoryToken.accessToken
-  }
+// StrictMode replays the callback effect; both runs share one exchange.
+let completion: { code: string; state: string | null; promise: Promise<string | null> } | null = null
 
-  const response = await fetch('/api/dropbox/token', {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'X-Requested-With': 'XmlHttpRequest' },
+// Each workspace has its own Dropbox sign-in, so its own access token cache.
+export const createDropboxAuth = ({ getDropboxState, updateDropboxState }: DropboxAuthState, workspaceId?: string) => {
+  const { getAccessToken: getDropboxAccessToken, setToken } = createAccessTokenCache('dropbox', workspaceId, {
+    label: 'Dropbox',
+    recordedAccount: async () => (await getDropboxState()).accountId,
+    accountOf: async (accessToken) => (await fetchDropboxAccount(accessToken)).account_id,
+    disconnect: () => updateDropboxState({ connected: false }),
   })
-  if (!response.ok) {
-    if (response.status === 401) {
-      memoryToken = null
-      await updateDropboxState({ connected: false })
+
+  // Resolves with the verified Dropbox account, or null when it could not be read.
+  const completeAuth = async (code: string, returnedState: string | null): Promise<string | null> => {
+    const oauthSession = loadOAuthSession()
+    if (!oauthSession) {
+      throw new Error('Dropbox login expired. Please try again.')
     }
-    throw await parseApiError(response, 'Dropbox authorization failed.')
+    if (returnedState !== oauthSession.state) {
+      throw new Error('Dropbox auth state mismatch.')
+    }
+    clearOAuthSession()
+
+    const targetWorkspaceId = workspaceId ?? LEGACY_WORKSPACE_ID
+    if (!(await isWorkspaceRegistered(targetWorkspaceId))) {
+      throw new Error('This workspace was deleted. Dropbox was not connected.')
+    }
+    const token = await exchangeAuthorizationCode(code, oauthSession.codeVerifier, workspaceId)
+    if (!(await isWorkspaceRegistered(targetWorkspaceId))) {
+      throw new Error('This workspace was deleted. Dropbox was not connected.')
+    }
+    setToken(token)
+    // A new credential may belong to another account than the last one.
+    await updateDropboxState({
+      connected: true,
+      accountId: token.accountId,
+      accountEmail: null,
+      accountName: null,
+    })
+    // Only display labels depend on the optional profile lookup.
+    const account = await fetchDropboxAccount(token.accessToken).catch(() => null)
+    if (account?.account_id === token.accountId) {
+      await updateDropboxState({
+        accountEmail: account.email,
+        accountName: account.name?.display_name ?? null,
+      })
+    }
+    return token.accountId
   }
-  memoryToken = (await response.json()) as TokenPayload
-  return memoryToken.accessToken
-}
 
-export const authorizedDropboxFetch = createAuthorizedFetch(getDropboxAccessToken)
+  const completeDropboxAuth = (code: string, returnedState: string | null) => {
+    if (completion?.code === code && completion.state === returnedState) return completion.promise
+    const promise = completeAuth(code, returnedState)
+    completion = { code, state: returnedState, promise }
+    return promise
+  }
 
-export const disconnectDropboxAuth = async () => {
-  try {
-    await fetch('/api/dropbox/disconnect', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'X-Requested-With': 'XmlHttpRequest' },
-    }).catch(() => undefined)
-  } finally {
-    memoryToken = null
+  const disconnectDropboxAuth = async () => {
+    try {
+      await fetch('/api/dropbox/disconnect', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'X-Requested-With': 'XmlHttpRequest', ...connectionHeaders(workspaceId) },
+      }).catch(() => undefined)
+    } finally {
+      setToken(null)
+    }
+  }
+
+  const isDropboxConnected = async () => {
+    const state = await getDropboxState()
+    return state.connected
+  }
+
+  return {
+    startDropboxAuth: () => startAuth(workspaceId),
+    completeDropboxAuth,
+    getDropboxAccessToken,
+    authorizedDropboxFetch: createAuthorizedFetch(getDropboxAccessToken),
+    disconnectDropboxAuth,
+    isDropboxConnected,
   }
 }
 
-export const isDropboxConnected = async () => {
-  const state = await getDropboxState()
-  return state.connected
-}
+export const {
+  startDropboxAuth, completeDropboxAuth, getDropboxAccessToken, authorizedDropboxFetch, isDropboxConnected, disconnectDropboxAuth,
+} = createDropboxAuth({
+  getDropboxState: lazy(() => getDropboxState),
+  updateDropboxState: lazy(() => updateDropboxState),
+})

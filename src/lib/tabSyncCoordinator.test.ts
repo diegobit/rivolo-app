@@ -84,6 +84,20 @@ describe('tab sync coordinator', () => {
     expect(other.claimPrimaryTab()).toBe(true)
   })
 
+  it('spots a stale workspace before delivery of the storage event', async () => {
+    const tabA = await loadTab('tab-a')
+    const tabB = await loadTab('tab-b')
+    const owner = tabA.createDatabaseRevisionScope('team')
+    owner.broadcastDatabasePersisted()
+    const reader = tabB.createDatabaseRevisionScope('team')
+    reader.beginDatabaseSnapshotLoad()
+    expect(() => tabB.assertCurrentSyncSnapshots()).not.toThrow()
+
+    owner.broadcastDatabasePersisted()
+    expect(tabB.getTabSyncSnapshot().databaseStale).toBe(false)
+    expect(() => tabB.assertCurrentSyncSnapshots()).toThrow(tabB.DATABASE_STALE_RELOAD_MESSAGE)
+  })
+
   it('marks a loaded snapshot stale when another tab persists', async () => {
     const tabA = await loadTab('tab-a')
     tabA.beginDatabaseSnapshotLoad()
@@ -105,4 +119,61 @@ describe('tab sync coordinator', () => {
     expect(tabB.getTabSyncSnapshot().databaseStale).toBe(true)
     expect(() => tabB.assertDatabaseWritable()).toThrow(tabB.DATABASE_STALE_RELOAD_MESSAGE)
   })
+})
+
+it('keeps a workspace revision separate from the legacy notebook and marks the tab stale', async () => {
+  vi.stubGlobal('BroadcastChannel', undefined)
+  try {
+    const tabA = await loadTab('workspace-tab-a')
+    const tabB = await loadTab('workspace-tab-b')
+    const primary = tabB.createDatabaseRevisionScope('workspace-db-1')
+    const sibling = tabB.createDatabaseRevisionScope('workspace-db-2')
+    const sender = tabA.createDatabaseRevisionScope('workspace-db-1')
+    tabB.beginDatabaseSnapshotLoad()
+    primary.beginDatabaseSnapshotLoad()
+    sibling.beginDatabaseSnapshotLoad()
+
+    sender.broadcastDatabasePersisted()
+    const key = `${DATABASE_REVISION_KEY}:workspace-db-1`
+    window.dispatchEvent(new StorageEvent('storage', { key, newValue: localStorage.getItem(key) }))
+
+    expect(() => primary.assertDatabaseWritable()).toThrow(tabB.DATABASE_STALE_RELOAD_MESSAGE)
+    expect(() => sibling.assertDatabaseWritable()).not.toThrow()
+    expect(() => tabB.assertDatabaseWritable()).not.toThrow()
+    // Either notebook can be written from this tab, so the tab must reload.
+    expect(tabB.getTabSyncSnapshot().databaseStale).toBe(true)
+  } finally {
+    localStorage.clear()
+    vi.unstubAllGlobals()
+  }
+})
+
+
+it('removes a disposed database revision scope and its storage listener', async () => {
+  vi.stubGlobal('BroadcastChannel', undefined)
+  try {
+    const tabA = await loadTab('disposed-tab-a')
+    const tabB = await loadTab('disposed-tab-b')
+    const sender = tabA.createDatabaseRevisionScope('disposed-workspace-db')
+    const reader = tabB.createDatabaseRevisionScope('disposed-workspace-db')
+    reader.beginDatabaseSnapshotLoad()
+
+    sender.broadcastDatabasePersisted()
+    expect(() => tabB.assertCurrentSyncSnapshots()).toThrow(tabB.DATABASE_STALE_RELOAD_MESSAGE)
+    expect(tabB.getTabSyncSnapshot().databaseStale).toBe(true)
+
+    const removeSpy = vi.spyOn(window, 'removeEventListener')
+    reader.dispose()
+    expect(removeSpy).toHaveBeenCalledWith('storage', expect.any(Function))
+    expect(tabB.getTabSyncSnapshot().databaseStale).toBe(false)
+    expect(() => tabB.assertCurrentSyncSnapshots()).not.toThrow()
+
+    // A disposed scope ignores further cross-tab broadcasts.
+    sender.broadcastDatabasePersisted()
+    expect(() => tabB.assertCurrentSyncSnapshots()).not.toThrow()
+    expect(reader.isStale()).toBe(false)
+  } finally {
+    localStorage.clear()
+    vi.unstubAllGlobals()
+  }
 })

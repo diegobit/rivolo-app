@@ -3,7 +3,7 @@ const buttonActionBase =
 
 export const buttonPrimary = `${buttonActionBase} bg-[var(--theme-accent)] text-[var(--theme-accent-contrast)] hover:bg-[var(--theme-accent-hover)] active:bg-[var(--theme-accent-active)] disabled:cursor-not-allowed disabled:bg-[var(--theme-surface-strong)] disabled:text-[var(--theme-text-muted)] disabled:shadow-none`
 
-export const buttonSecondary = `${buttonActionBase} border border-[rgb(var(--theme-accent-rgb)/0.42)] bg-[var(--theme-surface)] text-[var(--theme-accent-text)] hover:border-[rgb(var(--theme-accent-rgb)/0.70)] hover:bg-[rgb(var(--theme-accent-rgb)/0.10)] active:bg-[rgb(var(--theme-accent-rgb)/0.16)] disabled:cursor-not-allowed disabled:border-[var(--theme-border)] disabled:bg-[var(--theme-surface-soft)] disabled:text-[var(--theme-text-subtle)] disabled:shadow-none`
+export const buttonSecondary = `button-secondary ${buttonActionBase} border border-[rgb(var(--theme-accent-rgb)/0.42)] bg-[var(--theme-surface)] text-[var(--theme-accent-text)] hover:border-[rgb(var(--theme-accent-rgb)/0.70)] hover:bg-[rgb(var(--theme-accent-rgb)/0.10)] active:bg-[rgb(var(--theme-accent-rgb)/0.16)] disabled:cursor-not-allowed disabled:border-[var(--theme-border)] disabled:bg-[var(--theme-surface-soft)] disabled:text-[var(--theme-text-subtle)] disabled:shadow-none`
 
 export const buttonDanger = `${buttonActionBase} border border-[var(--theme-danger-border)] bg-[var(--theme-surface)] text-[var(--theme-danger-text)] hover:border-[var(--theme-danger-border)] hover:bg-[var(--theme-danger-soft)] active:bg-[var(--theme-danger-soft)] disabled:cursor-not-allowed disabled:border-[var(--theme-border)] disabled:bg-[var(--theme-surface-soft)] disabled:text-[var(--theme-text-subtle)] disabled:shadow-none`
 

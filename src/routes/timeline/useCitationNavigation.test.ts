@@ -33,6 +33,45 @@ beforeEach(() => {
 })
 
 describe('useCitationNavigation', () => {
+  it('ignores a citation when its notebook was swapped while the day loaded', async () => {
+    const params = makeParams()
+    let active = true
+    params.loadDay.mockImplementation(async () => { active = false })
+    const { result } = renderHook(() => useCitationNavigation({
+      ...params,
+      workspaceId: 'workspace-a',
+      isWorkspaceActive: () => active,
+    }))
+
+    await act(async () => {
+      await result.current.handleCitationClick({ day: '2026-09-26', quote: 'far fare agente' })
+    })
+
+    expect(params.loadDay).toHaveBeenCalledOnce()
+    expect(params.pinDayForEditorMount).not.toHaveBeenCalled()
+    expect(params.setHighlightedQuote).not.toHaveBeenCalled()
+    expect(params.revealDay).not.toHaveBeenCalled()
+  })
+
+  it('does not navigate a citation from a notebook that is no longer shown', async () => {
+    const params = makeParams()
+    const { useWorkspaceStore } = await import('../../lib/workspaceRuntime')
+    useWorkspaceStore.setState({ activeId: 'other-workspace' })
+    try {
+      const { result } = renderHook(() => useCitationNavigation({
+        ...params,
+        workspaceId: 'workspace-a',
+      }))
+      await act(async () => {
+        await result.current.handleCitationClick({ day: '2026-09-26', quote: 'far fare agente' })
+      })
+      expect(params.loadDay).not.toHaveBeenCalled()
+      expect(params.revealDay).not.toHaveBeenCalled()
+    } finally {
+      useWorkspaceStore.setState({ activeId: 'legacy' })
+    }
+  })
+
   it.each(['click', 'Enter', ' '])('returns from a citation activated by %s', async (activation) => {
     const params = makeParams()
     const { result } = renderHook(() => useCitationNavigation(params))

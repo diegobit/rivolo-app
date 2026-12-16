@@ -31,6 +31,7 @@ type SyncSectionProps = {
   status: string | null
   advanced?: boolean
   daily?: boolean
+  openRequest?: number
   onMigrate?: () => Promise<void>
   onMigrateAgent?: () => Promise<void>
   // Progressive disclosure: each force button renders only while its
@@ -50,6 +51,7 @@ type SyncSectionProps = {
     statusKnown: boolean
     enabled: boolean
     boundToProvider: boolean
+    hidePanel?: boolean
   }
 }
 
@@ -59,7 +61,7 @@ type SyncSectionProps = {
 type ArmableAction = 'force-pull' | 'force-push' | 'alert-use-cloud' | 'alert-keep-local'
 
 const inputClass =
-  'min-h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2 text-base outline-none transition focus:border-slate-400'
+  'min-h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2 text-base outline-none transition focus:border-slate-400 focus-visible:ring-2 focus-visible:ring-[var(--theme-accent-muted-text)]'
 
 export default function SyncSection({
   activeProvider,
@@ -74,6 +76,7 @@ export default function SyncSection({
   status,
   advanced = false,
   daily = false,
+  openRequest = 0,
   onMigrate,
   onMigrateAgent,
   showForcePull,
@@ -103,6 +106,11 @@ export default function SyncSection({
   const syncTabStatus = syncPaused ? 'Paused in this tab' : 'Primary tab'
 
   const [collapsed, setCollapsed] = useState(true)
+  const [lastOpenRequest, setLastOpenRequest] = useState(0)
+  if (openRequest !== lastOpenRequest) {
+    setLastOpenRequest(openRequest)
+    setCollapsed(false)
+  }
   const [armedAction, setArmedAction] = useState<ArmableAction | null>(null)
 
   const armTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -352,7 +360,7 @@ export default function SyncSection({
                     Move Agent access to daily sync
                   </button>
                 )}
-                {agentAccess && summary.connected && isActive && (
+                {agentAccess && !agentAccess.hidePanel && summary.connected && isActive && (
                   <AgentAccessPanel {...agentAccess} provider={provider} advanced={advanced} />
                 )}
 
@@ -383,9 +391,9 @@ export default function SyncSection({
   )
 
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
+    <section className="settings-card">
       <div>
-        <h2 className="text-lg font-bold text-slate-700">Cloud sync</h2>
+        <h2 className="settings-title">Cloud sync</h2>
         <p className="mt-1 text-xs text-slate-500">
           Only the active provider auto-syncs. Connected providers remain available when you switch.
         </p>

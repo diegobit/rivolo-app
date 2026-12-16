@@ -197,7 +197,7 @@ describe('Mobile menu quick actions', () => {
 
   it('keeps a quiet setup link once the sync reminder is dismissed', () => {
     openMenu()
-    expect(screen.getByRole('link', { name: /Set up cloud sync/ })).toHaveAttribute('href', '/settings#settings-sync')
+    expect(screen.getByRole('link', { name: /Set up cloud sync/ })).toHaveAttribute('href', '/settings?tab=workspaces#settings-sync')
   })
 
   it('puts a refused push in place of pull and push when neither can run', () => {
@@ -216,6 +216,24 @@ describe('Mobile menu quick actions', () => {
     ])
     const sync = within(screen.getByRole('region', { name: 'Sync • Dropbox' }))
     expect(sync.getByRole('link', { name: /Sync needs attention/ })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Pull/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^Push/ })).not.toBeInTheDocument()
+  })
+
+  it('puts a lost sign-in in place of pull and push', () => {
+    useSyncStore.setState({ activeProvider: 'dropbox', status: { ...connectedStatus, connected: false } })
+    openMenu([
+      {
+        id: 'sync-disconnected',
+        title: 'Dropbox is disconnected',
+        description: 'Sign in to Dropbox again to sync. Until then, notes stay on this device.',
+        settingsSectionId: 'settings-sync',
+        syncProvider: 'dropbox',
+      },
+    ])
+    const sync = within(screen.getByRole('region', { name: 'Sync • Dropbox' }))
+    expect(sync.getByRole('link', { name: /Dropbox is disconnected/ }))
+      .toHaveAttribute('href', '/settings?tab=workspaces&syncProvider=dropbox#settings-sync')
     expect(screen.queryByRole('button', { name: /^Pull/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /^Push/ })).not.toBeInTheDocument()
   })
@@ -259,6 +277,44 @@ describe('Mobile menu quick actions', () => {
     openMenu()
     expect(screen.getByRole('button', { name: 'Pull, Push first' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Push, 2h ago, unsynced edits' })).toBeEnabled()
+  })
+
+  it('hides chat, search and sync controls in the read-only All view', () => {
+    useSyncStore.setState({ activeProvider: 'dropbox', status: connectedStatus })
+    render(
+      <MemoryRouter>
+        <MobileMenu
+          databaseStale={false}
+          syncing={false}
+          attentionItems={[
+            {
+              id: 'sync-attention',
+              title: 'Sync needs attention',
+              description: 'Dropbox changed remotely.',
+              settingsSectionId: 'settings-sync',
+            },
+            {
+              id: 'ai',
+              title: "AI assistant isn't set up",
+              description: 'Open a provider and add an API key.',
+              settingsSectionId: 'settings-ai',
+            },
+          ]}
+          onDismissSetupNotice={vi.fn()}
+          onNavigate={vi.fn()}
+          readOnlyView
+        />
+      </MemoryRouter>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Menu' }))
+    const dialog = screen.getByRole('dialog', { name: 'Menu' })
+    expect(within(dialog).queryByRole('group', { name: 'Mode' })).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: 'Clear chat' })).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole('region', { name: /Sync/ })).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole('link', { name: /Sync needs attention/ })).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('link', { name: /AI assistant/ })).toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: 'Theme: Light' })).toBeInTheDocument()
+    expect(within(dialog).getByRole('link', { name: 'Settings' })).toBeInTheDocument()
   })
 
   it('opens from the chat composer and shares its badge count with it', () => {

@@ -8,7 +8,7 @@ async function start(page: Page, origin: string) {
 }
 async function settings(page: Page) {
   await page.getByRole('link', { name: 'Settings', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Appearance' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible()
 }
 
 // Playwright WebKit offline emulation currently rejects even literal SW

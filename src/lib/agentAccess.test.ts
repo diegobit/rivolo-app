@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  commitAgentAccessSetup,
+  disableAgentAccess,
   enableAgentAccess,
+  moveAgentAccessToDailyNotebook,
+  stageAgentAccessWorkspace,
+  startAgentAccessSetup,
   type AgentAccessProfile,
 } from './agentAccess'
 
@@ -67,5 +72,164 @@ describe('Agent access API', () => {
     await expect(
       enableAgentAccess({ provider: 'dropbox', path: '/inbox.md' }, 'Europe/Rome'),
     ).rejects.toThrow('Connect Dropbox to sync.')
+  })
+
+  it('starts a generalized multi-workspace setup transaction', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          transactionId: '00000000-0000-4000-8000-000000000010',
+          workspaces: [
+            { workspaceKey: 'studio', workspaceLabel: 'Studio', displayOrder: 0 },
+          ],
+          expiresAt: '2026-12-15T12:10:00.000Z',
+        }),
+        { status: 200 },
+      ),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    await startAgentAccessSetup([
+      { workspaceKey: 'studio', workspaceLabel: 'Studio', displayOrder: 0 },
+    ])
+
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith('/api/mcp/setup/start', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XmlHttpRequest',
+      },
+      body: JSON.stringify({
+        workspaces: [
+          { workspaceKey: 'studio', workspaceLabel: 'Studio', displayOrder: 0 },
+        ],
+      }),
+    })
+  })
+
+  it('stages a workspace against its own connection slot inside the setup transaction', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ staged: true }), { status: 200 }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    await stageAgentAccessWorkspace({
+      transactionId: '00000000-0000-4000-8000-000000000010',
+      workspace: {
+        workspaceKey: 'studio',
+        workspaceLabel: 'Studio',
+        displayOrder: 1,
+      },
+      workspaceId: 'workspace-studio-id',
+      target: { provider: 'dropbox', path: '/Studio/inbox.md' },
+      timeZone: 'Europe/Rome',
+    })
+
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith('/api/dropbox/mcp-enable', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XmlHttpRequest',
+        'X-Rivolo-Connection': 'workspace-studio-id',
+      },
+      body: JSON.stringify({
+        timeZone: 'Europe/Rome',
+        dailyFolderId: undefined,
+        target: { path: '/Studio/inbox.md' },
+        setupTransactionId: '00000000-0000-4000-8000-000000000010',
+        workspaceKey: 'studio',
+        workspaceLabel: 'Studio',
+        displayOrder: 1,
+      }),
+    })
+  })
+
+  it('commits a setup transaction into a connection session', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          enabled: true,
+          mode: 'connection',
+          connectionId: '00000000-0000-4000-8000-000000000020',
+          members: [],
+        }),
+        { status: 200 },
+      ),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    await commitAgentAccessSetup('00000000-0000-4000-8000-000000000010')
+
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith('/api/mcp/setup/commit', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XmlHttpRequest',
+      },
+      body: JSON.stringify({ transactionId: '00000000-0000-4000-8000-000000000010' }),
+    })
+  })
+
+  it('disables one workspace member or the whole connection', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ enabled: false }), { status: 200 }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    await disableAgentAccess({ workspaceKey: 'studio' })
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/mcp/disable', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'X-Requested-With': 'XmlHttpRequest',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ workspaceKey: 'studio' }),
+    })
+
+    await disableAgentAccess()
+    expect(fetchMock).toHaveBeenLastCalledWith('/api/mcp/disable', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'X-Requested-With': 'XmlHttpRequest' },
+    })
+  })
+
+  it('moves the selected workspace member to its daily folder', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          enabled: true,
+          mode: 'connection',
+          connectionId: '00000000-0000-4000-8000-000000000020',
+          members: [],
+        }),
+        { status: 200 },
+      ),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    await moveAgentAccessToDailyNotebook({
+      provider: 'google-drive',
+      dailyFolderId: 'gdrive-daily-folder',
+      workspaceKey: 'studio',
+    })
+
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith('/api/mcp/daily-target', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XmlHttpRequest',
+      },
+      body: JSON.stringify({
+        provider: 'google-drive',
+        folder: 'gdrive-daily-folder',
+        workspaceKey: 'studio',
+      }),
+    })
   })
 })

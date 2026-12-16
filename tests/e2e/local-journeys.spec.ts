@@ -10,10 +10,16 @@ async function start(page: Page) {
   await expect(note(page)).toBeVisible()
 }
 
-async function settings(page: Page) {
+async function settings(page: Page, tab: 'workspaces' | 'appearance' | 'assistant' = 'workspaces') {
   if (mobile(page)) await page.getByRole('button', { name: /^Menu(?:,|$)/ }).click()
   await page.getByRole('link', { name: 'Settings', exact: true }).click()
-  await expect(page.getByRole('heading', { name: 'Appearance' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible()
+  if (tab !== 'workspaces') {
+    await page.getByRole('link', {
+      name: tab === 'appearance' ? 'Appearance' : 'Assistant',
+      exact: true,
+    }).click()
+  }
 }
 
 async function search(page: Page, query: string) {
@@ -141,8 +147,7 @@ test.describe('narrow desktop editor', () => {
 test('wrapped nested todo text aligns on a narrow touch layout', async ({ page }) => {
   test.skip(!mobile(page), 'Narrow viewport interaction contract')
   await start(page)
-  await settings(page)
-  await page.getByRole('button', { name: 'Advanced', exact: true }).click()
+  await settings(page, 'appearance')
   await page.getByLabel('Body font', { exact: true }).selectOption('lato')
   await waitForPersistedContent(page, ({ settings: saved }) => saved['appearance.font'] === 'proportional')
   await page.goto('/')
@@ -166,15 +171,18 @@ test('J4: appearance changes persist; fonts render; controls and preview stay co
   await settings(page)
   const openSyncReminder = page.getByRole('button', { name: 'Open Cloud sync is off', exact: true })
   await expect(openSyncReminder).toBeVisible()
-  const syncScrollPosition = await page.locator('#settings-sync').evaluate(element => {
-    const start = window.scrollY + element.getBoundingClientRect().top - Number.parseFloat(getComputedStyle(element).scrollMarginTop)
-    return Math.max(0, Math.min(start, document.documentElement.scrollHeight - window.innerHeight))
-  })
   await openSyncReminder.click()
-  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeCloseTo(syncScrollPosition, 0)
+  await expect.poll(() => page.locator('#settings-sync').evaluate(element => {
+    const offset =
+      element.getBoundingClientRect().top -
+      Number.parseFloat(getComputedStyle(element).scrollMarginTop)
+    const atPageBottom =
+      Math.abs(window.scrollY - (document.documentElement.scrollHeight - window.innerHeight)) <= 1
+    return Math.abs(offset) <= 1 || (atPageBottom && offset >= 0)
+  })).toBe(true)
   await insideViewport(page, page.getByRole('heading', { name: 'Cloud sync', exact: true }))
   await page.getByRole('button', { name: 'Dismiss Cloud sync is off', exact: true }).click()
-  await page.getByRole('button', { name: 'Advanced', exact: true }).click()
+  await page.getByRole('link', { name: 'Appearance', exact: true }).click()
   await expect(page.getByLabel('Body font', { exact: true })).toHaveValue('iawriter')
   const theme = page.getByRole('group', { name: 'Theme', exact: true })
   await theme.getByRole('button', { name: 'Dark', exact: true }).click()
@@ -192,7 +200,6 @@ test('J4: appearance changes persist; fonts render; controls and preview stay co
   await page.reload()
   await expect(page.getByRole('button', { name: "Dismiss AI assistant isn't set up", exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Dismiss Cloud sync is off', exact: true })).toHaveCount(0)
-  await expect(page.getByRole('button', { name: 'Advanced', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await expect(page.getByLabel('Body font', { exact: true })).toHaveValue('google-sans-code')
   await expect(theme.getByRole('button', { name: 'Dark', exact: true })).toHaveAttribute('aria-pressed', 'true')
   await page.evaluate(() => document.fonts.ready)
@@ -206,28 +213,27 @@ test('J4: appearance changes persist; fonts render; controls and preview stay co
   const thumb = await theme.locator(':scope > [aria-hidden]').boundingBox()
   expect(thumb!.x).toBeCloseTo(selected!.x, 0)
   expect(thumb!.width).toBeCloseTo(selected!.width, 0)
-  if (mobile(page)) {
-    const preview = page.getByRole('img', { name: 'Rivolo Strong background preview' })
-    await preview.scrollIntoViewIfNeeded()
-    await insideViewport(page, preview)
-    const dimensions = await preview.boundingBox()
-    expect(dimensions!.height).toBeGreaterThan(140)
-    const contentHeight = await sample.evaluate(element => {
-      const container = element.closest('.border-l-2')!
-      const first = container.firstElementChild!.getBoundingClientRect()
-      const last = container.lastElementChild!.getBoundingClientRect()
-      return last.bottom - first.top
-    })
-    // The wallpaper sample has the same typography and wrapping as the visible
-    // font sample, with 12px padding above and below the content.
-    expect(dimensions!.height).toBeCloseTo(contentHeight + 24, 0)
-    const image = preview.locator(':scope > div').last()
-    await expect.poll(() => image.evaluate(element => Number(getComputedStyle(element).opacity))).toBeCloseTo(0.2, 2)
-    expect(await image.evaluate(element => getComputedStyle(element).backgroundAttachment)).toBe('fixed')
-    expect(await image.evaluate(element => getComputedStyle(element).backgroundImage)).toContain('/bg-thoughts.jpg')
-  } else {
-    await expect(page.getByRole('img', { name: 'Rivolo Strong background preview' })).toBeHidden()
-  }
+  // One sample shows both choices at every width: the font sample sits on the
+  // chosen background, framed only by a thin band of it (no second sample).
+  const preview = page.getByRole('img', { name: 'Rivolo Strong background preview' })
+  await preview.scrollIntoViewIfNeeded()
+  await insideViewport(page, preview)
+  const frame = await preview.evaluate(element => element.parentElement!.getBoundingClientRect().toJSON())
+  const backdrop = await preview.boundingBox()
+  // The backdrop fills the frame inside its 1px border.
+  expect(backdrop!.height).toBeCloseTo(frame.height - 2, 0)
+  // The sample's day card is the backdrop's sibling inside the frame.
+  const card = await preview.evaluate(element => {
+    const box = element.nextElementSibling!.getBoundingClientRect()
+    return { top: box.top, bottom: box.bottom, height: box.height }
+  })
+  expect(await preview.evaluate((element, scroller) => element.nextElementSibling!.contains(scroller), await sample.elementHandle())).toBe(true)
+  expect(card.top).toBeGreaterThan(frame.top)
+  expect(card.bottom).toBeLessThan(frame.bottom)
+  expect(frame.height - card.height).toBeLessThanOrEqual(34)
+  await expect.poll(() => preview.evaluate(element => Number(getComputedStyle(element).opacity))).toBeCloseTo(0.2, 2)
+  expect(await preview.evaluate(element => getComputedStyle(element).backgroundAttachment)).toBe('fixed')
+  expect(await preview.evaluate(element => getComputedStyle(element).backgroundImage)).toContain('/bg-thoughts.jpg')
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
 })
 

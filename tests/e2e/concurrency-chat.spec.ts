@@ -119,6 +119,7 @@ for (const transport of ['BroadcastChannel', 'storage fallback'] as const) {
 async function configure(page: Page, url: string, origin: string) {
   if (mobile(page)) await page.getByRole('button', { name: /^Menu(?:,|$)/ }).click()
   await page.getByRole('link', { name: 'Settings', exact: true }).click()
+  await page.getByRole('link', { name: 'Assistant', exact: true }).click()
   await waitForPersistedContent(page, saved => {
     const providers = JSON.parse(saved.settings['llm.providers'] ?? '{}') as Record<string, unknown>
     return Boolean(providers['openai-compatible'])

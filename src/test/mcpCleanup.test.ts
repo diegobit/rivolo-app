@@ -9,10 +9,10 @@ const createFixtures = (db: SqliteD1) => {
   db.database.exec(`
     -- Insert mock profile and client
     INSERT INTO mcp_provider_profiles (
-      profile_id, provider, provider_account_id, provider_email, provider_name,
+      profile_id, provider, provider_account_id, target_key, provider_email, provider_name,
       dropbox_path, time_zone, encrypted_refresh_token, created_at, updated_at, revoked_at
     ) VALUES (
-      '11111111-1111-4111-8111-111111111111', 'dropbox', 'dbid:123',
+      '11111111-1111-4111-8111-111111111111', 'dropbox', 'dbid:123', '/notes',
       'user@example.com', 'Test User', '/Notes', 'UTC', 'encrypted-secret',
       '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', NULL
     );
@@ -338,7 +338,7 @@ describe('runMcpD1Cleanup', () => {
 
     await worker.scheduled!(controller, env, ctx)
 
-    expect(ctx.waitUntil).toHaveBeenCalledTimes(1)
+    expect(ctx.waitUntil).toHaveBeenCalledTimes(2)
     await Promise.all(waitUntilPromises)
     expect(db.all('SELECT operation_id FROM mcp_write_operations')).toEqual([{ operation_id: 'live-write' }])
 
@@ -376,7 +376,7 @@ it("logs errors when runMcpD1Cleanup rejects in Worker scheduled handler", async
 
     await worker.scheduled!(controller, env, ctx)
 
-    expect(ctx.waitUntil).toHaveBeenCalledTimes(1)
+    expect(ctx.waitUntil).toHaveBeenCalledTimes(2)
     await Promise.all(waitUntilPromises)
 
     expect(errorSpy).toHaveBeenCalledWith(

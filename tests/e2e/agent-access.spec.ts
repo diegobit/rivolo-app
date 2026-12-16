@@ -5,9 +5,14 @@ import { connectDropbox } from './helpers/dropbox'
 // External HTTP must reach the fixture routes rather than a service worker cache.
 test.use({ serviceWorkers: 'block' })
 
+async function openAgentAccess(page: Page) {
+  await page.goto('/settings?tab=assistant')
+  await page.getByText('Agent access', { exact: true }).click()
+}
+
 async function connect(page: Page) {
   const revision = await connectDropbox(page)
-  await page.getByText('Agent access', { exact: true }).click()
+  await openAgentAccess(page)
   await page.getByRole('button', { name: 'Enable for Dropbox', exact: true }).click()
   await expect(page.getByText('No access tokens yet.', { exact: true })).toBeVisible()
   await expect.poll(() => page.evaluate(() => localStorage.getItem('rivolo.db.persisted-revision'))).not.toBe(revision)
@@ -59,7 +64,6 @@ test('J8: create, dismiss, reload, revoke and disable Agent access through actua
   await page.getByRole('button', { name: 'I saved it — dismiss', exact: true }).click()
   await expect(page.getByLabel('New access token', { exact: true })).toHaveCount(0)
   await page.reload()
-  await page.getByRole('button', { name: /^Dropbox / }).click()
   await page.getByText('Agent access', { exact: true }).click()
   await expect(page.getByText('Browser agent token', { exact: true })).toBeVisible()
   expect(await page.locator('body').textContent()).not.toContain(token)

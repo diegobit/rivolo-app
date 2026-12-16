@@ -34,6 +34,7 @@ export interface McpD1CleanupStats {
   deletedTokenGrants: number
   deletedTokenFamilies: number
   deletedWriteOperations: number
+  deletedSetupTransactions: number
 }
 
 const DEFAULT_AUTH_CODE_RETENTION_HOURS = 24
@@ -59,6 +60,7 @@ const daysAgoIso = (now: Date, days: number): string =>
  * 1. Expired OAuth authorization codes.
  * 2. Revoked and expired OAuth token families along with their associated grants.
  * 3. Completed and stale pending write idempotency operations.
+ * 4. Expired setup transactions (cascades to their staged targets).
  */
 export async function runMcpD1Cleanup(
   db: D1Database,
@@ -168,10 +170,22 @@ export async function runMcpD1Cleanup(
 
   const deletedWriteOperations = writeOpsResult.meta.changes ?? 0
 
+  // 4. Expired setup transactions (cascades to mcp_setup_targets)
+  const setupTxResult = await db
+    .prepare(
+      `DELETE FROM mcp_setup_transactions
+      WHERE expires_at < ?`,
+    )
+    .bind(authCodeCutoff)
+    .run()
+
+  const deletedSetupTransactions = setupTxResult.meta.changes ?? 0
+
   return {
     deletedAuthorizationCodes,
     deletedTokenGrants,
     deletedTokenFamilies,
     deletedWriteOperations,
+    deletedSetupTransactions,
   }
 }

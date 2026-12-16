@@ -6,10 +6,11 @@ import {
   type DropboxOAuthEnv,
 } from '../../_lib/dropboxOAuth'
 import {
-  clearTokenCookieHeader,
+  codeExchangeFailure,
   createTokenCookieHeader,
   jsonResponse,
   validateMutationRequest,
+  requestCookieConfig,
 } from '../../_lib/tokenCookie'
 
 export const onRequestPost: PagesFunction<DropboxOAuthEnv> = async ({ request, env }) => {
@@ -27,7 +28,8 @@ export const onRequestPost: PagesFunction<DropboxOAuthEnv> = async ({ request, e
   }
 
   const redirectUri = `${new URL(request.url).origin}/auth/dropbox/callback`
-  const config = dropboxCookieConfig(env)
+  const config = requestCookieConfig(request, dropboxCookieConfig(env))
+  if (config instanceof Response) return config
   try {
     const token = await exchangeDropboxCode(body.code, body.codeVerifier, redirectUri, env)
     if (!token.refresh_token) {
@@ -49,9 +51,6 @@ export const onRequestPost: PagesFunction<DropboxOAuthEnv> = async ({ request, e
       { 'Set-Cookie': await createTokenCookieHeader(request, config, token.refresh_token) },
     )
   } catch (error) {
-    const publicError = toPublicDropboxError(error)
-    return jsonResponse(publicError, publicError.status, {
-      ...(publicError.status === 401 ? { 'Set-Cookie': clearTokenCookieHeader(request, config) } : {}),
-    })
+    return codeExchangeFailure('Dropbox', toPublicDropboxError(error))
   }
 }

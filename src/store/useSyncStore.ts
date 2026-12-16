@@ -1,5 +1,11 @@
 import { create } from 'zustand'
-import { getActiveProviderId, getActiveProviderStatus, getEmptySyncStatus, setActiveProviderId } from '../lib/sync'
+import { getEmptySyncStatus } from '../lib/sync'
+import {
+  getActiveWorkspaceId,
+  getWorkspaceProviders,
+  isActiveWorkspace,
+  useWorkspaceStore,
+} from '../lib/workspaceRuntime'
 import type { SyncProviderId, SyncStatus } from '../lib/sync'
 
 export type SyncOperation = 'pull' | 'push' | null
@@ -14,6 +20,8 @@ export type SyncAttention = {
 }
 
 export type SyncViewState = {
+  // The workspace the status below belongs to; it lags a switch until loaded.
+  statusWorkspaceId: string | null
   activeProvider: SyncProviderId | null
   status: SyncStatus
   syncing: boolean
@@ -28,6 +36,7 @@ export type SyncViewState = {
 }
 
 export const useSyncStore = create<SyncViewState>((set) => ({
+  statusWorkspaceId: null,
   activeProvider: null,
   status: getEmptySyncStatus(),
   syncing: false,
@@ -36,18 +45,24 @@ export const useSyncStore = create<SyncViewState>((set) => ({
   syncIssues: {},
 
   loadState: async () => {
-    const activeProvider = await getActiveProviderId()
-    const status = await getActiveProviderStatus()
-    set((current) => ({ activeProvider, status,
+    const workspaceId = getActiveWorkspaceId()
+    const { sync } = getWorkspaceProviders(workspaceId)
+    const activeProvider = await sync.getActiveProviderId()
+    const status = await sync.getActiveProviderStatus()
+    if (!isActiveWorkspace(workspaceId)) return
+    set((current) => ({ statusWorkspaceId: workspaceId, activeProvider, status,
       syncAttention: current.activeProvider === activeProvider && current.status.targetName === status.targetName ? current.syncAttention : null,
       syncIssues: current.activeProvider === activeProvider && current.status.targetName === status.targetName ? current.syncIssues : {},
     }))
   },
 
   setActiveProvider: async (providerId: SyncProviderId | null) => {
-    await setActiveProviderId(providerId)
-    const status = providerId ? await getActiveProviderStatus() : getEmptySyncStatus()
-    set((current) => ({ activeProvider: providerId, status,
+    const workspaceId = getActiveWorkspaceId()
+    const { sync } = getWorkspaceProviders(workspaceId)
+    await sync.setActiveProviderId(providerId)
+    const status = providerId ? await sync.getActiveProviderStatus() : getEmptySyncStatus()
+    if (!isActiveWorkspace(workspaceId)) return
+    set((current) => ({ statusWorkspaceId: workspaceId, activeProvider: providerId, status,
       syncAttention: current.activeProvider === providerId && current.status.targetName === status.targetName ? current.syncAttention : null,
       syncIssues: current.activeProvider === providerId && current.status.targetName === status.targetName ? current.syncIssues : {},
     }))
@@ -70,3 +85,21 @@ export const useSyncStore = create<SyncViewState>((set) => ({
     })
   },
 }))
+
+type SyncSnapshot = Pick<SyncViewState, 'activeProvider' | 'status' | 'syncAttention' | 'syncIssues'>
+const snapshots = new Map<string, SyncSnapshot>()
+
+// Each notebook keeps its own provider, status and unresolved sync issues
+// while another workspace is shown.
+useWorkspaceStore.subscribe((state, previous) => {
+  if (state.activeId === previous.activeId) return
+  const { activeProvider, status, syncAttention, syncIssues } = useSyncStore.getState()
+  snapshots.set(previous.activeId, { activeProvider, status, syncAttention, syncIssues })
+  useSyncStore.setState(snapshots.get(state.activeId) ?? {
+    activeProvider: null,
+    status: getEmptySyncStatus(),
+    syncAttention: null,
+    syncIssues: {},
+  })
+  void useSyncStore.getState().loadState()
+})

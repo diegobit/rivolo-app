@@ -26,7 +26,17 @@ import { addDays, formatHumanDate, getTodayId, parseDayId } from '../lib/dates'
 import { SEARCH_FILTER_LABELS } from '../lib/searchFilters'
 import { debugLog, startDebugTimer } from '../lib/debugLogs'
 import type { Day, DaySearchResult, SearchFilter } from '../lib/dayRepository'
-import { appendToDay, searchDays } from '../lib/dayRepository'
+import {
+  getActiveWorkspaceStorage,
+  getWorkspaceProviders,
+  registerWorkspaceLeaveHook,
+  useWorkspaceStore,
+} from '../lib/workspaceRuntime'
+import {
+  rememberWorkspaceScroll,
+  takeWorkspaceDayRequest,
+  takeWorkspaceScroll,
+} from '../lib/workspacePresentation'
 import { buttonPrimary } from '../lib/ui'
 import { useCitationNavigation } from './timeline/useCitationNavigation'
 import { focusLauncher } from '../components/app-shell/desktopCards'
@@ -510,7 +520,9 @@ const LOG_SCOPE = 'TimelinePerf'
 
 export default function Timeline() {
   const days = useDaysStore((state) => state.days)
+  const daysWorkspaceId = useDaysStore((state) => state.workspaceId)
   const loading = useDaysStore((state) => state.loading)
+  const daysLoaded = useDaysStore((state) => state.loaded)
   const loadingMore = useDaysStore((state) => state.loadingMore)
   const hasMorePast = useDaysStore((state) => state.hasMorePast)
   const loadError = useDaysStore((state) => state.loadError)
@@ -519,8 +531,24 @@ export default function Timeline() {
   const loadDay = useDaysStore((state) => state.loadDay)
   const patchDayContent = useDaysStore((state) => state.patchDayContent)
   const updateDayContent = useDaysStore((state) => state.updateDayContent)
-  const moveDayDate = useDaysStore((state) => state.moveDayDate)
-  const deleteDay = useDaysStore((state) => state.deleteDay)
+  const moveDayDateInStore = useDaysStore((state) => state.moveDayDate)
+  const deleteDayInStore = useDaysStore((state) => state.deleteDay)
+  // Each Timeline instance edits only the notebook it was mounted for.
+  const [workspace] = useState(getActiveWorkspaceStorage)
+  const workspaceContextDays = getWorkspaceProviders(workspace.id).llmContext.buildContextDays
+  const updateWorkspaceDayContent = useCallback(
+    (dayId: string, content: string, generation?: number) =>
+      updateDayContent(dayId, content, generation, workspace.id),
+    [updateDayContent, workspace.id],
+  )
+  const moveDayDate = useCallback(
+    (fromDayId: string, toDayId: string) => moveDayDateInStore(fromDayId, toDayId, workspace.id),
+    [moveDayDateInStore, workspace.id],
+  )
+  const deleteDay = useCallback(
+    (dayId: string) => deleteDayInStore(dayId, workspace.id),
+    [deleteDayInStore, workspace.id],
+  )
   const loadSettings = useSettingsStore((state) => state.loadSettings)
   const llmProvider = useSettingsStore((state) => state.provider)
   const llmProviderSettings = useSettingsStore((state) => state.providerSettings)
@@ -548,7 +576,11 @@ export default function Timeline() {
   const setChatSending = useUIStore((state) => state.setChatSending)
   const setTimelineEmpty = useUIStore((state) => state.setTimelineEmpty)
   const messages = useChatStore((state) => state.messages)
-  const setMessages = useChatStore((state) => state.setMessages)
+  const setWorkspaceMessages = useChatStore((state) => state.setWorkspaceMessages)
+  const setMessages = useCallback(
+    (next: Parameters<typeof setWorkspaceMessages>[1]) => setWorkspaceMessages(workspace.id, next),
+    [setWorkspaceMessages, workspace.id],
+  )
 
   // Mode-specific Input State
   const [searchText, setSearchText] = useState('')
@@ -620,8 +652,8 @@ export default function Timeline() {
 
   const handleAutoPush = useCallback(async () => {
     if (!canSync || !navigator.onLine) return
-    scheduleAutoPushToSync()
-  }, [canSync])
+    scheduleAutoPushToSync(workspace.id)
+  }, [canSync, workspace.id])
 
   const clearDateError = useCallback((dayId: string) => {
     setDateErrors((state) => {
@@ -650,8 +682,9 @@ export default function Timeline() {
     scheduleSave,
     setPendingSaveContent,
   } = useDaySaveQueue({
+    workspace,
     canSync,
-    updateDayContent,
+    updateDayContent: updateWorkspaceDayContent,
     onAutoPush: handleAutoPush,
     onDaySaved: handleDaySaved,
   })
@@ -977,7 +1010,7 @@ export default function Timeline() {
 
     const runSearch = async () => {
       try {
-        const data = await searchDays(searchQuery, { filter: searchFilter })
+        const data = await workspace.days.searchDays(searchQuery, { filter: searchFilter })
         if (cancelled) return
         // view.hasFocus is false whenever the window is unfocused, which is
         // exactly when pending edits are saved (switching apps mid-edit), so
@@ -1007,17 +1040,17 @@ export default function Timeline() {
     }
     // savedNotesRevision re-runs the search once an edited note is saved;
     // searchResultMode, so switching Days/Lines never shows a kept day's stale lines.
-  }, [mode, savedNotesRevision, searchFilter, searchQuery, searchResultMode])
+  }, [mode, savedNotesRevision, searchFilter, searchQuery, searchResultMode, workspace.days])
 
   // --- Handlers ---
 
   const handleChatInsertNote = useCallback(
     async (targetDay: string, text: string) => {
-      await appendToDay(targetDay, text)
+      await workspace.days.appendToDay(targetDay, text)
       await loadTimeline()
       await handleAutoPush()
     },
-    [handleAutoPush, loadTimeline],
+    [handleAutoPush, loadTimeline, workspace],
   )
 
   const { sending, chatError, handleChatSend, handleChatInsert, handleNewChat } = useTimelineChat({
@@ -1030,6 +1063,7 @@ export default function Timeline() {
     chatPanelOpen,
     setChatPanelOpen,
     onInsertNote: handleChatInsertNote,
+    buildContextDays: workspaceContextDays,
   })
 
   useEffect(() => {
@@ -1314,6 +1348,7 @@ export default function Timeline() {
     days,
     editorRefs,
     loadDay,
+    workspaceId: workspace.id,
     pinDayForEditorMount,
     revealDay,
     setHighlightedQuote,
@@ -1321,6 +1356,85 @@ export default function Timeline() {
     setChatPanelOpen,
     setMode,
   })
+
+  // Leaving this notebook remembers where it was; reopening it returns there,
+  // unless a source tag in All asked for a specific day.
+  const restoredWorkspacePosition = useRef(false)
+  const timelineUnmounted = useRef(false)
+  useEffect(() => {
+    timelineUnmounted.current = false
+    return () => { timelineUnmounted.current = true }
+  }, [])
+  const saveWorkspacePosition = useCallback(() => {
+    // The first day still below the header anchors the position.
+    const visible = [...dayRefs.current.entries()]
+      .map(([dayId, node]) => ({ dayId, top: node.getBoundingClientRect().top, bottom: node.getBoundingClientRect().bottom }))
+      .filter((entry) => entry.bottom > 80)
+      .sort((left, right) => left.top - right.top)[0]
+    rememberWorkspaceScroll(workspace.id, { y: window.scrollY, dayId: visible?.dayId ?? null, offset: visible?.top ?? 0 })
+  }, [workspace.id])
+  useEffect(() => registerWorkspaceLeaveHook((workspaceId) => {
+    if (workspaceId === workspace.id) saveWorkspacePosition()
+  }), [saveWorkspacePosition, workspace.id])
+  // Leaving the timeline any other way, such as opening Settings, also keeps
+  // the position; layout cleanup still sees the cards in place.
+  useLayoutEffect(() => () => {
+    // Only once this notebook has shown its own position (not during the
+    // development double mount, which would save the top of an empty page).
+    if (!timelineUnmounted.current && restoredWorkspacePosition.current) saveWorkspacePosition()
+  }, [saveWorkspacePosition])
+  useEffect(() => {
+    if (!daysLoaded || daysWorkspaceId !== workspace.id || loading || restoredWorkspacePosition.current) return
+    restoredWorkspacePosition.current = true
+    const requestedDayId = takeWorkspaceDayRequest(workspace.id)
+    // Always consume the saved position so a stale one never applies later.
+    const savedPosition = takeWorkspaceScroll(workspace.id)
+    const position = requestedDayId ? null : savedPosition
+    const dayId = requestedDayId ?? position?.dayId ?? null
+    const scrollYAtRestore = window.scrollY
+    if (!dayId) {
+      // A workspace opened for the first time in this tab starts at the top.
+      if (useWorkspaceStore.getState().status === 'ready') {
+        requestAnimationFrame(() => {
+          if (window.scrollY !== scrollYAtRestore) return
+          window.scrollTo(0, position?.y ?? 0)
+        })
+      }
+      return
+    }
+    void (async () => {
+      if (!days.some((day) => day.dayId === dayId)) {
+        // Only an existing day is opened; this never creates one.
+        if (!(await workspace.days.getDay(dayId)) || timelineUnmounted.current) {
+          if (
+            position &&
+            !timelineUnmounted.current &&
+            window.scrollY === scrollYAtRestore
+          ) {
+            window.scrollTo(0, position.y)
+          }
+          return
+        }
+        await loadDay(dayId, workspace.id)
+        if (timelineUnmounted.current) return
+      }
+      if (position) {
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          // A person who already scrolled keeps their position.
+          if (timelineUnmounted.current || window.scrollY !== scrollYAtRestore) return
+          const node = dayRefs.current.get(dayId)
+          if (node) window.scrollBy(0, node.getBoundingClientRect().top - position.offset)
+          else window.scrollTo(0, position.y)
+        }))
+        return
+      }
+      pinDayForEditorMount(dayId, 'citation')
+      // Let the editors above the day finish laying out before centring it.
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (!timelineUnmounted.current) revealDay(dayId, undefined, 'center', false, 'auto')
+      }))
+    })()
+  }, [days, daysLoaded, daysWorkspaceId, loadDay, loading, pinDayForEditorMount, revealDay, workspace])
 
   const handleRetryLoad = useCallback(() => {
     void loadTimeline()

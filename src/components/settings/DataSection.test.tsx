@@ -13,6 +13,12 @@ const coordinator = vi.hoisted(() => ({
 
 vi.mock('../../lib/importExport', () => importExport)
 vi.mock('../../lib/tabSyncCoordinator', () => coordinator)
+vi.mock('../../lib/workspaceRuntime', () => ({
+  getWorkspaceStorage: () => ({
+    backups: { listRollbackBackups: importExport.listRollbackBackups },
+    importer: { importMarkdownToDb: importExport.importMarkdownToDb },
+  }),
+}))
 
 const backup = {
   createdAt: 1_780_000_000_000,
@@ -22,6 +28,7 @@ const backup = {
 
 const renderSection = (overrides: Partial<React.ComponentProps<typeof DataSection>> = {}) => {
   const props: React.ComponentProps<typeof DataSection> = {
+    workspaceId: 'legacy',
     exportFileName: 'inbox.md',
     importStatus: null,
     onImport: vi.fn(),

@@ -1,3 +1,4 @@
+import { parseConnectionApprovalTarget } from './mcpConnections'
 import {
   type OAuthAuthorizationRequest,
 } from './mcpOAuth'
@@ -184,6 +185,10 @@ export const openPendingJson = async (value: string, secret: string) => {
   }
 }
 
+const isConsentTarget = (value: unknown): value is string =>
+  typeof value === 'string' &&
+  (PROFILE_ID_PATTERN.test(value) || parseConnectionApprovalTarget(value) !== null)
+
 const validatePendingPayload = (
   value: unknown,
   nowSeconds: number,
@@ -193,10 +198,7 @@ const validatePendingPayload = (
   if (payload.version !== 1 || payload.purpose !== 'mcp-oauth-pending') return null
   if (payload.phase !== 'setup' && payload.phase !== 'consent') return null
   if (payload.phase === 'setup' && payload.profileId !== null) return null
-  if (
-    payload.phase === 'consent' &&
-    (typeof payload.profileId !== 'string' || !PROFILE_ID_PATTERN.test(payload.profileId))
-  ) {
+  if (payload.phase === 'consent' && !isConsentTarget(payload.profileId)) {
     return null
   }
   if (!isTransactionId(payload.transactionId)) return null
