@@ -587,6 +587,8 @@ describe.each(['dropbox', 'google-drive'] as const)('%s daily recovery', (provid
     return provider === 'dropbox' ? String(input).endsWith('/list_folder')
       : Boolean(q?.includes('rivoloNotebook') && !q.includes('rivoloDay'))
   }
+  const looksUpDay = (id: string) => ([input, init]: Call) => provider === 'dropbox'
+    ? String(init?.body).includes(id) : new URL(String(input)).searchParams.get('q')?.includes(id)
   const isUpload = ([input]: Call) => String(input).includes(provider === 'dropbox' ? '/files/upload' : 'uploadType=')
   const start = async (archive?: string) => {
     const cloud = makeCloud(provider)
@@ -614,7 +616,9 @@ describe.each(['dropbox', 'google-drive'] as const)('%s daily recovery', (provid
 
     // A few notices go straight to their own files, even after a listing.
     cloud.fetch.mockClear()
-    await sync.pullFromSync({ dayIds: ids.slice(1, 4) })
+    const smallBatch = ids.slice(1, 4)
+    await sync.pullFromSync({ dayIds: smallBatch })
+    for (const id of smallBatch) expect(cloud.fetch.mock.calls.some(looksUpDay(id))).toBe(true)
     expect(cloud.fetch.mock.calls.some(isListing)).toBe(false)
 
     cloud.reviseDay(ids[1], day(ids[1], 'Changed'))
@@ -623,8 +627,7 @@ describe.each(['dropbox', 'google-drive'] as const)('%s daily recovery', (provid
     await sync.pullFromSync({ dayIds })
     expect((await storage.repository.getDay(ids[1]))?.contentMd).toBe('Changed')
     expect(await storage.repository.getDay(ids[2])).toBeFalsy()
-    expect(cloud.fetch.mock.calls.some(([input, init]) => provider === 'dropbox'
-      ? String(init?.body).includes(ids[2]) : new URL(String(input)).searchParams.get('q')?.includes(ids[2]))).toBe(true)
+    expect(cloud.fetch.mock.calls.some(looksUpDay(ids[2]))).toBe(true)
     expect((await storage.repository.getDay(ids[0]))?.contentMd).toBe('Before')
   })
 
@@ -697,6 +700,7 @@ describe.each(['dropbox', 'google-drive'] as const)('%s daily recovery', (provid
     vi.stubGlobal('fetch', async (...call: Call) => {
       if (!saved && isListing(call)) {
         saved = true
+        unregister() // Only the draft snapshot from the start of the pull can protect yesterday now.
         await storage.repository.saveDay(other, 'New during listing', 'Notebook')
       }
       return cloud.fetch(...call)

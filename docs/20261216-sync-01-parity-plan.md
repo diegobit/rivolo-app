@@ -22,7 +22,7 @@ Compare the AIT change from `3df302d` to `4cf8a0a` with current upstream behavio
 2. Run the focused suite below. For each gap, identify the owning test, reproduce the failure, apply the smallest fix and rerun. Use persisted SQLite state for recovery and HTTP fixtures for protocol behavior.
 
 ```sh
-npm test -- cloudDailyNotebook googleDrive dropboxAuth syncAuth syncProviders useAutoSyncAudit useSyncProviderActions workspaceProviders
+npm test -- cloudDailyNotebook googleDrive dropboxOAuth authWorkspaceGuard syncAuth syncProviders useAutoSyncAudit useSyncProviderActions workspaceProviders
 ```
 
 3. Record case, test name, revision and result in the [ledger](20261216-sync-plan.md) or linked PR. Distinguish API request counts from elapsed time. AIT's simulated timings are reference data only.
@@ -65,7 +65,7 @@ Node 24 on Linux arm64, test changes on top of `cbaa9a9`. These checks simulate 
 
 | Check | Result |
 | --- | --- |
-| Focused suite above | 138 passed in 9 files (122 before this PR) |
+| Focused suite above | 148 passed in 11 files after review expanded the command |
 | `npm run lint` | passed |
 | `npm test` | 1,074 passed in 112 files |
 | `npm run build` | passed |
