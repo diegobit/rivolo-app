@@ -133,11 +133,13 @@ not need the profile-session secret.
 
 Someone can give an agent the OneDrive folder that a workspace syncs with, alone
 or together with another workspace. Connecting OneDrive for sync gives agents
-nothing: the person has to turn on Agent access in **Settings → Assistant**. If
+nothing: the person has to turn on Agent access in **Settings → Assistant**, and
+with more than one workspace select each one an agent may use. If
 the workspace has no daily folder yet, Settings asks them to sync once first.
 
 The grant covers one folder, identified by Microsoft's drive and folder IDs.
-Rivolo checks that the signed-in account can open it when access is turned on.
+When access is turned on, Rivolo checks that the sign-in belongs to the account
+the workspace syncs with, and that this account can open the folder.
 Agents can read days and add text to them. They cannot replace or delete a day,
 or open anything else in OneDrive. Choosing another folder or disconnecting
 OneDrive in Settings turns access off first.
@@ -182,7 +184,8 @@ For production, leave out `--env dev`.
 #### Turn it off
 
 Remove `ONEDRIVE_AGENT_ACCESS` and deploy Pages. Nobody can then give agents
-another OneDrive notebook, and existing access keeps working. To stop that too,
+another OneDrive notebook, not even with a setup already under way, and existing
+access keeps working. To stop that too,
 remove `ONEDRIVE_CLIENT_ID` from `wrangler.mcp.toml` and deploy the Worker. OneDrive
 tools then answer that OneDrive is temporarily unavailable, while Dropbox and
 Google Drive keep working. People can still remove access in Settings.

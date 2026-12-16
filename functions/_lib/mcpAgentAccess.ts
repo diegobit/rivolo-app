@@ -50,6 +50,8 @@ type GoogleDriveEnableBody = SetupStageFields & {
 // dailyFolderId as for the other providers.
 type OneDriveEnableBody = SetupStageFields & {
   timeZone: string
+  // The Microsoft account the workspace syncs with.
+  accountId: string
   target: {
     folder: string
   }
@@ -176,6 +178,7 @@ export const parseOneDriveEnableBody = (body: unknown): OneDriveEnableBody => {
     timeZone?: unknown
     setupTransactionId?: unknown
     workspaceKey?: unknown
+    accountId?: unknown
     target?: { folder?: unknown }
   } | null
   const folder = requiredText(input?.target?.folder, 'target.folder', 512)
@@ -185,6 +188,7 @@ export const parseOneDriveEnableBody = (body: unknown): OneDriveEnableBody => {
   return {
     ...parseSetupFields(input),
     timeZone: validateTimeZone(input?.timeZone),
+    accountId: requiredText(input?.accountId, 'accountId', 512),
     target: { folder },
   }
 }

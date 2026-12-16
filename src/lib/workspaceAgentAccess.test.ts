@@ -275,8 +275,9 @@ describe('loadWorkspaceAgentCandidates', () => {
       return (await loadWorkspaceAgentCandidates({ ...registryWithPersonalAndStudio, workspaces: registryWithPersonalAndStudio.workspaces.slice(0, 1) }, offered))[0]
     }
     const ready = await load({}, true)
-    expect(ready).toMatchObject({ ready: true, notReadyReason: null, enableTarget: { provider: 'onedrive', folder: folderId }, accountLabel: 'Ari' })
+    expect(ready).toMatchObject({ ready: true, notReadyReason: null, enableTarget: { provider: 'onedrive', folder: folderId, accountId: 'ms-1' }, accountLabel: 'Ari' })
     expect(await load({ folderId: null }, true)).toMatchObject({ ready: false, enableTarget: null, notReadyReason: expect.stringContaining('Sync OneDrive once') })
+    expect(await load({ accountId: null }, true)).toMatchObject({ ready: false, enableTarget: null })
     expect(await load({ connected: false }, true)).toMatchObject({ ready: false, enableTarget: null, notReadyReason: expect.stringContaining('Reconnect OneDrive') })
     expect(await load({}, null)).toMatchObject({ ready: false, notReadyReason: expect.stringContaining('Checking') })
 

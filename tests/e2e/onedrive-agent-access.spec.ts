@@ -91,7 +91,7 @@ test('an agent adds to the OneDrive notebook a person has open, until its folder
   }
 })
 
-test('two workspaces share one connection, and removing OneDrive leaves the other', async ({ page }) => {
+test('agents reach OneDrive beside another workspace only once it is chosen, until it is removed', async ({ page }) => {
   const cloud = await createLiveCloud('onedrive', { agents: true })
   try {
     cloud.addDay(dayId, day('First'))
@@ -118,10 +118,36 @@ test('two workspaces share one connection, and removing OneDrive leaves the othe
     await expect(page.getByRole('button', { name: 'Pull from OneDrive', exact: true })).toBeEnabled()
 
     await openAssistant(page)
-    await expect(section(page).getByLabel('Include Studio in Agent access')).toBeChecked()
+    const include = (name: string) => section(page).getByLabel(`Include ${name} in Agent access`)
+    const enable = section(page).getByRole('button', { name: 'Enable Agent access', exact: true })
     await expect(section(page).getByText(/OneDrive · Alice/)).toBeVisible()
+    await expect(include('Studio')).toBeEnabled()
+    await expect(section(page).getByRole('checkbox', { checked: true })).toHaveCount(0)
+    await expect(enable).toBeDisabled()
+    expect(await fits(page)).toBe(true)
     await capture(page, 'two-ready')
-    await section(page).getByRole('button', { name: 'Enable Agent access', exact: true }).click()
+
+    // Ready but not chosen: the agent gets only the other workspace.
+    await include('Personal').check()
+    await capture(page, 'two-one-chosen')
+    await enable.click()
+    await expect(section(page).getByText('Personal only', { exact: true })).toBeVisible()
+    const personalToken = await createToken(page)
+    const workspaces = async (token: string) =>
+      (JSON.parse((await callTool(page, token, 'list_workspaces', {})).text) as { workspaces: { workspace: string }[] }).workspaces.map(({ workspace }) => workspace)
+    expect(await workspaces(personalToken)).toEqual(['personal'])
+    expect((await callTool(page, personalToken, 'get_day', { workspace: 'studio', day_id: dayId })).failed).toBe(true)
+    expect((await callTool(page, personalToken, 'add_to_day', { workspace: 'studio', day_id: dayId, content_md: 'Not chosen', operation_id: 'browser-0' })).failed).toBe(true)
+    expect(cloud.uploads(dayId)).toBe(0)
+    page.once('dialog', (dialog) => dialog.accept())
+    await section(page).getByRole('button', { name: 'Disable Agent access', exact: true }).click()
+
+    // Starting over asks again, and choosing OneDrive gives it.
+    await expect(enable).toBeDisabled()
+    await include('Personal').check()
+    await include('Studio').check()
+    await capture(page, 'two-chosen')
+    await enable.click()
     await expect(section(page).getByText('Personal & Studio', { exact: true })).toBeVisible()
     await expect(section(page).getByText('Enabled', { exact: true })).toHaveCount(2)
     for (const width of page.viewportSize()!.width < 700 ? [390, 320] : [1440]) {

@@ -39,7 +39,7 @@ export const oneDriveAllowedOrigins = (env: OneDriveOAuthEnv) =>
 
 // Set to "true" only after the hosted MCP Worker of the same environment can
 // read OneDrive profiles. It gates new access; existing grants are unaffected.
-export const oneDriveAgentAccessEnabled = (env: OneDriveOAuthEnv) => env.ONEDRIVE_AGENT_ACCESS === 'true'
+export const oneDriveAgentAccessEnabled = (env: Pick<OneDriveOAuthEnv, 'ONEDRIVE_AGENT_ACCESS'>) => env.ONEDRIVE_AGENT_ACCESS === 'true'
 
 const requestOneDriveToken = async (params: URLSearchParams) => {
   const response = await fetch(ONEDRIVE_TOKEN_ENDPOINT, {

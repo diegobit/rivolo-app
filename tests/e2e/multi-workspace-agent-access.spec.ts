@@ -199,8 +199,8 @@ test('custom workspaces: enable one MCP connection, create a token, remove one w
 
   await openAssistant(page)
   const agentSection = page.locator('#settings-agent-access')
-  await expect(agentSection.getByLabel('Include Journal in Agent access')).toBeChecked()
-  await expect(agentSection.getByLabel('Include Studio in Agent access')).toBeChecked()
+  await expect(agentSection.getByLabel('Include Journal in Agent access')).not.toBeChecked()
+  await expect(agentSection.getByLabel('Include Studio in Agent access')).not.toBeChecked()
 
   const journalRow = agentSection
     .getByLabel('Include Journal in Agent access')
@@ -215,6 +215,8 @@ test('custom workspaces: enable one MCP connection, create a token, remove one w
   await expect(agentSection.getByText(/Dropbox · Browser Fixture · fixture@example\.test/)).toBeVisible()
   await expect(agentSection.getByText(/Google Drive · Google Fixture · google@example\.test/)).toBeVisible()
 
+  await agentSection.getByLabel('Include Journal in Agent access').check()
+  await agentSection.getByLabel('Include Studio in Agent access').check()
   await agentSection.getByRole('button', { name: 'Enable Agent access', exact: true }).click()
   await expect(agentSection.getByText('Journal & Studio', { exact: true })).toBeVisible()
   await expect(agentSection.getByRole('checkbox')).toHaveCount(0)
@@ -339,6 +341,8 @@ test('deleting a workspace included in Agent access removes its member cleanly',
 
   await openAssistant(page)
   const agentSection = page.locator('#settings-agent-access')
+  await agentSection.getByLabel('Include Journal in Agent access').check()
+  await agentSection.getByLabel('Include Studio in Agent access').check()
   await agentSection.getByRole('button', { name: 'Enable Agent access', exact: true }).click()
   await expect(agentSection.getByText('Journal & Studio', { exact: true })).toBeVisible()
 

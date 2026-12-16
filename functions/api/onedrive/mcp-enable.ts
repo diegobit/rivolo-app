@@ -104,10 +104,17 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const nextRefreshToken = token.refresh_token ?? refreshToken
   const browserCookie = await createTokenCookieHeader(request, providerCookie, nextRefreshToken)
   try {
-    const [account, target] = await Promise.all([
-      fetchOneDriveAccount(token.access_token),
-      verifyOneDriveDailyTarget(token.access_token, input.target.folder),
-    ])
+    // Another account may open the same shared folder. Without this check the
+    // agent would act as someone other than the account Settings shows.
+    const account = await fetchOneDriveAccount(token.access_token)
+    if (account.accountId !== input.accountId) {
+      throw new ProviderAccessError(
+        409,
+        'AUTH_RECONNECT',
+        'OneDrive is signed in to a different account than this workspace uses. Reconnect OneDrive with this workspace\'s account.',
+      )
+    }
+    const target = await verifyOneDriveDailyTarget(token.access_token, input.target.folder)
     const profileInput = {
       provider: 'onedrive' as const,
       providerAccountId: account.accountId,

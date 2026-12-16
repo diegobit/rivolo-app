@@ -158,6 +158,8 @@ describe('WorkspaceAgentAccessSection', () => {
       '/settings?tab=workspaces&workspace=studio#settings-sync',
     )
 
+    expect(screen.getByRole('button', { name: 'Enable Agent access' })).toBeDisabled()
+    await user.click(screen.getByLabelText('Include Personal in Agent access'))
     await user.click(screen.getByRole('button', { name: 'Enable Agent access' }))
     expect(baseProps.onEnableSelected).toHaveBeenCalledExactlyOnceWith(['personal'])
   })
@@ -172,11 +174,56 @@ describe('WorkspaceAgentAccessSection', () => {
     expect(
       screen.getByText('Google Drive · studio@example.test · /rivolo/inbox.md'),
     ).toBeVisible()
-    expect(screen.getByLabelText('Include Personal in Agent access')).toBeChecked()
-    expect(screen.getByLabelText('Include Studio in Agent access')).toBeChecked()
+    expect(screen.getByLabelText('Include Personal in Agent access')).not.toBeChecked()
+    expect(screen.getByLabelText('Include Studio in Agent access')).not.toBeChecked()
+    expect(screen.getByText('Select at least one workspace.')).toBeVisible()
 
+    await user.click(screen.getByLabelText('Include Studio in Agent access'))
+    await user.click(screen.getByLabelText('Include Personal in Agent access'))
     await user.click(screen.getByRole('button', { name: 'Enable Agent access' }))
     expect(baseProps.onEnableSelected).toHaveBeenCalledExactlyOnceWith(['personal', 'studio'])
+  })
+
+  // A workspace included without a person's choice gives agents its notes.
+  it('never includes a workspace that became ready, or a choice from before access was enabled', async () => {
+    const user = userEvent.setup()
+    const section = (props: Partial<Parameters<typeof WorkspaceAgentAccessSection>[0]>) => (
+      <MemoryRouter>
+        <WorkspaceAgentAccessSection
+          {...baseProps}
+          view={{ state: 'disabled', profile: null, message: null }}
+          {...props}
+        />
+      </MemoryRouter>
+    )
+    const include = (label: string) => screen.getByLabelText(`Include ${label} in Agent access`)
+    const { rerender } = render(section({ candidates: [readyPersonal, localOnlyStudio] }))
+    await user.click(include('Personal'))
+    rerender(section({}))
+    expect(include('Personal')).toBeChecked()
+    expect(include('Studio')).not.toBeChecked()
+
+    // Chosen, then disconnected and connected again: that is a new choice.
+    await user.click(include('Studio'))
+    rerender(section({ candidates: [readyPersonal, localOnlyStudio] }))
+    rerender(section({}))
+    expect(include('Studio')).not.toBeChecked()
+    await user.click(screen.getByRole('button', { name: 'Enable Agent access' }))
+    expect(baseProps.onEnableSelected).toHaveBeenCalledExactlyOnceWith(['personal'])
+
+    rerender(section({
+      view: {
+        state: 'enabled',
+        mode: 'connection',
+        connectionId: '00000000-0000-4000-8000-000000000020',
+        profile: personalProfile,
+        members: [{ workspaceKey: 'personal', workspaceLabel: 'Personal', displayOrder: 0, profile: personalProfile }],
+        message: null,
+      },
+    }))
+    rerender(section({}))
+    expect(include('Personal')).not.toBeChecked()
+    expect(screen.getByRole('button', { name: 'Enable Agent access' })).toBeDisabled()
   })
 
   it('removes one member, disables all, and exposes touch-friendly actions', async () => {
@@ -284,6 +331,37 @@ describe('WorkspaceAgentAccessSection', () => {
     expect(screen.getByText('Target changed')).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'Update Agent access' }))
     expect(baseProps.onEnableSelected).toHaveBeenLastCalledWith(['studio'])
+  })
+
+  it('cannot retry an initial grant after a workspace is unchecked', async () => {
+    const user = userEvent.setup()
+    const view = { state: 'disabled' as const, profile: null, message: null }
+    const { rerender } = renderSection({ view })
+    await user.click(screen.getByLabelText('Include Personal in Agent access'))
+    await user.click(screen.getByLabelText('Include Studio in Agent access'))
+    await user.click(screen.getByRole('button', { name: 'Enable Agent access' }))
+
+    rerender(
+      <MemoryRouter>
+        <WorkspaceAgentAccessSection
+          {...baseProps}
+          view={view}
+          setupFailure={{
+            requestedWorkspaceKeys: ['personal', 'studio'],
+            workspaceKey: null,
+            workspaceLabel: null,
+            provider: null,
+            needsReconnect: false,
+            message: 'Verification failed.',
+          }}
+        />
+      </MemoryRouter>,
+    )
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeVisible()
+    await user.click(screen.getByLabelText('Include Studio in Agent access'))
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Enable Agent access' }))
+    expect(baseProps.onEnableSelected).toHaveBeenLastCalledWith(['personal'])
   })
 
   it('names a failed workspace and keeps existing access usable on retry', async () => {

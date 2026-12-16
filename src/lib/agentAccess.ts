@@ -79,7 +79,8 @@ export type AgentAccessViewState =
 export type AgentAccessEnableTarget =
   | { provider: 'dropbox'; path: string; dailyFolderId?: string }
   | { provider: 'google-drive'; fileId: string; dailyFolderId?: string }
-  | { provider: 'onedrive'; folder: string }
+  // The account the workspace syncs with. The server compares it to the sign-in.
+  | { provider: 'onedrive'; folder: string; accountId: string }
 
 export type AgentAccessSetupStart = {
   transactionId: string
@@ -142,7 +143,7 @@ const enableRequestBody = (
     target.provider === 'dropbox'
       ? { timeZone, dailyFolderId: target.dailyFolderId, target: { path: target.path } }
       : target.provider === 'onedrive'
-        ? { timeZone, target: { folder: target.folder } }
+        ? { timeZone, accountId: target.accountId, target: { folder: target.folder } }
         : { timeZone, dailyFolderId: target.dailyFolderId, target: { fileId: target.fileId } }
   return stage
     ? {

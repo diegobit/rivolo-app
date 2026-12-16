@@ -7,6 +7,7 @@ import type { ProviderProfileInput } from '../../functions/_lib/providerProfiles
 import { oneDriveCookieConfig } from '../../functions/_lib/oneDriveOAuth'
 import { createTokenCookieHeader, readStoredToken } from '../../functions/_lib/tokenCookie'
 import { onRequestPost as enable } from '../../functions/api/onedrive/mcp-enable'
+import { onRequestPost as commitSetup } from '../../functions/api/mcp/setup/commit'
 import { onRequestPost as moveToDaily } from '../../functions/api/mcp/daily-target'
 import { handleRemoteMcpRequest, type RemoteMcpEnv } from '../../mcp/remoteServer'
 import { decodeNotebookDay, encodeNotebookDay } from '../lib/notebookDays'
@@ -61,10 +62,10 @@ const dropboxInput = { provider: 'dropbox', providerAccountId: 'dbid:1', target:
 
 describe('enabling', () => {
   // Microsoft's token endpoint in front of the simulated Graph.
-  const microsoft = () => {
+  const microsoft = (signedIn = 'alice') => {
     const fetchMock = vi.fn(async (url: string | URL | Request, init?: RequestInit) =>
       String(url) === 'https://login.microsoftonline.com/common/oauth2/v2.0/token'
-        ? Response.json({ access_token: 'token-alice', expires_in: 3600, refresh_token: 'rotated-refresh' })
+        ? Response.json({ access_token: `token-${signedIn}`, expires_in: 3600, refresh_token: 'rotated-refresh' })
         : graph.fetch(url as string, init))
     vi.stubGlobal('fetch', fetchMock)
     return fetchMock
@@ -73,7 +74,7 @@ describe('enabling', () => {
     const url = 'https://rivolo.app/api/onedrive/mcp-enable'
     const signIn = await createTokenCookieHeader(new Request(url), oneDriveCookieConfig(env), 'browser-refresh')
     return enable({ env, request: new Request(url, {
-      method: 'POST', body: JSON.stringify({ timeZone: 'Europe/Rome', target: { folder: graph.folder }, ...body }),
+      method: 'POST', body: JSON.stringify({ timeZone: 'Europe/Rome', accountId: 'alice', target: { folder: graph.folder }, ...body }),
       headers: { Origin: 'https://rivolo.app', 'X-Requested-With': 'XmlHttpRequest', Cookie: [signIn, ...cookies].map((cookie) => cookie.split(';')[0]).join('; ') },
     }) } as never) as Promise<Response>
   }
@@ -82,7 +83,19 @@ describe('enabling', () => {
   const browserToken = (response: Response) => readStoredToken(new Request('https://rivolo.app/api/onedrive/token', {
     headers: { Cookie: response.headers.getSetCookie().map((cookie) => cookie.split(';')[0]).join('; ') },
   }), oneDriveCookieConfig(env))
-  const profileCount = () => db.get<{ count: number }>('SELECT COUNT(*) AS count FROM mcp_provider_profiles')!.count
+  const count = (table: string) => db.get<{ count: number }>(`SELECT COUNT(*) AS count FROM ${table}`)!.count
+  const profileCount = () => count('mcp_provider_profiles')
+  const begin = async (...keys: string[]) => {
+    const started = await mcpSetupTransactionRepository(env).start(keys.map((workspaceKey) => ({ workspaceKey, workspaceLabel: workspaceKey })))
+    const cookie = await createMcpSetupCookie(new Request('https://rivolo.app/api'), env, started.transactionId, started.browserToken)
+    return { ...started,
+      stage: (workspaceKey: string, body: object = {}) => request({ setupTransactionId: started.transactionId, workspaceKey, ...body }, [cookie]),
+      commit: () => commitSetup({ env, request: new Request('https://rivolo.app/api/mcp/setup/commit', {
+        method: 'POST', body: JSON.stringify({ transactionId: started.transactionId }),
+        headers: { Origin: 'https://rivolo.app', 'X-Requested-With': 'XmlHttpRequest', Cookie: cookie.split(';')[0] },
+      }) } as never) as Promise<Response>,
+    }
+  }
 
   it('binds one profile to the folder Microsoft names, with its own copy of the sign-in', async () => {
     microsoft()
@@ -125,19 +138,63 @@ describe('enabling', () => {
     expect(profileCount()).toBe(0)
   })
 
+  // Both accounts can open the shared folder, so only the account check tells
+  // them apart: the agent would otherwise write as the wrong person.
+  it.each(['alone', 'with other workspaces'])('refuses a sign-in of another account than the workspace uses, %s', async (how) => {
+    graph.signIn('other', 'bob', 'Bob')
+    microsoft('bob')
+    const setup = await begin('team')
+    const send = (body: object) => how === 'alone' ? request(body) : setup.stage('team', body)
+    const refused = await send({})
+    expect(refused.status).toBe(409)
+    expect(await refused.json()).toMatchObject({ code: 'AUTH_RECONNECT', message: expect.stringContaining('different account') })
+    expect(await browserToken(refused)).toBe('rotated-refresh')
+    expect(refused.headers.getSetCookie()).toHaveLength(1)
+    const fetchMock = microsoft('bob')
+    for (const accountId of [undefined, null, '', ' ', 7]) expect((await send({ accountId })).status).toBe(400)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect([profileCount(), count('mcp_setup_targets')]).toEqual([0, 0])
+
+    // Bob's own workspace gets the same folder, as Bob.
+    const accepted = await (await send({ accountId: 'bob' })).json() as { profile?: object; target?: object }
+    expect(accepted.profile ?? accepted.target).toMatchObject({ providerAccountId: 'bob', providerName: 'Bob', target: { folder: graph.folder } })
+  })
+
+  it('finishes no new OneDrive setup once the deployment turns access off, and keeps what was granted', async () => {
+    microsoft()
+    const repository = mcpSetupTransactionRepository(env)
+    const finished = await begin('team')
+    await finished.stage('team')
+    const granted = await (await finished.commit()).json() as { connectionId: string }
+    const waiting = await begin('home', 'studio')
+    await repository.stageTarget({ ...waiting, workspaceKey: 'home', input: dropboxInput })
+    await waiting.stage('studio')
+    const before = [count('mcp_connections'), profileCount()]
+
+    env.ONEDRIVE_AGENT_ACCESS = ''
+    const refused = await waiting.commit()
+    expect([refused.status, await refused.json()]).toEqual([503, expect.objectContaining({ code: 'NOT_CONFIGURED' })])
+    expect([count('mcp_connections'), profileCount()]).toEqual(before)
+    // A repeated request for the finished setup gets its answer again.
+    const replay = await finished.commit()
+    expect([replay.status, await replay.json()]).toEqual([200, expect.objectContaining({ connectionId: granted.connectionId })])
+    expect((await mcpConnectionRepository(env).getActive(granted.connectionId))?.members).toHaveLength(1)
+    const other = await begin('home')
+    await repository.stageTarget({ ...other, workspaceKey: 'home', input: dropboxInput })
+    expect((await other.commit()).status).toBe(200)
+
+    env.ONEDRIVE_AGENT_ACCESS = 'true'
+    expect((await waiting.commit()).status).toBe(200)
+  })
+
   it('joins a second workspace only when it was selected, and never twice for one shared folder', async () => {
     microsoft()
     const setup = mcpSetupTransactionRepository(env)
-    const begin = async (...keys: string[]) => {
-      const started = await setup.start(keys.map((workspaceKey) => ({ workspaceKey, workspaceLabel: workspaceKey })))
-      const cookie = await createMcpSetupCookie(new Request('https://rivolo.app/api'), env, started.transactionId, started.browserToken)
-      return { ...started, stage: (workspaceKey: string) => request({ setupTransactionId: started.transactionId, workspaceKey }, [cookie]) }
-    }
     const first = await begin('home', 'team')
     await setup.stageTarget({ ...first, workspaceKey: 'home', input: dropboxInput })
     expect((await first.stage('other')).status).toBe(400)
     expect((await first.stage('team')).status).toBe(200)
-    const { connection } = await setup.commit(first)
+    const { connection } = await setup.commit({ ...first, allowOneDrive: true })
     expect(connection.members.map(({ workspaceKey, profile }) => [workspaceKey, profile.provider])).toEqual([['home', 'dropbox'], ['team', 'onedrive']])
 
     // A colleague's account opens the same shared folder.
@@ -153,7 +210,7 @@ describe('enabling', () => {
     const join = async (providerAccountId: string, existingConnectionId?: string) => {
       const started = await setup.start([{ workspaceKey: 'team', workspaceLabel: 'Team' }])
       await setup.stageTarget({ ...started, workspaceKey: 'team', input: oneDriveInput({ providerAccountId }) })
-      return (await setup.commit({ ...started, existingConnectionId })).connection
+      return (await setup.commit({ ...started, existingConnectionId, allowOneDrive: true })).connection
     }
     const before = await join('alice')
     const after = await join('bob', before.connectionId)

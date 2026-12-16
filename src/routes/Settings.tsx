@@ -83,7 +83,8 @@ const formatSyncTime = (timestamp: number | null) => {
 const agentAccessTarget = (view: NotebookSyncView, provider: SyncProviderId): AgentAccessEnableTarget | null => {
   const { dropbox, googleDrive, oneDrive, activeProvider, status } = view
   if (provider === 'onedrive') {
-    return oneDrive.hasAuth && oneDrive.folderId ? { provider, folder: oneDrive.folderId } : null
+    const { hasAuth, folderId, accountId } = oneDrive
+    return hasAuth && folderId && accountId ? { provider, folder: folderId, accountId } : null
   }
   const dailyFolderId = activeProvider === provider && status.daily ? status.notebookChannel ?? undefined : undefined
   if (provider === 'dropbox') {
@@ -755,7 +756,7 @@ function AssistantAgentAccess({ workspaceId, workspaceKey, workspaceName, online
   const provider = view.activeProvider ?? 'dropbox'
   const target = agentAccessTarget(view, provider)
   const notReadyReason = provider === 'onedrive' && view.oneDrive.hasAuth
-    ? oneDriveAgentAccessBlock(view.oneDrive.folderId, oneDriveAvailable.agentAccess)
+    ? oneDriveAgentAccessBlock(view.oneDrive.accountId && view.oneDrive.folderId, oneDriveAvailable.agentAccess)
     : null
 
   const handleEnable = async () => {

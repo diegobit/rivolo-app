@@ -124,9 +124,9 @@ export const loadWorkspaceAgentCandidate = async (
 
   if (provider === 'onedrive') {
     const state = await providers.oneDriveState.getOneDriveState()
-    const { connected, folderId } = state
+    const { connected, folderId, accountId } = state
     const notReadyReason = connected
-      ? oneDriveAgentAccessBlock(folderId, oneDriveAgentAccess)
+      ? oneDriveAgentAccessBlock(accountId && folderId, oneDriveAgentAccess)
       : `Reconnect OneDrive before including ${workspace.name}.`
     return {
       ...base,
@@ -140,7 +140,7 @@ export const loadWorkspaceAgentCandidate = async (
       offlineReady: Boolean(status.offlineReady),
       localDirty: Boolean(status.localDirty),
       // Kept when new access is off, so an existing grant still matches.
-      enableTarget: connected && folderId ? { provider: 'onedrive', folder: folderId } : null,
+      enableTarget: connected && folderId && accountId ? { provider: 'onedrive', folder: folderId, accountId } : null,
       ready: notReadyReason === null,
       notReadyReason,
     }

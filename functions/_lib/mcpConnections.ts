@@ -802,6 +802,8 @@ export class McpSetupTransactionRepository {
     browserToken: string
     existingConnectionId?: string | null
     existingProfileId?: string | null
+    // Whether the deployment still gives agents new OneDrive access.
+    allowOneDrive?: boolean
   }): Promise<{ connection: McpConnectionMetadata; alreadyCommitted: boolean }> {
     if (!UUID.test(params.transactionId) || !BROWSER_TOKEN_PATTERN.test(params.browserToken)) {
       throw new McpSetupError(401, 'SETUP_EXPIRED', 'Agent access setup expired. Start again.')
@@ -912,6 +914,16 @@ export class McpSetupTransactionRepository {
           stagedVerifiedAt: row.verified_at,
           stagedEncryptedToken: row.encrypted_refresh_token,
         })
+      }
+
+      // The setting may have been turned off after this target was staged. A setup
+      // that already finished was answered above.
+      if (!params.allowOneDrive && prepared.some((item) => item.input.provider === 'onedrive')) {
+        throw new McpSetupError(
+          503,
+          'NOT_CONFIGURED',
+          'Agent access to OneDrive is not available on this deployment.',
+        )
       }
 
       // Two accounts can open the same shared OneDrive folder, so the account
