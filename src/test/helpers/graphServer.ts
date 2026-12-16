@@ -8,6 +8,8 @@ export const createGraphServer = () => {
   const items = new Map<string, DriveItem>()
   const texts = new Map<string, string>()
   const sessions = new Map<string, { address: string; name: string; text: string }>()
+  // Never reused, so concurrent uploads cannot share a file or session.
+  let created = 0
   const counters = { bytes: 0, downloads: [] as string[], commits: [] as string[] }
   const folder = '/drives/drive/items/notebook'
   const addFolder = (id: string, name: string, parent: string) => {
@@ -15,7 +17,7 @@ export const createGraphServer = () => {
     items.set(`/drives/drive/items/${id}`, item)
     return item
   }
-  addFolder('root', 'root', '')
+  Object.assign(addFolder('root', 'root', ''), { root: {} })
   addFolder('notebook', 'Rivolo', 'root')
   const addDay = (dayId: string, content: string, eTag = 'v1', uploadParent?: string) => {
     const yearId = [...items.values()].find((item) => item.folder && item.name === dayId.slice(0, 4) && item.parentReference?.id === 'notebook')?.id ?? `year-${dayId.slice(0, 4)}`
@@ -28,6 +30,18 @@ export const createGraphServer = () => {
     const elsewhere = items.get(`/drives/drive/items/file-${dayId}`)
     const id = elsewhere && elsewhere.parentReference?.id !== parent ? `file-${dayId}-${parent}` : `file-${dayId}`
     const item = { id, name: `${dayId}.md`, eTag, file: {}, parentReference: { driveId: 'drive', id: parent }, '@microsoft.graph.downloadUrl': `https://download.test/${id}` }
+    items.set(`/drives/drive/items/${id}`, item)
+    texts.set(id, content)
+    return item
+  }
+  const storeFile = (name: string, content: string, current: DriveItem | undefined, parent: string) => {
+    const eTag = `v${Number(current?.eTag.slice(1) ?? 0) + 1}`
+    if (name.endsWith('.md')) {
+      counters.commits.push(name.slice(0, -3))
+      return addDay(name.slice(0, -3), content, eTag, parent)
+    }
+    const id = current?.id ?? `probe-${++created}`
+    const item = { id, name, eTag, file: {}, parentReference: { driveId: 'drive', id: parent }, '@microsoft.graph.downloadUrl': `https://download.test/${id}` }
     items.set(`/drives/drive/items/${id}`, item)
     texts.set(id, content)
     return item
@@ -52,6 +66,10 @@ export const createGraphServer = () => {
   let failDay: string | null = null
   let driveType = 'personal'
   let ignoreConditions = false
+  // A precondition the final commit of a deferred upload does not honour.
+  let ignoredCommitCondition: 'If-Match' | 'If-None-Match' | null = null
+  // Finishes a file with its last bytes, although the commit was deferred.
+  let commitsEarly: ((item: DriveItem) => object | null) | null = null
   let afterBytes: (() => Promise<void>) | null = null
   const handle = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = String(input)
@@ -84,8 +102,13 @@ export const createGraphServer = () => {
       if (method === 'DELETE') { sessions.delete(url); return new Response(null, { status: 204 }) }
       session.text += new TextDecoder().decode(init?.body as Uint8Array)
       counters.bytes += (init?.body as Uint8Array).byteLength
-      await afterBytes?.()
-      afterBytes = null
+      if (session.name.endsWith('.md')) { await afterBytes?.(); afterBytes = null }
+      if (commitsEarly) {
+        const current = lookupPath(session.address)
+        const item = storeFile(session.name, session.text, current, current?.parentReference?.id ?? lookupPath(session.address.split(':/')[0])!.id)
+        const reply = commitsEarly(item)
+        return reply ? Response.json(reply, { status: current ? 200 : 201 }) : new Response(null, { status: 201 })
+      }
       return Response.json({ nextExpectedRanges: [] }, { status: 202 })
     }
     const address = url.replace('https://graph.microsoft.com/v1.0', '').split('?')[0]
@@ -108,24 +131,14 @@ export const createGraphServer = () => {
       if (!ignoreConditions && current && headers.get('If-None-Match') === '*') return new Response(null, { status: 409 })
       if (!ignoreConditions && current && headers.get('If-Match') && headers.get('If-Match') !== current.eTag) return new Response(null, { status: 412 })
       if (!current && headers.has('If-Match')) return new Response(null, { status: 404 })
-      const content = init!.body as string
-      const parent = current?.parentReference?.id ?? lookupPath(target.split(':/')[0])!.id
-      const eTag = `v${Number(current?.eTag.slice(1) ?? 0) + 1}`
-      if (name.endsWith('.md')) {
-        const updated = addDay(name.slice(0, -3), content, eTag, parent)
-        counters.commits.push(name.slice(0, -3)); return Response.json(updated)
-      }
-      const id = current?.id ?? `probe-${items.size}`
-      const item = { id, name, eTag, file: {}, parentReference: { driveId: 'drive', id: parent }, '@microsoft.graph.downloadUrl': `https://download.test/${id}` }
-      items.set(`/drives/drive/items/${id}`, item); texts.set(id, content)
-      return Response.json(item)
+      return Response.json(storeFile(name, init!.body as string, current, current?.parentReference?.id ?? lookupPath(target.split(':/')[0])!.id))
     }
     if (address.endsWith('/createUploadSession')) {
       const body = JSON.parse(init?.body as string)
       const target = address.replace('/createUploadSession', '')
       const current = lookupPath(target)
       if (current && headers.get('If-Match') && current.eTag !== headers.get('If-Match')) return new Response(null, { status: 412 })
-      const sessionUrl = `https://upload.test/${sessions.size + 1}`
+      const sessionUrl = `https://upload.test/${++created}`
       sessions.set(sessionUrl, { address: target, name: body.item.name, text: '' })
       return Response.json({ uploadUrl: sessionUrl })
     }
@@ -134,12 +147,10 @@ export const createGraphServer = () => {
       const session = sessions.get(body['@microsoft.graph.sourceUrl'])!
       if (session.name.includes(failDay ?? 'no-failure')) return new Response(null, { status: 500 })
       const current = lookupPath(address)
-      if (current && (headers.get('If-None-Match') === '*' || current.eTag !== headers.get('If-Match'))) return new Response(null, { status: 412 })
+      const condition = headers.has('If-None-Match') ? 'If-None-Match' : 'If-Match'
+      if (current && condition !== ignoredCommitCondition && current.eTag !== headers.get('If-Match')) return new Response(null, { status: 412 })
       if (!current && headers.has('If-Match')) return new Response(null, { status: 404 })
-      const dayId = session.name.slice(0, -3)
-      const updated = addDay(dayId, session.text, `v${Number(current?.eTag.slice(1) ?? 0) + 1}`, current?.parentReference?.id ?? lookupPath(address.split(':/')[0])?.id)
-      counters.commits.push(dayId)
-      return Response.json(updated)
+      return Response.json(storeFile(session.name, session.text, current, current?.parentReference?.id ?? lookupPath(address.split(':/')[0])!.id))
     }
     if (method === 'DELETE') {
       const item = items.get(address)
@@ -154,7 +165,7 @@ export const createGraphServer = () => {
       if (method === 'POST') {
         const { name } = JSON.parse(init?.body as string)
         if ([...items.values()].some((item) => item.parentReference?.id === parent.id && item.name === name)) return new Response(null, { status: 409 })
-        return Response.json(addFolder(`folder-${items.size}`, name, parent.id), { status: 201 })
+        return Response.json(addFolder(`folder-${++created}`, name, parent.id), { status: 201 })
       }
       const children = [...items.values()].filter((item) => item.parentReference?.id === parent.id)
       const start = Number(new URL(url).searchParams.get('$skiptoken') ?? 0)
@@ -174,6 +185,8 @@ export const createGraphServer = () => {
     share: (link: string, address: string) => { shares.set(link, address) },
     setPageSize: (size: number) => { pageSize = size },
     setDriveType: (type: string) => { driveType = type }, ignoreConditions: () => { ignoreConditions = true },
+    ignoreCommitCondition: (header: 'If-Match' | 'If-None-Match') => { ignoredCommitCondition = header },
+    commitEarly: (reply: (item: DriveItem) => object | null) => { commitsEarly = reply },
     setFailure: (dayId: string | null) => { failDay = dayId },
     afterBytes: (callback: () => Promise<void>) => { afterBytes = callback } }
 }

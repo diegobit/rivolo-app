@@ -6,7 +6,7 @@ import { isValidDayId } from './dates'
 export const GRAPH = 'https://graph.microsoft.com/v1.0'
 export const DEFAULT_ONEDRIVE_PATH = '/Rivolo'
 export type DriveItem = {
-  id: string; name: string; eTag: string; file?: object; folder?: object
+  id: string; name: string; eTag: string; file?: object; folder?: object; root?: object
   parentReference?: { driveId: string; id?: string }
   remoteItem?: DriveItem; webUrl?: string
   lastModifiedDateTime?: string
@@ -49,6 +49,17 @@ export class GraphConflict extends Error {
 export class GraphError extends Error {
   readonly status: number
   constructor(message: string, status: number) { super(message); this.status = status }
+}
+// The drive did not hold an upload back until the commit. It may have created
+// the file already, under the ID its reply names.
+class UndeferredUpload extends Error {
+  readonly created: boolean
+  readonly itemId: string | undefined
+  constructor(created: boolean, itemId?: string) {
+    super('OneDrive did not defer the upload commit. Conditional uploads must be verified for this account before syncing.')
+    this.created = created
+    this.itemId = itemId
+  }
 }
 export const requireFolder = (item: DriveItem) => {
   if (!item.folder) throw new Error('Choose a OneDrive notebook folder shared with permission to edit.')
@@ -197,12 +208,13 @@ export const createOneDriveGraph = (options: OneDriveGraphOptions) => {
     const response = await graphRequest(address, { method: 'PUT', headers: { 'Content-Type': 'text/markdown; charset=utf-8', ...condition }, body: content })
     return await response!.json() as DriveItem
   }
+  const unsupported = () => new Error('This OneDrive/SharePoint drive did not verify conditional file writes. Notes were not uploaded. Retry or check the account’s Graph support.')
+  const probeName = () => `.rivolo-condition-${crypto.randomUUID()}.txt`
   const verifyContentConditions = async (parent: string, key: string, guard: () => Promise<void>) => {
     if (verifiedContentConditions.has(key)) return
-    const name = `.rivolo-condition-${crypto.randomUUID()}.txt`
+    const name = probeName()
     const path = contentPath(parent, name)
     let probe: DriveItem | null = null
-    const unsupported = () => new Error('This OneDrive/SharePoint drive did not verify conditional file writes. Notes were not uploaded. Retry or check the account’s Graph support.')
     const expectCondition = async (operation: () => Promise<DriveItem>, statuses = [412]) => {
       try { probe = await operation() } catch (error) {
         if (error instanceof GraphConflict && statuses.includes(error.status)) return
@@ -234,11 +246,11 @@ export const createOneDriveGraph = (options: OneDriveGraphOptions) => {
     verifiedContentConditions.add(key)
   }
 
-  const uploadBusinessDay = async (parent: string, id: string, current: DriveItem | null, content: string, guard: () => Promise<void>, key: string) => {
+  const uploadBusinessDay = async (parent: string, id: string, current: DriveItem | null, content: string, guard: () => Promise<void>, probeGuard: () => Promise<void>, key: string) => {
     // Graph's deferred sourceUrl commit is personal-only. Business uses the
     // small-file endpoint after checking actual server conditional behavior on
     // a disposable probe, including a stale update and duplicate creation.
-    await verifyContentConditions(parent, key, guard)
+    await verifyContentConditions(parent, key, probeGuard)
     if (new TextEncoder().encode(content).byteLength > 250 * 1024 * 1024) throw new Error('This daily file exceeds Microsoft Graph’s 250 MB conditional content upload limit for this drive.')
     await guard()
     const uploaded = await putContent(current ? `${itemAddress(current)}/content` : contentPath(parent, `${id}.md`), content,
@@ -251,7 +263,92 @@ export const createOneDriveGraph = (options: OneDriveGraphOptions) => {
   // The final commit carries the precondition. A precondition on session creation
   // alone does not protect against another writer finishing while bytes upload.
   // Unsupported commit APIs fail closed; never retry with an unconditional PUT.
-  const uploadDay = async (parent: string, dayId: string, current: DriveItem | null, content: string, beforeCommit: () => Promise<void>) => {
+  const deferredUpload = async (parent: string, name: string, current: DriveItem | null, content: string, beforeCommit: () => Promise<void>) => {
+    const address = current ? itemAddress(current) : `${childAtPath(parent, name)}:`
+    const session = await graphRequest(`${address}/createUploadSession`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(current ? { 'If-Match': current.eTag } : {}) },
+      body: JSON.stringify({ deferCommit: true, item: { name, '@microsoft.graph.conflictBehavior': current ? 'replace' : 'fail' } }) })
+    const { uploadUrl } = await session!.json() as { uploadUrl: string }
+    if (!uploadUrl?.startsWith('https://')) throw new Error('OneDrive returned an invalid upload URL.')
+    const bytes = new TextEncoder().encode(content)
+    const chunkSize = 10 * 320 * 1024
+    try {
+      for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+        const end = Math.min(bytes.length, offset + chunkSize)
+        const response = await plainFetch(uploadUrl, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream', 'Content-Range': `bytes ${offset}-${end - 1}/${bytes.length}` }, body: bytes.slice(offset, end) })
+        if (response.status === 409 || response.status === 412) throw new GraphConflict()
+        if (response.status === 200 || response.status === 201) {
+          throw new UndeferredUpload(true, (await response.json().catch(() => null) as Partial<DriveItem> | null)?.id)
+        }
+        if (response.status !== 202) throw new UndeferredUpload(false)
+      }
+      await beforeCommit()
+      const commit = await graphRequest(current ? itemAddress(current) : childAtPath(parent, name), { method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...(current ? { 'If-Match': current.eTag } : { 'If-None-Match': '*' }) },
+        body: JSON.stringify({ name, '@microsoft.graph.conflictBehavior': current ? 'replace' : 'fail', '@microsoft.graph.sourceUrl': uploadUrl }) })
+      return await commit!.json() as DriveItem
+    } finally {
+      // Never send Graph credentials to the preauthorized session URL.
+      await plainFetch(uploadUrl, { method: 'DELETE' }).catch(() => undefined)
+    }
+  }
+  // A deferred upload answers 202 before any precondition is tested. Run the
+  // note's own commit path on a disposable file that changes after its bytes
+  // are uploaded, so only the final commit can notice.
+  const verifyDeferredConditions = async (parent: string, key: string, guard: () => Promise<void>) => {
+    if (verifiedContentConditions.has(key)) return
+    const name = probeName()
+    const owned = new Set<string>()
+    const own = (item: DriveItem) => {
+      owned.add(itemAddress(item))
+      if (!item.file || item.name !== name || !item.eTag) throw unsupported()
+      return item
+    }
+    const expectRejectedCommit = async (current: DriveItem | null, statuses: number[], change: () => Promise<DriveItem>) => {
+      let changed: DriveItem | null = null
+      try {
+        own(await deferredUpload(parent, name, current, 'Rejected deferred commit', async () => {
+          await guard()
+          const item = own(await change())
+          await guard()
+          changed = item
+        }))
+      } catch (error) {
+        if (error instanceof UndeferredUpload && error.created) {
+          // The reply may leave out the folder and revision. Read the file back
+          // by its random name in this folder, and own it only if it is the one
+          // the reply named.
+          const item = await getItem(childAtPath(parent, name), true)
+          if (item?.file && (!error.itemId || item.id.toLowerCase() === error.itemId.toLowerCase())) own(item)
+          throw unsupported()
+        }
+        if (!(error instanceof GraphConflict)) throw error
+        // An earlier refusal says nothing about the final commit.
+        if (changed && statuses.includes(error.status)) return changed as DriveItem
+      }
+      throw unsupported()
+    }
+    try {
+      await guard()
+      const created = await expectRejectedCommit(null, [409, 412], () =>
+        putContent(contentPath(parent, name), 'Rivolo conditional upload check', { 'If-None-Match': '*' }))
+      await expectRejectedCommit(created, [412], async () => {
+        const updated = await putContent(`${itemAddress(created)}/content`, 'Rivolo verified update', { 'If-Match': created.eTag })
+        if (updated.eTag === created.eTag) throw unsupported()
+        return updated
+      })
+    } finally {
+      // Only files returned for this random name are removed, at their latest
+      // revision. A drive that ignored a condition may have renamed a copy.
+      for (const address of owned) {
+        await guard()
+        const latest = await getItem(address, true)
+        if (latest?.name.startsWith(name.slice(0, -'.txt'.length))) await deleteItem(latest, guard)
+      }
+    }
+    verifiedContentConditions.add(key)
+  }
+
+  const uploadDay = async (parent: string, dayId: string, current: DriveItem | null, content: string, beforeCommit: () => Promise<void>, beforeProbe = beforeCommit) => {
     const drive = parent.match(/^\/drives\/([^/]+)\/items\//)?.[1]
     if (!drive) throw new Error('Invalid OneDrive upload parent.')
     const key = JSON.stringify([await options.accountKey(), drive])
@@ -262,33 +359,12 @@ export const createOneDriveGraph = (options: OneDriveGraphOptions) => {
       if (!['personal', 'business', 'documentLibrary'].includes(type)) throw new Error('OneDrive drive type could not be verified before upload.')
       driveTypes.set(key, type)
     }
-    if (type !== 'personal') return uploadBusinessDay(parent, dayId, current, content, beforeCommit, key)
-    const address = current ? itemAddress(current) : `${childAtPath(parent, `${dayId}.md`)}:`
-    const session = await graphRequest(`${address}/createUploadSession`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...(current ? { 'If-Match': current.eTag } : {}) },
-      body: JSON.stringify({ deferCommit: true, item: { name: `${dayId}.md`, '@microsoft.graph.conflictBehavior': current ? 'replace' : 'fail' } }) })
-    const { uploadUrl } = await session!.json() as { uploadUrl: string }
-    if (!uploadUrl?.startsWith('https://')) throw new Error('OneDrive returned an invalid upload URL.')
-    const bytes = new TextEncoder().encode(content)
-    const chunkSize = 10 * 320 * 1024
-    try {
-      for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-        const end = Math.min(bytes.length, offset + chunkSize)
-        const response = await plainFetch(uploadUrl, { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream', 'Content-Range': `bytes ${offset}-${end - 1}/${bytes.length}` }, body: bytes.slice(offset, end) })
-        if (response.status === 409 || response.status === 412) throw new GraphConflict()
-        if (response.status !== 202) throw new Error('OneDrive did not defer the upload commit. Conditional uploads must be verified for this account before syncing.')
-      }
-      await beforeCommit()
-      const commit = await graphRequest(current ? itemAddress(current) : childAtPath(parent, `${dayId}.md`), { method: 'PUT',
-        headers: { 'Content-Type': 'application/json', ...(current ? { 'If-Match': current.eTag } : { 'If-None-Match': '*' }) },
-        body: JSON.stringify({ name: `${dayId}.md`, '@microsoft.graph.conflictBehavior': current ? 'replace' : 'fail', '@microsoft.graph.sourceUrl': uploadUrl }) })
-      const uploaded = await commit!.json() as DriveItem
-      if (!uploaded.file || !uploaded.eTag || uploaded.name !== `${dayId}.md`) throw new Error('OneDrive returned an invalid daily upload result.')
-      itemAddress(uploaded)
-      return uploaded
-    } finally {
-      // Never send Graph credentials to the preauthorized session URL.
-      await plainFetch(uploadUrl, { method: 'DELETE' }).catch(() => undefined)
-    }
+    if (type !== 'personal') return uploadBusinessDay(parent, dayId, current, content, beforeCommit, beforeProbe, key)
+    await verifyDeferredConditions(parent, key, beforeProbe)
+    const uploaded = await deferredUpload(parent, `${dayId}.md`, current, content, beforeCommit)
+    if (!uploaded.file || !uploaded.eTag || uploaded.name !== `${dayId}.md`) throw new Error('OneDrive returned an invalid daily upload result.')
+    itemAddress(uploaded)
+    return uploaded
   }
   const deleteItem = async (item: DriveItem, beforeCommit: () => Promise<void>) => {
     await beforeCommit()

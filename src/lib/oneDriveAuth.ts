@@ -18,6 +18,8 @@ type OneDriveOAuthSession = {
   createdAt: number
   // The workspace that started sign-in. The callback completes into it.
   workspaceId?: string
+  // The account, connection and folder that sign-in was started for.
+  targetGeneration?: number
 }
 
 type OneDriveAccount = {
@@ -104,12 +106,12 @@ const fetchOneDriveAccount = async (accessToken: string) => {
   return account
 }
 
-const startAuth = async (workspaceId?: string) => {
+const startAuth = async (targetGeneration: number, workspaceId?: string) => {
   const clientId = await getOneDriveClientId()
   const codeVerifier = createCodeVerifier()
   const codeChallenge = await createCodeChallenge(codeVerifier)
   const state = createRandomToken()
-  saveOAuthSession({ codeVerifier, state, createdAt: Date.now(), ...(workspaceId ? { workspaceId } : {}) })
+  saveOAuthSession({ codeVerifier, state, createdAt: Date.now(), targetGeneration, ...(workspaceId ? { workspaceId } : {}) })
 
   const params = new URLSearchParams({
     response_type: 'code',
@@ -179,6 +181,12 @@ export const createOneDriveAuth = ({ getOneDriveState, updateOneDriveState }: On
     }
   }
 
+  const assertGeneration = async (started: number | undefined) => {
+    const state = await getOneDriveState()
+    if (state.targetGeneration !== started) throw new Error('OneDrive settings changed during sign-in. Please connect again.')
+    return state
+  }
+
   // Resolves with the verified Microsoft account, or null when it could not be read.
   const completeAuth = async (code: string, returnedState: string | null): Promise<string | null> => {
     const oauthSession = loadOAuthSession()
@@ -192,13 +200,11 @@ export const createOneDriveAuth = ({ getOneDriveState, updateOneDriveState }: On
     clearOAuthSession()
 
     await assertRegistered()
-    const before = await getOneDriveState()
+    const before = await assertGeneration(oauthSession.targetGeneration)
     const token = await exchangeAuthorizationCode(code, oauthSession.codeVerifier, workspaceId)
     const account = await fetchOneDriveAccount(token.accessToken).catch(() => null)
     await assertRegistered()
-    if ((await getOneDriveState()).targetGeneration !== before.targetGeneration) {
-      throw new Error('OneDrive settings changed during sign-in. Please connect again.')
-    }
+    await assertGeneration(oauthSession.targetGeneration)
     setToken(token)
     // Without the account, the folder must be verified again before any sync.
     await updateOneDriveState({
@@ -206,7 +212,7 @@ export const createOneDriveAuth = ({ getOneDriveState, updateOneDriveState }: On
       accountId: account?.id ?? null,
       accountEmail: account ? account.mail ?? account.userPrincipalName : null,
       accountName: account?.displayName ?? null,
-      ...(account && account.id === before.accountId ? {} : { folderId: null, folderAncestors: [], targetMessage: null, lastSyncAt: null }),
+      ...(account && account.id === before.accountId ? {} : { folderId: null, targetMessage: null, lastSyncAt: null }),
     })
     return account?.id ?? null
   }
@@ -224,7 +230,7 @@ export const createOneDriveAuth = ({ getOneDriveState, updateOneDriveState }: On
   }
 
   return {
-    startOneDriveAuth: () => startAuth(workspaceId),
+    startOneDriveAuth: async () => startAuth((await getOneDriveState()).targetGeneration, workspaceId),
     getOneDriveAccessToken,
     authorizedOneDriveFetch: createAuthorizedFetch(getOneDriveAccessToken),
     disconnectOneDriveAuth,

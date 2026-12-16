@@ -11,8 +11,10 @@ export type OneDriveState = {
   // The verified folder behind filePath, as a canonical drive and item ID.
   // Null until Rivolo has resolved it and checked the other workspaces.
   folderId: string | null
-  // Folders containing folderId, nearest first, as far as they can be seen.
-  folderAncestors: string[]
+  // What has been seen above each folder this workspace tried, nearest first, by
+  // lowercased folder ID. It says where a folder is, not that it may be used, so
+  // it outlives a refused folder, another link and a new sign-in.
+  folderAncestry: Record<string, string[]>
   // Increases whenever the account, connection or folder changes, so work
   // started for an earlier target cannot finish into the current one.
   targetGeneration: number
@@ -24,11 +26,15 @@ export type OneDriveState = {
   accountName: string | null
 }
 
+// What one check could see above a folder. Complete only when it reached the
+// drive root, so nothing further up is missing.
+export type FolderAncestry = { ancestors: string[]; complete: boolean }
+
 const DEFAULT_STATE: OneDriveState = {
   connected: false,
   filePath: '/Rivolo',
   folderId: null,
-  folderAncestors: [],
+  folderAncestry: {},
   targetGeneration: 0,
   targetMessage: null,
   lastSyncAt: null,
@@ -36,6 +42,9 @@ const DEFAULT_STATE: OneDriveState = {
   accountEmail: null,
   accountName: null,
 }
+
+export const knownAncestors = (state: OneDriveState, folderId: string | null) =>
+  (folderId && state.folderAncestry[folderId.toLowerCase()]) || []
 
 const CHANGED = 'OneDrive account or notebook changed during sync. The previous operation was stopped.'
 const DISCONNECTED = 'OneDrive is not connected. Connect it again to keep syncing. Local notes remain available.'
@@ -90,7 +99,7 @@ export const createOneDriveState = ({ getJsonSetting, updateJsonSetting, flushDa
     return { ...DEFAULT_STATE, ...await getJsonSetting<OneDriveState>('onedrive.state') }
   }
 
-  const updateOneDriveState = (updates: Partial<Omit<OneDriveState, 'targetGeneration'>>) => write((current) => {
+  const updateOneDriveState = (updates: Partial<Omit<OneDriveState, 'targetGeneration' | 'folderAncestry'>>) => write((current) => {
     const next = { ...current, ...updates }
     const changed = next.accountId !== current.accountId || next.connected !== current.connected
     return { ...next, targetGeneration: current.targetGeneration + (changed ? 1 : 0) }
@@ -99,8 +108,20 @@ export const createOneDriveState = ({ getJsonSetting, updateJsonSetting, flushDa
   // The time of the last check is a display hint, not worth a database save.
   const recordOneDriveSync = () => write((current) => ({ ...current, lastSyncAt: Date.now() }), { durable: false })
 
+  // Records where a folder sits now and returns everything known to contain it.
+  // A view that stops short of the drive root can add folders, but cannot show
+  // that the folder left one that was seen before.
+  const saveOneDriveAncestors = async (folderId: string, { ancestors, complete }: FolderAncestry) => {
+    const merge = (state: OneDriveState) => complete ? ancestors : [...new Set([...ancestors, ...knownAncestors(state, folderId)])]
+    const state = await getOneDriveState()
+    if (knownAncestors(state, folderId).join('\n') === merge(state).join('\n')) return merge(state)
+    return knownAncestors(await write((current) => ({
+      ...current, folderAncestry: { ...current.folderAncestry, [folderId.toLowerCase()]: merge(current) },
+    })), folderId)
+  }
+
   const updateOneDriveFilePath = (filePath: string) => write((current) => current.filePath === filePath ? current : {
-    ...current, filePath, folderId: null, folderAncestors: [], targetMessage: null, lastSyncAt: null,
+    ...current, filePath, folderId: null, targetMessage: null, lastSyncAt: null,
     targetGeneration: current.targetGeneration + 1,
   })
 
@@ -108,11 +129,11 @@ export const createOneDriveState = ({ getJsonSetting, updateJsonSetting, flushDa
     assertMatches(await getOneDriveState(), target)
   }
 
-  return { getOneDriveState, updateOneDriveState, recordOneDriveSync, updateOneDriveFilePath, assertOneDriveTarget }
+  return { getOneDriveState, updateOneDriveState, recordOneDriveSync, saveOneDriveAncestors, updateOneDriveFilePath, assertOneDriveTarget }
 }
 
 export const {
-  getOneDriveState, updateOneDriveState, recordOneDriveSync, updateOneDriveFilePath, assertOneDriveTarget,
+  getOneDriveState, updateOneDriveState, recordOneDriveSync, saveOneDriveAncestors, updateOneDriveFilePath, assertOneDriveTarget,
 } = createOneDriveState({
   getJsonSetting: lazy(() => getJsonSetting),
   updateJsonSetting: lazy(() => updateJsonSetting),

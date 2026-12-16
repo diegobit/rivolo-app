@@ -33,7 +33,8 @@ export const createOneDriveDailyRemote = ({
     const address = parent?.id
       ? `/drives/${encodeURIComponent(parent.driveId)}/items/${encodeURIComponent(parent.id)}`
       : await ensureDayParent(folder, dayId)
-    return async (content: string, beforeCommit: () => Promise<void>) => remoteFile(await uploadDay(address, dayId, current?.item ?? null, content, beforeCommit))
+    return async (content: string, beforeCommit: () => Promise<void>, beforeProbe = beforeCommit) =>
+      remoteFile(await uploadDay(address, dayId, current?.item ?? null, content, beforeCommit, beforeProbe))
   },
   exists: async (ref: string) => Boolean(await getItem(ref, true)),
   assertFolder: assertNotebookFolder,

@@ -6,6 +6,7 @@ import { useSyncProviderActions } from './useSyncProviderActions'
 const syncActions = vi.hoisted(() => ({
   pullFromSyncAndRefresh: vi.fn(),
   pushToSyncAndRefresh: vi.fn(),
+  recordSyncAttention: vi.fn(),
   blockedPushMessage: vi.fn((reason: string) => `blocked: ${reason}`),
 }))
 
@@ -35,7 +36,7 @@ vi.mock('../../lib/workspaceRegistry', () => ({
 }))
 vi.mock('../../lib/sync', () => ({ disconnectProvider: vi.fn() }))
 
-const setupActions = (localDirty: boolean, workspaceId?: string) => {
+const setupActions = (localDirty: boolean, workspaceId?: string, daily?: boolean) => {
   const setStatus = vi.fn()
   const loadProviderStates = vi.fn(async () => undefined)
   const loadSyncState = vi.fn(async () => undefined)
@@ -48,6 +49,7 @@ const setupActions = (localDirty: boolean, workspaceId?: string) => {
         activeProvider: provider,
         connected: true,
         localDirty,
+        daily,
         online: true,
         setStatus,
         loadProviderStates,
@@ -297,6 +299,28 @@ describe('useSyncProviderActions', () => {
     syncActions.pushToSyncAndRefresh.mockResolvedValueOnce({ status: 'clean' })
     await act(() => result.current.handlePush())
     expect(syncActions.pushToSyncAndRefresh).toHaveBeenLastCalledWith(false, 'work', { quiet: true })
+  })
+
+  it('offers both copies when a hidden daily workspace uploads only some of its days', async () => {
+    const attention = '2026-10-01: different notes without a shared baseline.'
+    workspace.isActiveWorkspace.mockImplementation((id: string) => id === 'legacy')
+    syncActions.recordSyncAttention.mockClear()
+    const hidden = setupActions(true, 'work', true)
+    syncActions.pushToSyncAndRefresh.mockResolvedValueOnce({ status: 'pushed', attention })
+    await act(() => hidden.result.current.handlePush())
+    expect(hidden.setStatus).toHaveBeenLastCalledWith(attention)
+    expect(hidden.result.current).toMatchObject({ pullRefused: true, pushBlocked: true })
+    expect(syncActions.recordSyncAttention).not.toHaveBeenCalled()
+
+    syncActions.pushToSyncAndRefresh.mockResolvedValueOnce({ status: 'pushed' })
+    await act(() => hidden.result.current.handlePush(true))
+    expect(hidden.result.current).toMatchObject({ pullRefused: false, pushBlocked: false })
+
+    // The shown workspace has its own alert with both choices.
+    const shown = setupActions(true, 'legacy', true)
+    syncActions.pushToSyncAndRefresh.mockResolvedValueOnce({ status: 'pushed', attention })
+    await act(() => shown.result.current.handlePush())
+    expect(shown.result.current).toMatchObject({ pullRefused: false, pushBlocked: false })
   })
 
   it('blocks manual pull when another tab owns the primary lease', async () => {

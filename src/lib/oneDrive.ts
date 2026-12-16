@@ -51,7 +51,7 @@ export const createOneDrive = ({
       await disconnectOneDriveAuth()
       await updateOneDriveState({
         connected: false, accountId: null, accountName: null, accountEmail: null,
-        folderId: null, folderAncestors: [], targetMessage: null, lastSyncAt: null,
+        folderId: null, targetMessage: null, lastSyncAt: null,
       })
     },
   }

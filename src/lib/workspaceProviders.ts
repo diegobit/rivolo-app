@@ -21,9 +21,10 @@ import { createOneDriveAuth, getPendingOneDriveAuthWorkspaceId } from './oneDriv
 import * as legacyOneDriveAuth from './oneDriveAuth'
 import { createOneDriveDailySync } from './oneDriveDailySync'
 import { createOneDriveFolder, setOneDrivePeers } from './oneDriveFolder'
+import * as legacyOneDriveFolder from './oneDriveFolder'
 import { createOneDriveGraphClient } from './oneDriveGraph'
 import * as legacyOneDriveGraph from './oneDriveGraph'
-import { createOneDriveState } from './oneDriveState'
+import { createOneDriveState, type FolderAncestry } from './oneDriveState'
 import * as legacyOneDriveState from './oneDriveState'
 import { createSync } from './sync'
 import * as legacySync from './sync'
@@ -70,10 +71,11 @@ const bindWorkspaceProviders = (workspaceId: string) => {
   const oneDriveState = createOneDriveState({ ...settings, flushDatabaseSave: database.flushDatabaseSave })
   const oneDriveAuth = createOneDriveAuth(oneDriveState, workspaceId)
   const oneDriveGraph = createOneDriveGraphClient({ ...oneDriveAuth, ...oneDriveState })
+  const oneDriveFolder = createOneDriveFolder({ workspaceId, graph: oneDriveGraph, ...oneDriveState })
   const oneDrive = createOneDrive({
     ...oneDriveAuth, ...oneDriveState, ...state,
-    ...createOneDriveFolder({ workspaceId, graph: oneDriveGraph, ...oneDriveState }),
-    ...createOneDriveDailySync({ workspaceId, graph: oneDriveGraph, ...oneDriveState, storage: dailySyncStorage }),
+    ...oneDriveFolder,
+    ...createOneDriveDailySync({ workspaceId, graph: oneDriveGraph, ...oneDriveState, ...oneDriveFolder, storage: dailySyncStorage }),
   })
   const sync = createSync({
     ...syncState,
@@ -97,6 +99,7 @@ const bindWorkspaceProviders = (workspaceId: string) => {
     oneDriveState,
     oneDriveAuth,
     oneDriveGraph,
+    oneDriveFolder,
     hashtags: createHashtagRepository(database),
     llmContext: createLlmContext(days),
   }
@@ -120,6 +123,7 @@ const legacyProviders: WorkspaceProviders = {
   oneDriveState: legacyOneDriveState,
   oneDriveAuth: legacyOneDriveAuth,
   oneDriveGraph: legacyOneDriveGraph,
+  oneDriveFolder: legacyOneDriveFolder,
   hashtags: legacyHashtags,
   llmContext: legacyLlmContext,
 }
@@ -141,13 +145,13 @@ setOneDrivePeers(async (workspaceId) => {
     if (id === workspaceId) continue
     const { oneDriveGraph, oneDriveState, sync } = getWorkspaceProviders(id)
     if (await sync.getActiveProviderId() !== 'onedrive') continue
-    const { connected, folderId, folderAncestors } = await oneDriveState.getOneDriveState()
-    if (!connected || !folderId) continue
+    const { connected, folderId, accountId } = await oneDriveState.getOneDriveState()
+    if (!folderId) continue
     peers.push({
       folder: folderId,
-      ancestors: folderAncestors,
-      getItem: oneDriveGraph.getItem,
-      saveAncestors: (ancestors: string[]) => oneDriveState.updateOneDriveState({ folderAncestors: ancestors }),
+      account: accountId,
+      getItem: connected ? oneDriveGraph.getItem : null,
+      saveAncestors: (ancestry: FolderAncestry) => oneDriveState.saveOneDriveAncestors(folderId, ancestry),
     })
   }
   return peers

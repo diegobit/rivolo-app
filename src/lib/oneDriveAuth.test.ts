@@ -4,9 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createOneDriveAuth, readOneDriveClientId } from './oneDriveAuth'
 import type { OneDriveState } from './oneDriveState'
 
+const redirect = vi.hoisted(() => vi.fn())
+vi.mock('./providerSignInRedirect', () => ({ redirectToProviderSignIn: redirect }))
+
 // Failure: a Microsoft sign-in completes into the wrong, deleted or changed
 // workspace, or leaves a credential where page scripts can read it.
-const signIn = { state: 'expected', codeVerifier: 'verifier', workspaceId: 'work' }
+const signIn = { state: 'expected', codeVerifier: 'verifier', workspaceId: 'work', targetGeneration: 1 }
 const start = (session: object = signIn) =>
   sessionStorage.setItem('onedrive.oauth', JSON.stringify({ createdAt: Date.now(), ...session }))
 const register = (...ids: string[]) => set('rivolo.workspaces.v2', {
@@ -33,7 +36,7 @@ beforeEach(async () => {
   sessionStorage.clear()
   await register('work')
   state = {
-    connected: false, filePath: '/Rivolo', folderId: '/drives/d/items/old', folderAncestors: ['/drives/d/items/root'], targetGeneration: 1,
+    connected: false, filePath: '/Rivolo', folderId: '/drives/d/items/old', folderAncestry: { '/drives/d/items/old': ['/drives/d/items/root'] }, targetGeneration: 1,
     targetMessage: null, lastSyncAt: 5, accountId: 'alice', accountEmail: null, accountName: 'Alice',
   }
 })
@@ -76,7 +79,7 @@ describe('OneDrive sign-in', () => {
     await Promise.all([auth.completeOneDriveAuth('code', 'expected'), auth.completeOneDriveAuth('code', 'expected')])
     expect(fetchMock).toHaveBeenCalledTimes(2)
     expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('X-Rivolo-Connection')).toBe('work')
-    expect(state).toMatchObject({ connected: true, accountId: 'bob', accountName: 'Bob', filePath: '/Rivolo', folderId: null, folderAncestors: [] })
+    expect(state).toMatchObject({ connected: true, accountId: 'bob', accountName: 'Bob', filePath: '/Rivolo', folderId: null })
     expect(JSON.stringify([state, { ...sessionStorage }, { ...localStorage }])).not.toContain('secret-access')
     expect(await auth.getOneDriveAccessToken()).toBe('secret-access')
   })
@@ -86,7 +89,7 @@ describe('OneDrive sign-in', () => {
     answer({ id: 'alice', displayName: 'Alice', userPrincipalName: 'alice@example.com' })
     await open().completeOneDriveAuth('same', 'expected')
     expect(state).toMatchObject({ connected: true, folderId: '/drives/d/items/old', accountEmail: 'alice@example.com' })
-    start()
+    start({ ...signIn, targetGeneration: state.targetGeneration })
     answer(null)
     await open().completeOneDriveAuth('unknown', 'expected')
     expect(state).toMatchObject({ connected: true, accountId: null, folderId: null })
@@ -104,6 +107,28 @@ describe('OneDrive sign-in', () => {
     })
     await expect(open().completeOneDriveAuth(message, 'expected')).rejects.toThrow(message)
     expect(state).toMatchObject({ connected: false, accountId: 'alice' })
+  })
+
+  it('refuses a sign-in started for earlier or unrecorded settings without using its code', async () => {
+    const fetchMock = answer()
+    start({ ...signIn, targetGeneration: undefined })
+    await expect(open().completeOneDriveAuth('unrecorded', 'expected')).rejects.toThrow('settings changed during sign-in')
+    start()
+    state = { ...state, accountId: 'carol', targetGeneration: 2 }
+    await expect(open().completeOneDriveAuth('stale', 'expected')).rejects.toThrow('settings changed during sign-in')
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(state).toMatchObject({ connected: false, accountId: 'carol' })
+  })
+
+  it('records the settings in place when sign-in starts, not those after Microsoft is ready', async () => {
+    redirect.mockImplementation(async () => undefined)
+    vi.stubGlobal('fetch', async () => { state = { ...state, targetGeneration: 2 }; return Response.json({ clientId: 'client' }) })
+    await open().startOneDriveAuth()
+    expect(redirect).toHaveBeenCalledOnce()
+    const fetchMock = answer()
+    const { state: nonce } = JSON.parse(sessionStorage.getItem('onedrive.oauth')!)
+    await expect(open().completeOneDriveAuth('started-earlier', nonce)).rejects.toThrow('settings changed during sign-in')
+    expect(fetchMock).not.toHaveBeenCalled()
   })
 
   it('disconnects when the refresh credential has expired or belongs to another account', async () => {

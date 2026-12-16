@@ -37,6 +37,8 @@ import {
 } from './workspaceRegistry'
 import { DEFAULT_GOOGLE_DRIVE_FILE_NAME, DEFAULT_GOOGLE_DRIVE_FOLDER_NAME } from './googleDriveState'
 import { DEFAULT_DROPBOX_PATH } from './dropbox'
+import { BLOCKED_RECHECK_MS } from './oneDriveFolder'
+import { knownAncestors } from './oneDriveState'
 import { DEFAULT_ONEDRIVE_PATH } from './oneDriveGraph'
 import { runWorkspaceLeaveHooks } from './workspaceLeaveHooks'
 import { setWorkspaceSyncGate, type GateCandidate } from './workspaceSyncGate'
@@ -630,7 +632,7 @@ const readNotebookIdentity = async (workspaceId: string, provider: SyncProviderI
     const state = await providers.oneDriveState.getOneDriveState()
     return {
       ids: state.folderId ? [state.folderId] : [],
-      ancestors: state.folderAncestors,
+      ancestors: knownAncestors(state, state.folderId),
       path: oneDriveNotebookPath(state.filePath),
       account: state.accountId,
       connected: state.connected,
@@ -740,6 +742,19 @@ export const findNotebookTargetConflict = async (
 // Sync refuses to run while two workspaces resolve to the same notebook.
 // `candidate` is a folder about to be used, before it is stored.
 export const assertDistinctNotebook = async (workspaceId: string, candidate?: NotebookCandidate) => {
+  try {
+    await checkDistinctNotebook(workspaceId, candidate)
+  } catch (error) {
+    // A stored overlap may be out of date: the OneDrive folder may have been
+    // moved out since. Without this the sync that would notice never starts.
+    const { sync, oneDriveFolder } = getWorkspaceProviders(workspaceId)
+    if (candidate || await sync.getActiveProviderId() !== 'onedrive') throw error
+    try { await oneDriveFolder.recheckOneDriveFolder(BLOCKED_RECHECK_MS) } catch { throw error }
+    await checkDistinctNotebook(workspaceId)
+  }
+}
+
+const checkDistinctNotebook = async (workspaceId: string, candidate?: NotebookCandidate) => {
   const provider = await getWorkspaceProviders(workspaceId).sync.getActiveProviderId()
   if (!provider) return
   const stored = await readNotebookIdentity(workspaceId, provider)

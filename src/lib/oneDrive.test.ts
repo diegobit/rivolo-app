@@ -52,9 +52,9 @@ describe('uploading', () => {
     expect(await (await sync()).pushToSync()).toMatchObject({ status: 'pushed' })
     expect(graph.counters.commits).toEqual([id])
     expect(graph.counters.downloads).toEqual([])
-    const session = graph.fetch.mock.calls.find(([url]) => String(url).endsWith('/createUploadSession'))!
+    const session = graph.fetch.mock.calls.find(([url]) => String(url).endsWith(`/file-${id}/createUploadSession`))!
     expect(JSON.parse(session[1]!.body as string).deferCommit).toBe(true)
-    const commit = graph.fetch.mock.calls.find(([url, init]) => String(url).startsWith('https://graph') && init?.method === 'PUT')!
+    const commit = graph.fetch.mock.calls.find(([url, init]) => String(url).endsWith(`/file-${id}`) && init?.method === 'PUT')!
     expect(new Headers(commit[1]!.headers).get('If-Match')).toBe('v1')
     expect(await (await sync()).pullFromSync({ dayIds: [id] })).toEqual({ status: 'noop' })
     expect(await local()).toBe('Caffè ☕\n\n\n')
@@ -96,6 +96,68 @@ describe('uploading', () => {
     expect(await local()).toBe('Private local note')
   })
 
+  it.each(['If-Match', 'If-None-Match'] as const)('never uploads notes to a personal drive whose final commit ignores %s', async (header) => {
+    graph.ignoreCommitCondition(header)
+    await saveDay('Private local note')
+    await expect((await sync()).pushToSync()).rejects.toThrow('did not verify conditional file writes')
+    const sent = graph.fetch.mock.calls.filter(([url]) => String(url).startsWith('https://upload.test/'))
+      .map(([, init]) => new TextDecoder().decode(init?.body as Uint8Array | undefined))
+    expect(sent.join()).toContain('Rejected deferred commit')
+    expect(sent.join()).not.toContain('Private local note')
+    expect(graph.counters.commits).toEqual([])
+    expect(probes()).toEqual([])
+    expect(await local()).toBe('Private local note')
+  })
+
+  it.each([
+    // Microsoft's documented upload reply has neither a folder nor a revision.
+    ['a short reply', ({ id, name }: { id: string; name: string }) => ({ id, name, file: {} })],
+    ['an empty reply', () => null],
+  ])('removes the file of a personal drive that commits with the bytes, after %s', async (_, reply) => {
+    graph.commitEarly(reply)
+    await saveDay('Private local note')
+    await expect((await sync()).pushToSync()).rejects.toThrow('did not verify conditional file writes')
+    expect(probes()).toEqual([])
+    const removed = graph.fetch.mock.calls.filter(([url, init]) => init?.method === 'DELETE' && String(url).startsWith('https://graph'))
+    expect(removed.map(([, init]) => new Headers(init!.headers).get('If-Match'))).toEqual(['v1'])
+    expect([...graph.texts.values()].some((text) => text.includes('Private local note'))).toBe(false)
+    expect(graph.counters.commits).toEqual([])
+    expect(await local()).toBe('Private local note')
+  })
+
+  it('deletes nothing when an early reply names a file other than the check’s own', async () => {
+    await synced({ [previous]: 'History' })
+    graph.commitEarly(() => ({ id: `file-${previous}`, name: `${previous}.md`, file: {} }))
+    await saveDay('Private local note')
+    await expect((await sync()).pushToSync()).rejects.toThrow('did not verify conditional file writes')
+    expect(graphCalls().filter((call) => call.startsWith('DELETE'))).toEqual([])
+    expect(cloud(previous)).toContain('History')
+  })
+
+  it('checks a personal drive once, at the final commit, and leaves nothing behind', async () => {
+    await synced({ [id]: 'First' })
+    await saveDay('Second')
+    await (await sync()).pushToSync()
+    const commits = graph.fetch.mock.calls.filter(([url, init]) => String(url).startsWith('https://graph') &&
+      init?.method === 'PUT' && String(init.body).includes('sourceUrl') && String(init.body).includes('.rivolo-condition-'))
+    expect(commits.map(([, init]) => [new Headers(init!.headers).get('If-None-Match'), new Headers(init!.headers).get('If-Match')]))
+      .toEqual([['*', null], [null, 'v1']])
+    expect(probes()).toEqual([])
+    graph.fetch.mockClear()
+    await saveDay('Third')
+    await (await sync()).pushToSync()
+    expect(graphCalls().filter((call) => call.includes('rivolo-condition'))).toEqual([])
+    expect(graph.counters.commits).toEqual([id, id])
+  })
+
+  it('does not take a refusal before the final commit as proof', async () => {
+    await saveDay('Private local note')
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).endsWith('/createUploadSession') ? new Response(null, { status: 412 }) : graph.fetch(input, init))
+    await expect((await sync()).pushToSync()).rejects.toThrow('did not verify conditional file writes')
+    expect(graph.counters.commits).toEqual([])
+  })
+
   it('keeps typing done during an upload, then combines it without repeating remote lines', async () => {
     await synced({ [id]: 'First' })
     await saveDay('First\nAlice')
@@ -128,7 +190,7 @@ describe('uploading', () => {
     let drop = true
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       const response = await graph.fetch(input, init)
-      if (drop && String(input).startsWith('https://graph') && init?.method === 'PUT') { drop = false; throw new TypeError('Failed to fetch') }
+      if (drop && String(input).endsWith(`/file-${id}`) && init?.method === 'PUT') { drop = false; throw new TypeError('Failed to fetch') }
       return response
     })
     await expect((await sync()).pushToSync()).rejects.toThrow('Failed to fetch')
@@ -175,6 +237,19 @@ describe('two people in one folder', () => {
     graph.addDay(id, doc('Bob, written meanwhile'))
     await (await sync()).pushToSync()
     expect(cloud()).toContain('Bob, written meanwhile\nAlice, written offline')
+  })
+
+  it.each(['pushToSync', 'pullFromSync'] as const)('keeps the cloud authors of text already on this device when the first %s finds no baseline', async (first) => {
+    const bobs = await writeNotebookAuthors(doc('One\nTwo'), new Map([[id, ['Bob', 'Carol']]]))
+    graph.addDay(id, bobs)
+    await saveDay('One\nTwo')
+    await (await sync())[first]()
+    expect(cloud()).toBe(bobs)
+    expect(graph.counters.commits).toEqual([])
+    expect(await dirty()).toBe(false)
+    await saveDay('One\nTwo\nThree')
+    await (await sync()).pushToSync()
+    expect((await readNotebookAuthors(cloud()!)).get(id)).toEqual(['Bob', 'Carol', 'Alice'])
   })
 
   it('keeps both copies of an unrelated first sync until someone chooses', async () => {
@@ -400,12 +475,14 @@ describe('sign-in and folder changes', () => {
 describe('request budgets', () => {
   it('edits an existing day without looking up its year and month folders', async () => {
     await synced({ [id]: 'Before' })
+    // The first upload also checks that the drive honours preconditions.
+    await saveDay('During')
+    await (await sync()).pushToSync()
     await saveDay('After')
     graph.fetch.mockClear()
     await (await sync()).pushToSync()
     expect(graphCalls()).toEqual([
       'GET /drives/drive/items/notebook:/2026/10/2026-10-01.md',
-      'GET /drives/drive?$select=driveType',
       'POST /drives/drive/items/file-2026-10-01/createUploadSession',
       'PUT /drives/drive/items/file-2026-10-01',
     ])
