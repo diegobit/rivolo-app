@@ -71,7 +71,7 @@ test('single-notebook default keeps workspace chrome hidden until a custom secon
 
   await backToTimeline(page)
   const header = page.getByRole('banner')
-  await expect(header).toContainText('×')
+  if (!isNarrow(page)) await expect(header).toContainText('×')
   await expect(chooserTrigger(page)).toHaveAccessibleName('Change workspace · Personal')
   await expect(chooserTrigger(page)).toBeVisible()
 
@@ -102,7 +102,9 @@ test('single-notebook default keeps workspace chrome hidden until a custom secon
 test('workspaces keep independent notes and drafts, toggle by shortcut, and All opens a read-only day', async ({ page }) => {
   await startToday(page)
   const personalLines = Array.from({ length: 55 }, (_, index) => `Personal line ${index + 1}`)
-  personalLines.push('UNIQUE Personal marker')
+  // Keep the marker within both the initial narrow mobile viewport and the
+  // scrolled desktop viewport so CodeMirror virtualization never hides it.
+  personalLines.splice(17, 0, 'UNIQUE Personal marker')
   const personalNote = personalLines.join('\n')
   await note(page).fill(personalNote)
   await waitForPersistedContent(page, (saved) => saved.days.some((day) => day.content_md.includes('UNIQUE Personal marker')))

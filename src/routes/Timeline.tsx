@@ -520,6 +520,7 @@ const LOG_SCOPE = 'TimelinePerf'
 
 export default function Timeline() {
   const days = useDaysStore((state) => state.days)
+  const daysWorkspaceId = useDaysStore((state) => state.workspaceId)
   const loading = useDaysStore((state) => state.loading)
   const daysLoaded = useDaysStore((state) => state.loaded)
   const loadingMore = useDaysStore((state) => state.loadingMore)
@@ -1383,7 +1384,7 @@ export default function Timeline() {
     if (!timelineUnmounted.current && restoredWorkspacePosition.current) saveWorkspacePosition()
   }, [saveWorkspacePosition])
   useEffect(() => {
-    if (!daysLoaded || loading || restoredWorkspacePosition.current) return
+    if (!daysLoaded || daysWorkspaceId !== workspace.id || loading || restoredWorkspacePosition.current) return
     restoredWorkspacePosition.current = true
     const requestedDayId = takeWorkspaceDayRequest(workspace.id)
     // Always consume the saved position so a stale one never applies later.
@@ -1433,7 +1434,7 @@ export default function Timeline() {
         if (!timelineUnmounted.current) revealDay(dayId, undefined, 'center', false, 'auto')
       }))
     })()
-  }, [days, daysLoaded, loadDay, loading, pinDayForEditorMount, revealDay, workspace])
+  }, [days, daysLoaded, daysWorkspaceId, loadDay, loading, pinDayForEditorMount, revealDay, workspace])
 
   const handleRetryLoad = useCallback(() => {
     void loadTimeline()
