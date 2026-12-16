@@ -10,10 +10,13 @@ export const createCloud = async (provider: CloudProvider, storage: Storage) => 
   const cloud = {
     content: archive('remote text'), version: 1, exists: true,
     folderExists: true, parents: ['folder-1'],
-    headBefore: undefined as string | undefined,
-    headAfter: undefined as string | undefined,
+    headBefore: 'head-before' as string | undefined,
+    headAfter: 'head-after' as string | undefined,
     conflictContent: archive('concurrent remote edit'),
-    revisions: [] as { id: string; modifiedTime: string }[],
+    revisions: [
+      { id: 'head-before', modifiedTime: '2026-07-11T10:00:00Z' },
+      { id: 'head-after', modifiedTime: '2026-07-11T10:02:00Z' },
+    ],
     rejectBearerOnce: false, uploadConflict: false,
     beforeDownload: undefined as (() => Promise<void>) | undefined,
     beforeUpload: undefined as (() => Promise<void>) | undefined,
@@ -63,6 +66,21 @@ export const createCloud = async (provider: CloudProvider, storage: Storage) => 
       return Response.json({ accessToken: `${provider}-token-${cloud.tokens}`, expiresAt: Date.now() + 3_600_000 })
     }
     expect(headers.get('Authorization')).toBe(`Bearer ${provider}-token-${cloud.tokens}`)
+    if (provider === 'dropbox' && url.href === 'https://api.dropboxapi.com/2/users/get_current_account') {
+      expect(method).toBe('POST')
+      return Response.json({
+        account_id: 'account',
+        email: 'person@example.com',
+        name: { display_name: 'Person' },
+      })
+    }
+    if (provider === 'google-drive' && url.origin === 'https://www.googleapis.com' &&
+        url.pathname === '/drive/v3/about') {
+      expect(url.searchParams.get('fields')).toBe('user')
+      return Response.json({
+        user: { permissionId: 'account', emailAddress: 'person@example.com', displayName: 'Person' },
+      })
+    }
     if (cloud.rejectBearerOnce) {
       cloud.rejectBearerOnce = false
       return new Response('expired token', { status: 401 })
@@ -83,8 +101,9 @@ export const createCloud = async (provider: CloudProvider, storage: Storage) => 
         expect(headers.get('Content-Type')).toBe('application/octet-stream')
         const args = JSON.parse(headers.get('Dropbox-API-Arg')!)
         expect(args).toMatchObject({ path: '/inbox.md', autorename: false, mute: false })
-        if (args.mode !== 'overwrite') expect(args.mode).toEqual({ '.tag': 'update', update: `rev-${cloud.version}` })
-        if (cloud.uploadConflict && args.mode !== 'overwrite') return Response.json({ error_summary: 'path/conflict/file/..' }, { status: 409 })
+        if (args.mode === 'add') expect(args.strict_conflict).toBe(true)
+        else if (args.mode !== 'overwrite') expect(args.mode).toEqual({ '.tag': 'update', update: `rev-${cloud.version}` })
+        if ((cloud.uploadConflict && args.mode !== 'overwrite') || (args.mode === 'add' && cloud.exists)) return Response.json({ error_summary: 'path/conflict/file/..' }, { status: 409 })
         await upload(String(init.body))
         return Response.json(metadata())
       }

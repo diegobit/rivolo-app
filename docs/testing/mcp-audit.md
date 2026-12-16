@@ -64,3 +64,29 @@ Reviewed commit `4042673` against `830e548` in a separate detached worktree. No 
 The old remote test “lists only tools allowed by PAT scopes” supplied an impossible narrowed PAT through an authenticator override. Migration `0003_mcp_personal_tokens.sql` requires exactly `notes:read notes:write`; the real creation API also issues that scope pair. A review mutation that replaced PAT scope extraction with the fixed pair survived 78 focused tests, but attempting to construct a narrowed PAT failed the migration CHECK before HTTP on both original and mutated source. That surviving mutation is behavior preserving for valid PAT rows, not evidence of a lost reachable denial contract. Do not bypass the migration to restore the old mock case. Narrowed OAuth grants remain independently tested for both listing and actual forbidden calls.
 
 The runtime smoke uses raw JSON-RPC requests under workerd, while the Node HTTP suite uses the actual SDK client. Neither establishes hosted D1 concurrency or a live provider contract. The preservation review did not rerun the workerd smoke or browser campaign; their evidence belongs to those runners.
+
+## Customizable workspace connections (commit 0006)
+
+Migration `0006_mcp_workspace_connections.sql` replaces the fixed
+`personal`/`team` role model with validated workspace keys, labels and display
+order while retaining legacy single-profile tokens and OAuth grants.
+
+- `src/test/providerProfiles.test.ts`: “updates and reactivates one profile per
+  provider account” and “%s requires disabling access before retargeting and
+  keeps old tokens revoked” were replaced. The old failure they detected was
+  single-profile reactivation/retargeting; with canonical targets, a second
+  same-account target must remain active as its own profile and a revoked
+  target's old tokens must stay dead. Callers are provider enable and setup
+  commit. Keeper: the two generalized profile tests plus
+  `src/test/mcpWorkspaceConnections.test.ts`. Risk: a wrong uniqueness rule
+  could silently share one profile between notebooks or revive old grants.
+  Focused command: `node scripts/run-vitest.mjs run src/test/providerProfiles.test.ts src/test/mcpWorkspaceConnections.test.ts`.
+- New primary owners are `src/test/mcpMigrations.test.ts` (rebuild preservation,
+  partial active-target uniqueness, connection revocation triggers),
+  `src/test/mcpWorkspaceConnections.test.ts` (custom keys/labels, setup
+  transactions, duplicate target rejection, daily-target/disable updates, OAuth
+  consent labels), `src/test/mcpWorkspaceRemoteServer.test.ts` (dynamic
+  `list_workspaces`, workspace validation, idempotent writes, legacy profile
+  mode) and `src/test/mcpCredentialKeepAlive.test.ts` (Dropbox/Google Drive
+  refresh for active connection/profile credentials). Focused command:
+  `node scripts/run-vitest.mjs run src/test/mcpMigrations.test.ts src/test/mcpWorkspaceConnections.test.ts src/test/mcpWorkspaceRemoteServer.test.ts src/test/mcpCredentialKeepAlive.test.ts`.

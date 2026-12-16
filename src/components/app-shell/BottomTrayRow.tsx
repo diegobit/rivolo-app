@@ -9,8 +9,10 @@ type BottomTrayRowProps = {
   showLauncherButtons: boolean
   launcherSpread: boolean
   mobileMenu: ReactNode
+  mobileMenuAtStart?: boolean
   showScrollToToday: boolean
   onScrollToToday: () => void
+  showVeil?: boolean
 }
 
 export default function BottomTrayRow({
@@ -22,8 +24,10 @@ export default function BottomTrayRow({
   showLauncherButtons,
   launcherSpread,
   mobileMenu,
+  mobileMenuAtStart = false,
   showScrollToToday,
   onScrollToToday,
+  showVeil = true,
 }: BottomTrayRowProps) {
   const [selection, setSelection] = useState({ mode, position: mode === 'chat' ? 'chat' : 'search', slides: false })
   if (selection.mode !== mode) {
@@ -66,7 +70,7 @@ export default function BottomTrayRow({
       {/* The veil fades content out under the full-width composer on phones. The
           desktop launcher capsule is opaque and floats on its own, so there the
           timeline runs to the bottom edge unveiled. */}
-      {!showLauncherButtons && (
+      {!showLauncherButtons && showVeil && (
         <>
           <div
             className="app-shell-fixed-right-aware bottom-tray-blur hero-ui-fade-down pointer-events-none fixed left-0 z-20 [mask-image:linear-gradient(to_bottom,transparent_0%,rgba(0,0,0,0.6)_18%,black_72%)]"
@@ -76,7 +80,7 @@ export default function BottomTrayRow({
         </>
       )}
 
-      <div className={`app-shell-fixed-right-aware app-shell-fixed-tray-width bottom-tray-row hero-ui-fade-down fixed left-0 z-30 mx-auto flex ${trayRowAlignmentClass} ${trayRowJustifyClass} gap-2 px-2 sm:gap-3 sm:px-0`}>
+      <div className={`app-shell-fixed-right-aware app-shell-fixed-tray-width bottom-tray-row hero-ui-fade-down fixed left-0 z-30 mx-auto flex ${trayRowAlignmentClass} ${trayRowJustifyClass} gap-2 px-2 sm:gap-3 sm:px-0 ${mobileMenuAtStart ? 'mobile-shell-gutters pointer-events-none' : ''}`}>
         {showLauncherButtons ? (
           // On desktop CSS lifts this pair out of the row and pins it to the
           // viewport centre, so a card opening never shifts the buttons.
@@ -113,7 +117,11 @@ export default function BottomTrayRow({
         */}
         <Fragment key="tray">{trayCenter}</Fragment>
 
-        {mobileMenu && <div className="bottom-tray-menu flex items-center self-stretch">{mobileMenu}</div>}
+        {mobileMenu && (
+          <div className={`bottom-tray-menu flex items-center self-stretch ${mobileMenuAtStart ? 'pointer-events-auto order-first' : ''}`}>
+            {mobileMenu}
+          </div>
+        )}
 
         {!launcherSpread && scrollToTodayButton}
       </div>

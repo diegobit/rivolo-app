@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useWorkspaceStore } from '../lib/workspaceRuntime'
 import AppShell from './AppShell'
 
 const stores = vi.hoisted(() => ({
@@ -14,7 +15,6 @@ const stores = vi.hoisted(() => ({
     themePreference: 'system' as 'system' | 'light' | 'dark',
     updateThemePreference: vi.fn().mockResolvedValue(undefined),
     wallpaper: 'thoughts-light',
-    highlightInputMode: false,
   },
   days: {
     loaded: true,
@@ -102,6 +102,18 @@ const installMatchMedia = (matches: boolean) => {
 describe('AppShell Escape with the real shortcuts popover', () => {
   beforeEach(() => {
     installMatchMedia(false)
+    useWorkspaceStore.setState({
+      status: 'ready',
+      registry: {
+        version: 2,
+        workspaces: [{ id: 'legacy', key: 'personal', name: 'Personal', color: 'blue', icon: 'book', createdAt: 0 }],
+      },
+      view: 'legacy',
+      activeId: 'legacy',
+      switching: false,
+      error: null,
+      initialize: vi.fn().mockResolvedValue(undefined),
+    })
     document.head.innerHTML = '<meta name="theme-color" content="#ffffff" />'
     stores.ui.mode = 'search'
     stores.ui.setMode.mockClear()

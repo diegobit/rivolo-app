@@ -31,8 +31,13 @@ export async function connectDropbox(page: Page, remote: RemoteArchive = {
   const exchanged = page.waitForResponse(response => response.url().endsWith('/api/dropbox/exchange'))
   await page.getByRole('button', { name: 'Connect Dropbox', exact: true }).click()
   expect((await exchanged).status()).toBe(200)
-  await expect(page).toHaveURL(/\/settings$/)
-  await page.getByRole('button', { name: /^Dropbox / }).click()
+  await expect(page).toHaveURL(
+    /\/settings\?tab=workspaces&workspace=personal#settings-sync$/,
+  )
+  const dropboxRow = page.getByRole('button', { name: /^Dropbox / })
+  if ((await dropboxRow.getAttribute('aria-expanded')) !== 'true') {
+    await dropboxRow.click()
+  }
   await expect(page.getByText('Browser Fixture · fixture@example.test', { exact: true })).toBeVisible()
   return revision
 }

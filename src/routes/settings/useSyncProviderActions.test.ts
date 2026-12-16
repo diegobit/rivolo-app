@@ -9,15 +9,33 @@ const syncActions = vi.hoisted(() => ({
   blockedPushMessage: vi.fn((reason: string) => `blocked: ${reason}`),
 }))
 
+const workspace = vi.hoisted(() => {
+  const providers = {
+    dropboxAuth: { startDropboxAuth: vi.fn() },
+    googleDriveAuth: { startGoogleDriveAuth: vi.fn() },
+    sync: { setActiveProviderId: vi.fn(), disconnectProvider: vi.fn() },
+  }
+  return {
+    providers,
+    getActiveWorkspaceId: vi.fn(() => 'legacy'),
+    getWorkspaceProviders: vi.fn(() => providers),
+    isActiveWorkspace: vi.fn((id: string) => id === 'legacy'),
+    isProviderAccountSharedWithOtherWorkspace: vi.fn(async () => false),
+  }
+})
+
 vi.mock('../../store/syncActions', () => syncActions)
-vi.mock('../../lib/dropbox', () => ({ startDropboxAuth: vi.fn() }))
+vi.mock('../../lib/workspaceRuntime', () => workspace)
 vi.mock('../../lib/googleDriveAuth', () => ({
   prepareGoogleDriveAuth: vi.fn(),
   startGoogleDriveAuth: vi.fn(),
 }))
+vi.mock('../../lib/workspaceRegistry', () => ({
+  isWorkspaceRegistered: vi.fn(async () => true),
+}))
 vi.mock('../../lib/sync', () => ({ disconnectProvider: vi.fn() }))
 
-const setupActions = (localDirty: boolean) => {
+const setupActions = (localDirty: boolean, workspaceId?: string) => {
   const setStatus = vi.fn()
   const loadProviderStates = vi.fn(async () => undefined)
   const loadSyncState = vi.fn(async () => undefined)
@@ -25,6 +43,7 @@ const setupActions = (localDirty: boolean) => {
   const { result, rerender } = renderHook(
     ({ provider }: { provider: SyncProviderId }) =>
       useSyncProviderActions({
+        workspaceId,
         provider,
         activeProvider: provider,
         connected: true,
@@ -85,6 +104,8 @@ describe('useSyncProviderActions', () => {
     expect(syncActions.pullFromSyncAndRefresh).toHaveBeenCalledExactlyOnceWith({
       force: false,
       allowUnsafeImport: false,
+      workspaceId: 'legacy',
+      quiet: false,
     })
     expect(setStatus).toHaveBeenLastCalledWith(
       'Import blocked: it would delete 2 local day(s). Use “Force pull (overwrite local)” to replace local notes anyway — a rollback backup is saved first.',
@@ -184,6 +205,14 @@ describe('useSyncProviderActions', () => {
     },
   )
 
+  it('shows pending verification instead of confirming a manual upload', async () => {
+    const { result, rerender, setStatus } = setupActions(true)
+    rerender({ provider: 'google-drive' })
+    syncActions.pushToSyncAndRefresh.mockResolvedValueOnce({ status: 'pushed', attention: 'Check version history' })
+    await act(() => result.current.handlePush())
+    expect(setStatus).toHaveBeenLastCalledWith('Check version history')
+  })
+
   it('a successful pull clears a prior blocked-push reveal', async () => {
     syncActions.pushToSyncAndRefresh.mockResolvedValueOnce({
       status: 'blocked',
@@ -216,6 +245,8 @@ describe('useSyncProviderActions', () => {
     expect(syncActions.pullFromSyncAndRefresh).toHaveBeenCalledExactlyOnceWith({
       force: true,
       allowUnsafeImport: true,
+      workspaceId: 'legacy',
+      quiet: false,
     })
     expect(loadProviderStates).toHaveBeenCalledOnce()
     expect(setStatus).toHaveBeenLastCalledWith('Pulled and imported.')
@@ -229,6 +260,8 @@ describe('useSyncProviderActions', () => {
     expect(syncActions.pullFromSyncAndRefresh).toHaveBeenCalledExactlyOnceWith({
       force: true,
       allowUnsafeImport: true,
+      workspaceId: 'legacy',
+      quiet: false,
     })
     expect(setStatus).toHaveBeenLastCalledWith('Pulled and imported.')
   })
@@ -249,6 +282,23 @@ describe('useSyncProviderActions', () => {
     expect(confirm).not.toHaveBeenCalled()
   })
 
+  it('runs pull and push for the explicit hidden workspace quietly', async () => {
+    const { result } = setupActions(false, 'work')
+    workspace.isActiveWorkspace.mockImplementation((id: string) => id === 'legacy')
+
+    await act(() => result.current.handleForcePull())
+    expect(syncActions.pullFromSyncAndRefresh).toHaveBeenLastCalledWith({
+      force: true,
+      allowUnsafeImport: true,
+      workspaceId: 'work',
+      quiet: true,
+    })
+
+    syncActions.pushToSyncAndRefresh.mockResolvedValueOnce({ status: 'clean' })
+    await act(() => result.current.handlePush())
+    expect(syncActions.pushToSyncAndRefresh).toHaveBeenLastCalledWith(false, 'work', { quiet: true })
+  })
+
   it('blocks manual pull when another tab owns the primary lease', async () => {
     localStorage.setItem(
       'rivolo.sync.primary-tab',
@@ -266,5 +316,44 @@ describe('useSyncProviderActions', () => {
     expect(setStatus).toHaveBeenLastCalledWith(
       'Sync is paused in this tab because another Rivolo tab is active.',
     )
+  })
+})
+
+
+describe('deleted workspace activation guard', () => {
+  it('does not activate Google Drive after the popup resolves for a deleted workspace', async () => {
+    localStorage.removeItem('rivolo.sync.primary-tab')
+    const { isWorkspaceRegistered } = await import('../../lib/workspaceRegistry')
+    vi.mocked(isWorkspaceRegistered).mockResolvedValueOnce(false)
+    workspace.providers.googleDriveAuth.startGoogleDriveAuth.mockResolvedValueOnce('alice')
+    const setStatus = vi.fn()
+    const setActiveProvider = vi.fn(async () => undefined)
+    const loadProviderStates = vi.fn(async () => undefined)
+    const loadSyncState = vi.fn(async () => undefined)
+    const { result } = renderHook(() => useSyncProviderActions({
+      workspaceId: 'work-id',
+      provider: 'google-drive',
+      activeProvider: 'google-drive',
+      connected: true,
+      localDirty: false,
+      online: true,
+      setStatus,
+      loadProviderStates,
+      loadSyncState,
+      setActiveProvider,
+    }))
+
+    await act(async () => {
+      result.current.handleConnect()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(setStatus).toHaveBeenLastCalledWith(
+      'This workspace was deleted. Google Drive was not connected.',
+    )
+    expect(setActiveProvider).not.toHaveBeenCalled()
+    expect(workspace.providers.sync.setActiveProviderId).not.toHaveBeenCalled()
+    expect(loadProviderStates).not.toHaveBeenCalled()
   })
 })

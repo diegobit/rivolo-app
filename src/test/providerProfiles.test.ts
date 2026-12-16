@@ -47,7 +47,7 @@ describe('provider profile persistence', () => {
     ).toThrow('timeZone must be an IANA time zone.')
   })
 
-  it('updates and reactivates one profile per provider account', async () => {
+  it('updates an active profile per provider account and canonical target', async () => {
     const db = new SqliteD1()
     const timestamps = [
       new Date('2026-07-16T08:00:00.000Z'),
@@ -81,31 +81,31 @@ describe('provider profile persistence', () => {
     expect(await repository.decryptCredential(created.profileId)).toBe(
       'rotated-refresh-token',
     )
-    expect(await repository.revoke(created.profileId)).toBe(true)
-    expect(await repository.decryptCredential(created.profileId)).toBeNull()
 
-    const reenabled = await repository.createOrUpdate({
+    const updated = await repository.createOrUpdate({
       provider: 'dropbox',
       providerAccountId: 'dbid:account-1',
       providerEmail: 'updated@example.com',
-      target: { path: '/journal/inbox.md' },
+      target: { path: '/Inbox.md' },
       timeZone: 'Europe/London',
       refreshToken: 'replacement-refresh-token',
     })
 
-    expect(reenabled).toMatchObject({
+    expect(updated).toMatchObject({
       profileId: created.profileId,
       providerEmail: 'updated@example.com',
-      target: { path: '/journal/inbox.md' },
+      target: { path: '/Inbox.md' },
       timeZone: 'Europe/London',
       revokedAt: null,
       createdAt: '2026-07-16T08:00:00.000Z',
-      updatedAt: '2026-07-16T11:00:00.000Z',
+      updatedAt: '2026-07-16T10:00:00.000Z',
     })
     expect(await repository.decryptCredential(created.profileId)).toBe(
       'replacement-refresh-token',
     )
-    expect(await repository.getMetadata(created.profileId)).toEqual(reenabled)
+    expect(await repository.getMetadata(created.profileId)).toEqual(updated)
+    expect(await repository.revoke(created.profileId)).toBe(true)
+    expect(await repository.decryptCredential(created.profileId)).toBeNull()
   })
 
   it('returns typed Google Drive metadata without exposing the stored credential', async () => {
@@ -147,8 +147,29 @@ describe('provider profile persistence', () => {
 
 afterEach(closeTestDatabases)
 
+it('refreshing a credential does not count as a concurrent Settings change', async () => {
+  const db = new SqliteD1()
+  const times = [new Date('2026-07-16T08:00:00.000Z'), new Date('2026-08-20T08:00:00.000Z'), new Date('2026-08-20T09:00:00.000Z')]
+  const profiles = new ProviderProfileRepository(db as unknown as D1Database, 'test-encryption-secret', () => times.shift()!)
+  const profile = await profiles.createOrUpdate({
+    provider: 'dropbox',
+    providerAccountId: 'dbid:account-1',
+    target: { path: '/inbox.md' },
+    timeZone: 'Europe/Rome',
+    refreshToken: 'first',
+  })
+
+  await profiles.updateCredential(profile.profileId, 'rotated')
+
+  // Settings moves Agent access with the updatedAt it last read.
+  expect((await profiles.getMetadata(profile.profileId))?.updatedAt).toBe(profile.updatedAt)
+  expect(await profiles.setDailyFolder(profile, 'id:daily-folder')).toBe(true)
+  expect(db.get('SELECT credential_refreshed_at FROM mcp_provider_profiles')?.credential_refreshed_at)
+    .toBe('2026-08-20T08:00:00.000Z')
+})
+
 it.each(['dropbox', 'google-drive'] as const)(
-  '%s requires disabling access before retargeting and keeps old tokens revoked',
+  '%s isolates distinct same-account targets into separate profiles and keeps revoked tokens dead',
   async (provider) => {
     const db = new SqliteD1()
     try {
@@ -160,8 +181,8 @@ it.each(['dropbox', 'google-drive'] as const)(
         refreshToken: 'review-refresh-token',
       }
       const input: ProviderProfileInput = provider === 'dropbox'
-        ? { ...base, provider, target: { path: '/inbox.md' } }
-        : { ...base, provider, target: { fileId: 'file-1', fileName: 'inbox.md' } }
+        ? { ...base, provider, target: { path: '/inbox.md' }, dailyFolderId: 'id:daily-1' }
+        : { ...base, provider, target: { fileId: 'file-1', fileName: 'inbox.md' }, dailyFolderId: 'daily-folder-1' }
       const nextInput: ProviderProfileInput = provider === 'dropbox'
         ? { ...base, provider, target: { path: '/private.md' } }
         : { ...base, provider, target: { fileName: 'inbox.md', fileId: 'private-file' } }
@@ -171,15 +192,30 @@ it.each(['dropbox', 'google-drive'] as const)(
         headers: { Authorization: `Bearer ${token.token}` },
       })
 
-      await expect(profiles.createOrUpdate(nextInput)).rejects.toThrow('Disable Agent access')
-      expect((await profiles.getMetadata(profile.profileId))?.target).toMatchObject(input.target)
-      // Reconnecting to the same file remains harmless and keeps grants valid.
+      // A second notebook under the same account gets its own profile ID; the existing
+      // token stays bound strictly to the first notebook and never sees the second.
+      const second = await profiles.createOrUpdate(nextInput)
+      expect(second.profileId).not.toBe(profile.profileId)
+      const authenticated = await authenticateMcpBearer(request, env)
+      expect(authenticated).toMatchObject({ mode: 'profile', profile: { profileId: profile.profileId, target: input.target } })
+
+      // Changing the active daily folder on the same target still requires disabling first.
+      await expect(
+        profiles.createOrUpdate({ ...input, dailyFolderId: provider === 'dropbox' ? 'id:daily-2' : 'daily-folder-2' }),
+      ).rejects.toThrow('Disable Agent access')
+
+      // Reconnecting to the same target remains harmless and keeps grants valid.
       await profiles.createOrUpdate({ ...input, refreshToken: 'refreshed-credential' })
       expect(await authenticateMcpBearer(request, env)).not.toBeNull()
 
+      // Revoking the first profile kills its tokens even if that target is re-enabled later,
+      // while leaving the second same-account profile active.
       await profiles.revoke(profile.profileId)
-      const retargeted = await profiles.createOrUpdate(nextInput)
-      expect(retargeted.target).toMatchObject(nextInput.target)
+      expect(await authenticateMcpBearer(request, env)).toBeNull()
+      expect(await profiles.decryptCredential(second.profileId)).toBe('review-refresh-token')
+      const reenabled = await profiles.createOrUpdate(input)
+      expect(reenabled.profileId).not.toBe(profile.profileId)
+      expect(reenabled.revokedAt).toBeNull()
       expect(await authenticateMcpBearer(request, env)).toBeNull()
     } finally {
       db.close()

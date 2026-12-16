@@ -93,9 +93,9 @@ export default function LlmSection({
   }
 
   return (
-    <section className="rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4">
+    <section className="settings-card">
       <div>
-        <h2 className="text-lg font-bold text-slate-700">AI assistant</h2>
+        <h2 className="settings-title">AI assistant</h2>
         <p className="mt-1 text-xs text-slate-500">
           Requests go only to the active provider. Changes save automatically.
         </p>

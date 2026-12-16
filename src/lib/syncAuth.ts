@@ -1,11 +1,13 @@
+import { connectionHeaders } from './connectionSlot'
+import { createSignInAccountCheck } from './signInAccountCheck'
+
 type ApiErrorPayload = {
   code?: string
   message?: string
 }
 
-// Shared by dropboxAuth.ts and googleDriveAuth.ts: both providers' backend
-// endpoints report failures as JSON { message, code? }. Falls back to the
-// caller's text when the body is missing, malformed, or not JSON.
+// Provider endpoints report errors as JSON { message, code? }. Use the
+// caller's message for missing or malformed responses.
 export const parseApiError = async (response: Response, fallback: string) => {
   const payload = (await response.json().catch(() => null)) as ApiErrorPayload | null
   const error = new Error(payload?.message || fallback)
@@ -13,9 +15,60 @@ export const parseApiError = async (response: Response, fallback: string) => {
   return error
 }
 
-// Shared by dropboxAuth.ts and googleDriveAuth.ts: both wrap every API call
-// with a bearer token and retry exactly once on a 401 after a forced token
-// refresh. Only the token getter differs between providers.
+export type TokenPayload = { accessToken: string; expiresAt: number }
+
+// One cache per provider and workspace. Replacing the sign-in invalidates
+// outstanding requests, including their account checks and cleanup handlers.
+export const createAccessTokenCache = (
+  provider: 'dropbox' | 'google-drive',
+  workspaceId: string | undefined,
+  account: Parameters<typeof createSignInAccountCheck>[0],
+) => {
+  let token: TokenPayload | null = null
+  let pending: Promise<string> | null = null
+  let generation = 0
+  const setToken = (next: TokenPayload | null) => {
+    generation++
+    token = next
+    pending = null
+  }
+  const refresh = async (started: number) => {
+    const assertCurrent = () => {
+      if (started !== generation) throw new Error(`${account.label} sign-in changed during refresh.`)
+    }
+    const disconnect = async () => {
+      assertCurrent()
+      token = null
+      await account.disconnect()
+    }
+    const response = await fetch(`/api/${provider}/token`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'X-Requested-With': 'XmlHttpRequest', ...connectionHeaders(workspaceId) },
+    })
+    if (!response.ok) {
+      if (response.status === 401) await disconnect()
+      throw await parseApiError(response, `${account.label} authorization failed.`)
+    }
+    const next = await response.json() as TokenPayload
+    assertCurrent()
+    await createSignInAccountCheck({ ...account, disconnect })(next.accessToken)
+    assertCurrent()
+    token = next
+    return next.accessToken
+  }
+  const getAccessToken = async (forceRefresh = false) => {
+    if (pending) return pending
+    if (!forceRefresh && token && Date.now() < token.expiresAt - 60_000) return token.accessToken
+    const started = generation
+    pending = refresh(started).finally(() => {
+      if (started === generation) pending = null
+    })
+    return pending
+  }
+  return { getAccessToken, setToken }
+}
+
 export const createAuthorizedFetch = (getAccessToken: (forceRefresh?: boolean) => Promise<string>) => {
   return async (input: string, init: RequestInit = {}, retry = true): Promise<Response> => {
     const token = await getAccessToken()

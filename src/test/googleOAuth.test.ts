@@ -166,7 +166,20 @@ describe('Google OAuth backend boundary', () => {
     )
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => Response.json({ access_token: 'new-access-token', expires_in: 3600 })),
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url.startsWith('https://www.googleapis.com/drive/v3/about')) {
+          return Response.json({ user: { permissionId: 'same-account' } })
+        }
+        if (url === 'https://oauth2.googleapis.com/token') {
+          const body = String(init?.body ?? '')
+          return Response.json({
+            access_token: body.includes('refresh_token=existing-refresh-token') ? 'old-access-token' : 'new-access-token',
+            expires_in: 3600,
+          })
+        }
+        throw new Error(`Unexpected request ${url}`)
+      }),
     )
     const request = new Request('https://rivolo.app/api/google-drive/exchange', {
       method: 'POST',

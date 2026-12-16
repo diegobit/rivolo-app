@@ -1,39 +1,65 @@
 import { useEffect } from 'react'
-import {
-  checkpointDatabaseSynchronously,
-  flushDatabaseSave,
-  warmDatabaseForVisiblePage,
-} from '../lib/db'
+import { listWorkspaceDatabaseRuntimes } from '../lib/db'
+import { useWorkspaceStore } from '../lib/workspaceRuntime'
 import { claimPrimaryTabForSync, releasePrimaryTab } from '../lib/tabSyncCoordinator'
 
 const reportLifecycleFailure = (event: string, error: unknown) => {
   console.error(`[DB] lifecycle ${event} failed`, { error })
 }
 
+// Only live, registered runtimes are touched. A deleted legacy notebook is
+// absent from this list, so lifecycle events never recreate its snapshot.
+const liveDatabases = () => listWorkspaceDatabaseRuntimes()
+
+const checkpointAll = () => {
+  let failure: unknown = null
+  for (const database of liveDatabases()) {
+    try {
+      database.checkpointDatabaseSynchronously()
+    } catch (error) {
+      failure ??= error
+    }
+  }
+  if (failure) throw failure
+}
+
+const flushAll = async () => {
+  const databases = liveDatabases()
+  const results = await Promise.allSettled(databases.map((database) => database.flushDatabaseSave()))
+  const failure = results.find((result): result is PromiseRejectedResult => result.status === 'rejected')
+  if (failure) throw failure.reason
+}
+
+const warmAll = async () => {
+  await Promise.all(liveDatabases().map((database) => database.warmDatabaseForVisiblePage()))
+}
+
 export const useDatabaseLifecycle = () => {
+  const workspaceStatus = useWorkspaceStore((state) => state.status)
   useEffect(() => {
-    void warmDatabaseForVisiblePage().catch((error: unknown) => {
+    if (workspaceStatus !== 'ready') return
+    void warmAll().catch((error: unknown) => {
       reportLifecycleFailure('warm', error)
     })
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {
         try {
-          checkpointDatabaseSynchronously()
+          checkpointAll()
         } catch (error) {
           reportLifecycleFailure('hidden checkpoint', error)
         }
         return
       }
 
-      void warmDatabaseForVisiblePage()
-        .then(() => flushDatabaseSave())
+      void warmAll()
+        .then(() => flushAll())
         .catch((error: unknown) => reportLifecycleFailure('resume', error))
     }
 
     const handlePageHide = () => {
       try {
-        checkpointDatabaseSynchronously()
+        checkpointAll()
       } catch (error) {
         reportLifecycleFailure('pagehide checkpoint', error)
       } finally {
@@ -43,10 +69,10 @@ export const useDatabaseLifecycle = () => {
 
     const handlePageShow = () => {
       if (document.visibilityState !== 'visible') return
-      void warmDatabaseForVisiblePage()
+      void warmAll()
         .then(() => {
           claimPrimaryTabForSync()
-          return flushDatabaseSave()
+          return flushAll()
         })
         .catch((error: unknown) => reportLifecycleFailure('pageshow', error))
     }
@@ -59,5 +85,5 @@ export const useDatabaseLifecycle = () => {
       window.removeEventListener('pagehide', handlePageHide)
       window.removeEventListener('pageshow', handlePageShow)
     }
-  }, [])
+  }, [workspaceStatus])
 }

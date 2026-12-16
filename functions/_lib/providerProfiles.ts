@@ -103,6 +103,15 @@ const hasControlCharacter = (value: string) =>
     return codePoint <= 31 || codePoint === 127
   })
 
+export type ProviderTargetRef =
+  | { provider: 'dropbox'; target: Pick<DropboxTarget, 'path'> }
+  | { provider: 'google-drive'; target: Pick<GoogleDriveTarget, 'fileId'> }
+
+export const providerProfileTargetKey = (profile: ProviderTargetRef) => {
+  if (profile.provider === 'dropbox') return profile.target.path.toLowerCase()
+  return profile.target.fileId
+}
+
 export class ProviderProfileValidationError extends Error {
   constructor(message: string) {
     super(message)
@@ -264,6 +273,34 @@ export class ProviderProfileRepository {
       profile.provider === 'google-drive' ? profile.target.folderId : null
     const googleFileName =
       profile.provider === 'google-drive' ? profile.target.fileName : null
+    const canonicalTargetKey = providerProfileTargetKey(profile)
+
+    // Self-heal any pre-0006 Dropbox profile whose non-Latin uppercase path
+    // could not be folded by SQLite lower() during migration backfill.
+    if (profile.provider === 'dropbox') {
+      const existing = await this.db
+        .prepare(
+          `SELECT profile_id, dropbox_path, target_key
+           FROM mcp_provider_profiles
+           WHERE provider = 'dropbox' AND provider_account_id = ? AND revoked_at IS NULL`,
+        )
+        .bind(profile.providerAccountId)
+        .all<{ profile_id: string; dropbox_path: string | null; target_key: string }>()
+      for (const candidate of existing.results ?? []) {
+        if (
+          candidate.dropbox_path &&
+          candidate.dropbox_path.toLowerCase() === canonicalTargetKey &&
+          candidate.target_key !== canonicalTargetKey
+        ) {
+          await this.db
+            .prepare(
+              `UPDATE mcp_provider_profiles SET target_key = ? WHERE profile_id = ? AND revoked_at IS NULL`,
+            )
+            .bind(canonicalTargetKey, candidate.profile_id)
+            .run()
+        }
+      }
+    }
 
     const row = await this.db
       .prepare(
@@ -271,6 +308,7 @@ export class ProviderProfileRepository {
           profile_id,
           provider,
           provider_account_id,
+          target_key,
           provider_email,
           provider_name,
           dropbox_path,
@@ -282,15 +320,17 @@ export class ProviderProfileRepository {
           created_at,
           updated_at,
           revoked_at,
-          daily_folder_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)
-        ON CONFLICT(provider, provider_account_id) DO UPDATE SET
+          daily_folder_id,
+          credential_refreshed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+        ON CONFLICT(provider, provider_account_id, target_key) WHERE revoked_at IS NULL DO UPDATE SET
           provider_email = excluded.provider_email,
           provider_name = excluded.provider_name,
           dropbox_path = excluded.dropbox_path,
           google_file_id = excluded.google_file_id,
           google_folder_id = excluded.google_folder_id,
           google_file_name = excluded.google_file_name,
+          credential_refreshed_at = excluded.credential_refreshed_at,
           time_zone = excluded.time_zone,
           encrypted_refresh_token = excluded.encrypted_refresh_token,
           updated_at = excluded.updated_at,
@@ -300,10 +340,9 @@ export class ProviderProfileRepository {
             ELSE excluded.daily_folder_id END
         WHERE mcp_provider_profiles.revoked_at IS NOT NULL
           OR (
-            mcp_provider_profiles.dropbox_path IS excluded.dropbox_path
-            AND mcp_provider_profiles.google_file_id IS excluded.google_file_id
-            AND (mcp_provider_profiles.daily_folder_id IS NULL OR excluded.daily_folder_id IS NULL
-              OR mcp_provider_profiles.daily_folder_id IS excluded.daily_folder_id)
+            mcp_provider_profiles.daily_folder_id IS NULL
+            OR excluded.daily_folder_id IS NULL
+            OR mcp_provider_profiles.daily_folder_id IS excluded.daily_folder_id
           )
         RETURNING ${PROFILE_METADATA_COLUMNS}`,
       )
@@ -311,6 +350,7 @@ export class ProviderProfileRepository {
         this.createId(),
         profile.provider,
         profile.providerAccountId,
+        providerProfileTargetKey(profile),
         profile.providerEmail,
         profile.providerName,
         dropboxPath,
@@ -322,12 +362,13 @@ export class ProviderProfileRepository {
         timestamp,
         timestamp,
         profile.dailyFolderId ?? null,
+        timestamp,
       )
       .first<ProviderProfileRow>()
 
     if (!row) {
       throw new ProviderProfileValidationError(
-        'Disable Agent access in the browser where it is enabled before selecting a different file. Existing agents must reconnect.',
+        'Disable Agent access in the browser where it is enabled before selecting a different file or folder. Existing agents must reconnect.',
       )
     }
     return toMetadata(row)
@@ -368,6 +409,9 @@ export class ProviderProfileRepository {
     return decryptToken(row.encrypted_refresh_token, this.encryptionSecret)
   }
 
+  // Records the refresh in credential_refreshed_at, not updated_at: Settings
+  // uses updated_at to detect concurrent profile changes, and a background
+  // token refresh is not one.
   async updateCredential(profileId: string, refreshToken: string): Promise<void> {
     const credential = requiredText(refreshToken, 'refreshToken', 8192)
     const encryptedRefreshToken = await encryptToken(
@@ -377,7 +421,7 @@ export class ProviderProfileRepository {
     const result = await this.db
       .prepare(
         `UPDATE mcp_provider_profiles
-        SET encrypted_refresh_token = ?, updated_at = ?
+        SET encrypted_refresh_token = ?, credential_refreshed_at = ?
         WHERE profile_id = ? AND revoked_at IS NULL`,
       )
       .bind(

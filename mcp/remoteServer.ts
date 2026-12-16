@@ -8,21 +8,31 @@ import {
   authenticateMcpOAuthBearer,
   type AuthenticatedMcpOAuthBearer,
 } from '../functions/_lib/mcpOAuth.js'
+import type {
+  McpConnectionMemberWithCredential,
+  WorkspaceKey,
+} from '../functions/_lib/mcpConnections.js'
 import {
   McpWriteNotAppliedError,
   McpWriteOperationRepository,
   createIdempotentWriter,
   type NormalizedMcpWriteInput,
 } from '../functions/_lib/mcpWriteIdempotency.js'
-import { ProviderProfileRepository } from '../functions/_lib/providerProfiles.js'
+import {
+  ProviderProfileRepository,
+  type ProviderProfileMetadata,
+} from '../functions/_lib/providerProfiles.js'
 import {
   refreshDropboxAccessToken,
 } from '../functions/_lib/dropboxOAuth.js'
 import {
   refreshGoogleAccessToken,
 } from '../functions/_lib/googleOAuth.js'
+import {
+  createHostedDailyNotes,
+  type HostedDailyReadOptions,
+} from './hostedDailyNotes.js'
 import { createGoogleDriveNotesSource } from './googleDriveNotesSource.js'
-import { createHostedDailyNotes } from './hostedDailyNotes.js'
 import {
   createProviderAccessTokenCache,
   providerAccessTokenKey,
@@ -31,9 +41,17 @@ import {
 } from './providerAccessTokenCache.js'
 import { ProviderWriteNotAppliedError } from './providerWriteErrors.js'
 import { createDropboxNotesAdapter } from './providers/dropboxNotes.js'
-import { registerReadTools, type LoadNotes } from './readTools.js'
+import {
+  registerReadTools,
+  registerWorkspaceReadTools,
+  type LoadNotes,
+  type NotesSnapshot,
+  type WorkspaceReadDescriptor,
+  type WorkspaceReadOptions,
+} from './readTools.js'
 import {
   compactWriteResult,
+  registerWorkspaceWriteTools,
   registerWriteTools,
   type AddToDayWriter,
   type CompactAddToDayWriterResult,
@@ -41,10 +59,14 @@ import {
 import { SUPPORTED_PROTOCOL_VERSIONS } from '@modelcontextprotocol/sdk/types.js'
 import {
   createMcpBearerChallenge,
+  DEFAULT_MCP_RESOURCE_URL,
   type McpOAuthMetadataConfig,
 } from '../src/lib/mcpOAuthMetadata.js'
 
 const SERVER_VERSION = '0.2.1'
+const LEGACY_SERVER_INSTRUCTIONS =
+  'Use Rivolo to find notes, ideas, and open todos in the connected daily notebook. When the user asks to save something, append it to the relevant day.'
+
 const JSON_HEADERS = {
   'Cache-Control': 'no-store',
   'Content-Type': 'application/json',
@@ -68,15 +90,41 @@ export type RemoteMcpEnv = {
   MCP_RESOURCE_URL?: string
 }
 
-export type RemoteMcpPrincipal = {
-  profile: AuthenticatedMcpBearer['profile']
+export type RemoteMcpProfilePrincipal = {
+  mode: 'profile'
+  profile: ProviderProfileMetadata
   providerRefreshToken: string
   scopes: ReadonlyArray<'notes:read' | 'notes:write'>
+}
+
+export type RemoteMcpConnectionPrincipal = {
+  mode: 'connection'
+  connectionId: string
+  members: McpConnectionMemberWithCredential[]
+  scopes: ReadonlyArray<'notes:read' | 'notes:write'>
+}
+
+export type RemoteMcpPrincipal =
+  | RemoteMcpProfilePrincipal
+  | RemoteMcpConnectionPrincipal
+
+type ProfileCredential = {
+  profile: ProviderProfileMetadata
+  providerRefreshToken: string
+}
+
+type LegacyTestAuthResult = {
+  mode?: 'profile'
+  profile: ProviderProfileMetadata
+  providerRefreshToken: string
+  token?: { scopes: ReadonlyArray<'notes:read' | 'notes:write'> }
+  scopes?: ReadonlyArray<'notes:read' | 'notes:write'>
 }
 
 type RemoteMcpAuthResult =
   | AuthenticatedMcpBearer
   | AuthenticatedMcpOAuthBearer
+  | LegacyTestAuthResult
 
 export type RemoteMcpDependencies = {
   authenticate: (
@@ -117,15 +165,15 @@ export const authenticateRemoteMcpBearer = async (
     oauth: authenticateMcpOAuthBearer,
   },
 ): Promise<RemoteMcpAuthResult | null> => {
-    const bearer = bearerValue(request)
-    if (bearer?.startsWith('rva_')) {
-      return authenticators.oauth(request, env)
-    }
-    if (bearer?.startsWith('rvl_')) {
-      return authenticators.personal(request, env)
-    }
-    return null
+  const bearer = bearerValue(request)
+  if (bearer?.startsWith('rva_')) {
+    return authenticators.oauth(request, env)
   }
+  if (bearer?.startsWith('rvl_')) {
+    return authenticators.personal(request, env)
+  }
+  return null
+}
 
 const defaultDependencies: RemoteMcpDependencies = {
   authenticate: (request, env) => authenticateRemoteMcpBearer(request, env),
@@ -183,7 +231,10 @@ const validateOrigin = (request: Request, env: RemoteMcpEnv) => {
     .split(',')
     .map((value) => value.trim())
     .filter(Boolean)
-  return new Set(['https://mcp.rivolo.app', ...configured]).has(origin)
+  const resourceOrigin = new URL(
+    env.MCP_RESOURCE_URL || DEFAULT_MCP_RESOURCE_URL,
+  ).origin
+  return new Set([resourceOrigin, ...configured]).has(origin)
 }
 
 const hasScope = (
@@ -191,11 +242,28 @@ const hasScope = (
   scope: RemoteMcpPrincipal['scopes'][number],
 ) => principal.scopes.includes(scope)
 
-const toPrincipal = (auth: RemoteMcpAuthResult): RemoteMcpPrincipal => ({
-  profile: auth.profile,
-  providerRefreshToken: auth.providerRefreshToken,
-  scopes: 'token' in auth ? auth.token.scopes : auth.scopes,
-})
+const toPrincipal = (auth: RemoteMcpAuthResult): RemoteMcpPrincipal => {
+  const scopes =
+    'token' in auth && auth.token
+      ? auth.token.scopes
+      : 'scopes' in auth && auth.scopes
+        ? auth.scopes
+        : []
+  if ('mode' in auth && auth.mode === 'connection') {
+    return {
+      mode: 'connection',
+      connectionId: auth.connectionId,
+      members: auth.members,
+      scopes,
+    }
+  }
+  return {
+    mode: 'profile',
+    profile: auth.profile,
+    providerRefreshToken: auth.providerRefreshToken,
+    scopes,
+  }
+}
 
 // Lives for the isolate, shared by requests that already passed MCP auth.
 const providerAccessTokens = createProviderAccessTokenCache()
@@ -206,7 +274,7 @@ type ProviderAccessTokens = {
 }
 
 const cachedProviderAccessTokens = (
-  auth: RemoteMcpPrincipal,
+  auth: ProfileCredential,
   load: () => Promise<ProviderAccessTokenGrant>,
 ): ProviderAccessTokens => {
   let key: Promise<string> | undefined
@@ -244,7 +312,7 @@ const authorizedFetch = (
 }
 
 const loadDropboxAccessToken = (
-  auth: RemoteMcpPrincipal,
+  auth: ProfileCredential,
   env: RemoteMcpEnv,
   dependencies: RemoteMcpDependencies,
 ) => () =>
@@ -270,7 +338,7 @@ const loadDropboxAccessToken = (
     })
 
 const loadGoogleAccessToken = (
-  auth: RemoteMcpPrincipal,
+  auth: ProfileCredential,
   env: RemoteMcpEnv,
   dependencies: RemoteMcpDependencies,
 ) => () =>
@@ -291,14 +359,16 @@ const compactProviderResult = (
 ): RemoteCompactWriteResult =>
   compactWriteResult(result) as RemoteCompactWriteResult
 
+type NotesRuntime = {
+  loadNotes: (options?: HostedDailyReadOptions) => Promise<NotesSnapshot>
+  addToDay: AddToDayWriter<RemoteCompactWriteResult>
+}
+
 const createNotesRuntime = (
-  auth: RemoteMcpPrincipal,
+  auth: ProfileCredential,
   env: RemoteMcpEnv,
   dependencies: RemoteMcpDependencies,
-): {
-  loadNotes: LoadNotes
-  addToDay: AddToDayWriter<RemoteCompactWriteResult>
-} => {
+): NotesRuntime => {
   const providerFetch = dependencies.fetch
   const loadToken = auth.profile.provider === 'dropbox'
     ? loadDropboxAccessToken(auth, env, dependencies)
@@ -308,7 +378,10 @@ const createNotesRuntime = (
   // A profile moved to daily sync reads and writes one file per day.
   if (auth.profile.dailyFolderId) {
     const notes = createHostedDailyNotes(auth.profile.provider, auth.profile.dailyFolderId, fetchForProfile)
-    return { loadNotes: notes.loadNotes, addToDay: async (input) => compactProviderResult(await notes.add(input)) }
+    return {
+      loadNotes: notes.loadNotes,
+      addToDay: async (input) => compactProviderResult(await notes.add(input)),
+    }
   }
 
   if (auth.profile.provider === 'dropbox') {
@@ -330,13 +403,13 @@ const createNotesRuntime = (
 }
 
 const createDurableWriter = (
-  auth: RemoteMcpPrincipal,
+  profileId: string,
   env: RemoteMcpEnv,
   writer: AddToDayWriter<RemoteCompactWriteResult>,
 ) =>
   createIdempotentWriter(
     new McpWriteOperationRepository(env.MCP_DB),
-    auth.profile.profileId,
+    profileId,
     async (input: NormalizedMcpWriteInput) => {
       try {
         return await writer(input)
@@ -348,6 +421,35 @@ const createDurableWriter = (
       }
     },
   )
+
+const descriptorForMember = (
+  member: McpConnectionMemberWithCredential,
+): WorkspaceReadDescriptor => {
+  const { profile } = member
+  return {
+    workspace: member.workspaceKey,
+    label: member.workspaceLabel,
+    provider: profile.provider,
+    daily: Boolean(profile.dailyFolderId),
+  }
+}
+
+const buildServerInstructions = (principal: RemoteMcpPrincipal): string => {
+  if (principal.mode === 'profile') return LEGACY_SERVER_INSTRUCTIONS
+  const described = principal.members
+    .map(
+      (member) =>
+        `${member.workspaceLabel} (workspace "${member.workspaceKey}")`,
+    )
+    .join(' and ')
+  if (principal.members.length === 1) {
+    return `This Rivolo connection has access to the ${described} Rivolo notebook. Call list_workspaces to inspect connected notebooks. If the intended destination is unclear, confirm it with the user before adding content.`
+  }
+  const keysLabel = principal.members
+    .map((member) => `"${member.workspaceKey}"`)
+    .join(', ')
+  return `This Rivolo connection has access to two Rivolo notebooks: ${described}. Call list_workspaces to inspect connected notebooks. Read and search tools accept workspace ${keysLabel}, or "all". Single-day reads and writes (get_day, add_to_day, add_to_today) require an explicit workspace (${keysLabel}). If the intended destination is unclear, ask the user before adding content.`
+}
 
 export const handleRemoteMcpRequest = async (
   request: Request,
@@ -393,7 +495,6 @@ export const handleRemoteMcpRequest = async (
   }
 
   try {
-    const runtime = createNotesRuntime(principal, env, dependencies)
     const server = new McpServer(
       {
         name: 'rivolo',
@@ -402,17 +503,78 @@ export const handleRemoteMcpRequest = async (
         description: 'Rivolo is the no-notes notes app, a daily stream for thoughts, ideas, notes, and todos.',
       },
       {
-        instructions: 'Use Rivolo to find notes, ideas, and open todos in the connected daily notebook. When the user asks to save something, append it to the relevant day.',
+        instructions: buildServerInstructions(principal),
       },
     )
 
-    if (canRead) registerReadTools(server, runtime.loadNotes)
-    if (canWrite) {
-      registerWriteTools(
-        server,
-        createDurableWriter(principal, env, runtime.addToDay),
-        principal.profile.timeZone,
+    if (principal.mode === 'profile') {
+      const runtime = createNotesRuntime(principal, env, dependencies)
+      if (canRead) registerReadTools(server, runtime.loadNotes as LoadNotes)
+      if (canWrite) {
+        registerWriteTools(
+          server,
+          createDurableWriter(principal.profile.profileId, env, runtime.addToDay),
+          principal.profile.timeZone,
+        )
+      }
+    } else {
+      const descriptors = principal.members.map(descriptorForMember)
+      const membersByKey = new Map<WorkspaceKey, McpConnectionMemberWithCredential>(
+        principal.members.map((member) => [member.workspaceKey, member]),
       )
+      const runtimeCache = new Map<WorkspaceKey, NotesRuntime>()
+      const runtimeFor = (workspaceKey: WorkspaceKey): NotesRuntime => {
+        const cached = runtimeCache.get(workspaceKey)
+        if (cached) return cached
+        const member = membersByKey.get(workspaceKey)
+        if (!member) {
+          throw new Error(`Workspace "${workspaceKey}" is not enabled on this connection.`)
+        }
+        const created = createNotesRuntime(member, env, dependencies)
+        runtimeCache.set(workspaceKey, created)
+        return created
+      }
+
+      if (canRead) {
+        registerWorkspaceReadTools(server, {
+          workspaces: descriptors,
+          loadWorkspaceNotes: (workspace, options?: WorkspaceReadOptions) =>
+            runtimeFor(workspace).loadNotes(options),
+        })
+      } else {
+        server.registerTool(
+          'list_workspaces',
+          {
+            title: 'List Workspaces',
+            description: 'List the Rivolo notebooks available to this connection.',
+            annotations: { readOnlyHint: true },
+          },
+          async () => ({
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({ workspaces: descriptors }, null, 2),
+              },
+            ],
+          }),
+        )
+      }
+
+      if (canWrite) {
+        registerWorkspaceWriteTools(
+          server,
+          principal.members.map((member) => ({
+            workspace: member.workspaceKey,
+            label: member.workspaceLabel,
+            timeZone: member.profile.timeZone,
+            addToDay: createDurableWriter(
+              member.profile.profileId,
+              env,
+              (input) => runtimeFor(member.workspaceKey).addToDay(input),
+            ),
+          })),
+        )
+      }
     }
 
     const transport = new WebStandardStreamableHTTPServerTransport({

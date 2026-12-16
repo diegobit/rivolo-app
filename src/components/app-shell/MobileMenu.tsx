@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Link } from 'react-router-dom'
-import type { AttentionItem } from '../../lib/attention'
+import { getAttentionSettingsHref, type AttentionItem } from '../../lib/attention'
 import { formatTimeAgo } from '../../lib/dates'
 import type { SetupNoticeId } from '../../lib/setupAttention'
 import { SYNC_PROVIDER_LABELS } from '../../lib/syncState'
@@ -27,6 +27,8 @@ type MobileMenuProps = {
   attentionItems: AttentionItem[]
   onDismissSetupNotice: (noticeId: SetupNoticeId) => void
   onNavigate: () => void
+  // All is read-only: no chat, search or sync controls for a hidden notebook.
+  readOnlyView?: boolean
 }
 
 const MENU_MODES = [
@@ -83,6 +85,7 @@ export default function MobileMenu({
   attentionItems,
   onDismissSetupNotice,
   onNavigate,
+  readOnlyView = false,
 }: MobileMenuProps) {
   const mode = useUIStore((state) => state.mode)
   const chatSending = useUIStore((state) => state.chatSending)
@@ -105,10 +108,14 @@ export default function MobileMenu({
   const sheetRef = useRef<HTMLDivElement | null>(null)
   const menuClosingRef = useRef(false)
 
+  // In All the Sync section is hidden, so its notices are not counted either.
+  const shownAttentionCount = readOnlyView
+    ? attentionItems.filter((item) => item.settingsSectionId !== 'settings-sync').length
+    : attentionItems.length
   const menuStatusId = 'mobile-chat-menu-status'
   const menuStatus = [
-    attentionItems.length > 0
-      ? `${attentionItems.length} ${attentionItems.length === 1 ? 'item needs' : 'items need'} attention`
+    shownAttentionCount > 0
+      ? `${shownAttentionCount} ${shownAttentionCount === 1 ? 'item needs' : 'items need'} attention`
       : '',
     databaseStale ? 'Reload needed' : '',
     syncing ? 'Syncing' : '',
@@ -183,8 +190,8 @@ export default function MobileMenu({
   }, [openMenu])
 
   useEffect(() => {
-    setMenuAttentionCount(attentionItems.length)
-  }, [attentionItems.length, setMenuAttentionCount])
+    setMenuAttentionCount(shownAttentionCount)
+  }, [shownAttentionCount, setMenuAttentionCount])
 
   useEffect(() => () => setMenuAttentionCount(0), [setMenuAttentionCount])
 
@@ -327,6 +334,9 @@ export default function MobileMenu({
   // A refused push with local edits leaves both buttons disabled (Pull waits for
   // Push), so the warning takes their place, as the setup reminder does.
   const syncConflict = syncPushBlocked && syncStatus.localDirty && syncAttentionItems.length > 0
+  // Neither direction runs without a sign-in, so the warning stands in for them too.
+  const syncDisconnected = syncAttentionItems.some((item) => item.id === 'sync-disconnected')
+  const syncButtonsReplaced = syncConflict || syncDisconnected
 
   const getSyncState = (operation: SyncOperation) => {
     const isPull = operation === 'pull'
@@ -395,7 +405,7 @@ export default function MobileMenu({
       className="flex overflow-hidden rounded-xl border border-[var(--theme-warning-border)] bg-[var(--theme-warning-soft)]"
     >
       <Link
-        to={`/settings#${item.settingsSectionId}`}
+        to={getAttentionSettingsHref(item)}
         className="min-h-11 min-w-0 flex-1 px-3 py-2 outline-none transition hover:bg-amber-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--theme-warning-border)]"
         onClick={navigate}
       >
@@ -446,12 +456,12 @@ export default function MobileMenu({
         ) : (
           <img src="/menu-lines.svg" alt="" className="h-5 w-5" />
         )}
-        {attentionItems.length > 0 && (
+        {shownAttentionCount > 0 && (
           <span
             aria-hidden="true"
             className="absolute -right-1 -top-1 min-w-5 rounded-full border border-[var(--theme-warning-border)] bg-[var(--theme-warning-soft)] px-1 text-[11px] font-bold text-[var(--theme-warning-text)] shadow-[0_1px_2px_rgb(var(--theme-shadow-color)/0.18)]"
           >
-            {attentionItems.length}
+            {shownAttentionCount}
           </span>
         )}
         {databaseStale && (
@@ -502,7 +512,7 @@ export default function MobileMenu({
               </div>
             )}
 
-            <SegmentedCapsule
+            {!readOnlyView && <SegmentedCapsule
               className="mb-3"
               label="Mode"
               value={mode === 'search' ? 'search' : 'chat'}
@@ -523,10 +533,10 @@ export default function MobileMenu({
                   setChatPanelOpen(true)
                 }
               }}
-            />
+            />}
 
-            <div className="grid grid-cols-3 items-start gap-2 py-1">
-              <button
+            <div className={`grid items-start gap-2 py-1 ${readOnlyView ? 'grid-cols-2' : 'grid-cols-3'}`}>
+              {!readOnlyView && <button
                 type="button"
                 className={menuTileClass}
                 aria-label={chatSending ? 'Clear chat (response in progress)' : 'Clear chat'}
@@ -542,7 +552,7 @@ export default function MobileMenu({
                 </span>
                 <span className={menuTileLabelClass}>Clear chat</span>
                 {chatSending && <span className={menuTileMetaClass}>Replying…</span>}
-              </button>
+              </button>}
               <button
                 type="button"
                 className={menuTileClass}
@@ -565,7 +575,7 @@ export default function MobileMenu({
               </Link>
             </div>
 
-            <section aria-labelledby="mobile-menu-sync-title" className="mt-3">
+            {!readOnlyView && <section aria-labelledby="mobile-menu-sync-title" className="mt-3">
               <h2
                 id="mobile-menu-sync-title"
                 className="mb-1.5 px-1 text-[11px] font-semibold uppercase tracking-wide text-[var(--theme-text-muted)]"
@@ -573,12 +583,12 @@ export default function MobileMenu({
                 {activeSyncProvider ? `Sync • ${SYNC_PROVIDER_LABELS[activeSyncProvider]}` : 'Sync'}
               </h2>
               {syncAttentionItems.length > 0 && (
-                <div className={`space-y-2 ${activeSyncProvider && !syncConflict ? 'mb-2' : ''}`}>
+                <div className={`space-y-2 ${activeSyncProvider && !syncButtonsReplaced ? 'mb-2' : ''}`}>
                   {syncAttentionItems.map(renderAttentionItem)}
                 </div>
               )}
               {activeSyncProvider ? (
-                !syncConflict && (
+                !syncButtonsReplaced && (
                   <div className="grid grid-cols-2 gap-2">
                     {renderSyncButton('pull')}
                     {renderSyncButton('push')}
@@ -587,7 +597,7 @@ export default function MobileMenu({
               ) : (
                 syncAttentionItems.length === 0 && (
                   // The setup reminder was dismissed: keep a quiet way in.
-                  <Link to="/settings#settings-sync" className={menuCardClass} onClick={navigate}>
+                  <Link to="/settings?tab=workspaces#settings-sync" className={menuCardClass} onClick={navigate}>
                     <img src="/cloud-arrow-up.svg" alt="" className="h-6 w-6 shrink-0" />
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span className={menuTileLabelClass}>Set up cloud sync</span>
@@ -597,7 +607,7 @@ export default function MobileMenu({
                   </Link>
                 )
               )}
-            </section>
+            </section>}
           </div>
         </div>,
         document.body,

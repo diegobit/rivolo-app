@@ -10,13 +10,15 @@ export default function SettingsToggle({ checked, label, onChange }: SettingsTog
       type="button"
       role="switch"
       aria-checked={checked}
-      className="flex min-h-[52px] w-full items-center justify-between gap-4 rounded-xl px-3 text-left outline-none transition-colors hover:bg-[var(--theme-hover)] active:bg-[var(--theme-active)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[rgb(var(--theme-accent-rgb)/0.42)]"
+      className="flex min-h-[52px] w-full items-center justify-between gap-4 rounded-xl px-3 text-left outline-none transition-colors hover:bg-[var(--theme-hover)] active:bg-[var(--theme-active)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--theme-accent-muted-text)]"
       onClick={() => onChange(!checked)}
     >
       <span className="min-w-0 text-sm font-medium text-[var(--theme-text-soft)]">{label}</span>
       <span
-        className={`relative inline-flex h-6 w-11 shrink-0 rounded-full transition-colors ${
-          checked ? 'bg-[var(--theme-accent)]' : 'bg-[var(--theme-surface-strong)]'
+        // Off is a pale track with a 3:1 outline: visible in both themes
+        // without a fill that could read as on.
+        className={`settings-switch relative inline-flex h-6 w-11 shrink-0 rounded-full transition-colors ${
+          checked ? 'bg-[var(--theme-accent)]' : 'settings-switch-off'
         }`}
         aria-hidden="true"
       >

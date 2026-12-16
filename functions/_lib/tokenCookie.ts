@@ -141,6 +141,15 @@ export const jsonResponse = (payload: unknown, status = 200, headers: HeadersIni
   return new Response(JSON.stringify(payload), { status, headers: responseHeaders })
 }
 
+// A refused authorization code (expired, already used, or a verifier that does
+// not match) says nothing about the sign-in this browser already holds, so the
+// stored credential stays. It answers 400, not 401: clients read 401 as a lost
+// sign-in and mark the notebook disconnected.
+export const codeExchangeFailure = (provider: string, publicError: { status: number; code: string; message: string }) =>
+  publicError.status === 401
+    ? jsonResponse({ code: 'AUTH_CODE_REJECTED', message: `The ${provider} sign-in did not finish. Try connecting again.` }, 400)
+    : jsonResponse(publicError, publicError.status)
+
 // Reject cross-origin and non-XHR requests to state-changing endpoints (CSRF).
 export const validateMutationRequest = (request: Request, allowedOrigins: string[]) => {
   const requestOrigin = request.headers.get('Origin')
@@ -152,4 +161,25 @@ export const validateMutationRequest = (request: Request, allowedOrigins: string
     return 'Missing CSRF request header.'
   }
   return null
+}
+
+// Each workspace keeps its own provider credential. The original notebook
+// keeps the base cookie name; another workspace names its slot in this header.
+export const CONNECTION_HEADER = 'X-Rivolo-Connection'
+const CONNECTION_SLOT = /^[A-Za-z0-9_-]{1,64}$/
+
+// '' is the original notebook's slot.
+export const isConnectionSlot = (value: unknown): value is string =>
+  value === '' || (typeof value === 'string' && CONNECTION_SLOT.test(value))
+
+export const cookieConfigForSlot = (config: CookieConfig, slot: string): CookieConfig =>
+  slot ? { ...config, name: `${config.name}__${slot}` } : config
+
+// The cookie config for the slot this request names, or a 400 response.
+export const requestCookieConfig = (request: Request, config: CookieConfig): CookieConfig | Response => {
+  const slot = request.headers.get(CONNECTION_HEADER) ?? ''
+  if (!isConnectionSlot(slot)) {
+    return jsonResponse({ code: 'INVALID_REQUEST', message: 'Invalid sync connection.' }, 400)
+  }
+  return cookieConfigForSlot(config, slot)
 }

@@ -27,7 +27,8 @@ import {
   type DismissedSetupNotices,
   type SetupNoticeId,
 } from '../lib/setupAttention'
-import { getJsonSetting, getSetting, setSetting, setSettings, updateJsonSetting } from '../lib/settingsRepository'
+import type { createSettingsRepository } from '../lib/settingsRepository'
+import { appSettingsHostId, getAppSettingsStorage, useWorkspaceStore } from '../lib/workspaceRuntime'
 import {
   getLocalThemePreference,
   normalizeThemePreference,
@@ -54,7 +55,6 @@ type SettingsState = {
   settingsView: SettingsView
   themePreference: ThemePreference
   wallpaper: Wallpaper
-  highlightInputMode: boolean
   autocorrection: boolean
   animations: boolean
   fontPreference: FontPreference
@@ -74,7 +74,6 @@ type SettingsState = {
   updateSettingsView: (settingsView: SettingsView) => Promise<void>
   updateThemePreference: (themePreference: ThemePreference) => Promise<void>
   updateWallpaper: (wallpaper: Wallpaper) => Promise<void>
-  updateHighlightInputMode: (enabled: boolean) => Promise<void>
   updateAnimations: (enabled: boolean) => Promise<void>
   updateAutocorrection: (enabled: boolean) => Promise<void>
   updateFontPreset: (preset: FontPreset) => Promise<void>
@@ -93,12 +92,37 @@ type NativeLlmProviderId = Exclude<LlmProviderId, 'openai-compatible'>
 type ModelSource = 'default' | 'custom'
 
 let settingsOperationQueue: Promise<void> = Promise.resolve()
+type SettingsRepository = ReturnType<typeof createSettingsRepository>
+// Appearance and assistant settings are app-wide: they always read and write
+// the app-settings host (the first workspace), not the Timeline's notebook.
+// A queued action keeps the host it started on, so a host change mid-operation
+// cannot split a read from its write.
+let operationSettings: SettingsRepository | null = null
+
+const activeSettings = () => operationSettings ?? getAppSettingsStorage()
+
+const getSetting = (key: string) => activeSettings().getSetting(key)
+const getJsonSetting = <T,>(key: string) => activeSettings().getJsonSetting<T>(key)
+const setSetting = (key: string, value: string) => activeSettings().setSetting(key, value)
+const setSettings = (entries: Array<[string, string]>) => activeSettings().setSettings(entries)
+const updateJsonSetting = <T,>(key: string, update: (current: T | null) => T) =>
+  activeSettings().updateJsonSetting<T>(key, update)
 
 const serializeSettingsOperation = <T>(operation: () => Promise<T>) => {
-  const queued = settingsOperationQueue.then(operation, operation)
+  const run = () => {
+    operationSettings = getAppSettingsStorage()
+    return operation().finally(() => { operationSettings = null })
+  }
+  const queued = settingsOperationQueue.then(run, run)
   settingsOperationQueue = queued.then(() => undefined, () => undefined)
   return queued
 }
+
+// Waits for every queued settings write to finish, then holds the queue while
+// the caller flushes, copies and repoints the app-settings host. A save
+// acknowledged before workspace deletion is therefore in the copy.
+export const runExclusiveSettingsOperation = <T>(operation: () => Promise<T>): Promise<T> =>
+  serializeSettingsOperation(operation)
 
 const nativeLlmProviderIds: NativeLlmProviderId[] = ['gemini', 'anthropic', 'openai']
 
@@ -203,7 +227,6 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   settingsView: 'basic',
   themePreference: getLocalThemePreference() ?? 'system',
   wallpaper: 'thoughts-light',
-  highlightInputMode: false,
   autocorrection: true,
   animations: true,
   fontPreference: 'monospace',
@@ -228,7 +251,6 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         storedSettingsView,
         storedTheme,
         storedWallpaper,
-        storedHighlightInputMode,
         storedAutocorrection,
         storedAnimations,
         storedFontPreference,
@@ -249,7 +271,6 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         getSetting('settings.view'),
         getSetting('appearance.theme'),
         getSetting('appearance.wallpaper'),
-        getSetting('appearance.highlightInputMode'),
         getSetting('appearance.autocorrection'),
         getSetting('appearance.animations'),
         getSetting('appearance.font'),
@@ -293,7 +314,6 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
               storedWallpaper === 'thoughts-high'
             ? storedWallpaper
             : defaultWallpaper
-      const highlightInputMode = storedHighlightInputMode === 'true'
       const autocorrection = storedAutocorrection !== 'false'
       const animations = storedAnimations !== 'false'
       const fontPreference = (storedFontPreference as FontPreference | null) ?? 'monospace'
@@ -340,9 +360,6 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       }
       if (storedTheme !== themePreference) migrations.push(['appearance.theme', themePreference])
       if (storedWallpaper !== wallpaper) migrations.push(['appearance.wallpaper', wallpaper])
-      if (storedHighlightInputMode !== 'true' && storedHighlightInputMode !== 'false') {
-        migrations.push(['appearance.highlightInputMode', highlightInputMode ? 'true' : 'false'])
-      }
       if (storedAutocorrection !== 'true' && storedAutocorrection !== 'false') {
         migrations.push(['appearance.autocorrection', autocorrection ? 'true' : 'false'])
       }
@@ -368,7 +385,6 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         settingsView,
         themePreference,
         wallpaper,
-        highlightInputMode,
         autocorrection,
         animations,
         fontPreference,
@@ -515,13 +531,6 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     })
   },
 
-  updateHighlightInputMode: async (enabled) => {
-    return serializeSettingsOperation(async () => {
-      await setSetting('appearance.highlightInputMode', enabled ? 'true' : 'false')
-      set({ highlightInputMode: enabled })
-    })
-  },
-
   updateAnimations: async (enabled) => {
     return serializeSettingsOperation(async () => {
       await setSetting('appearance.animations', enabled ? 'true' : 'false')
@@ -581,3 +590,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     })
   },
 }))
+
+// App-wide settings reload only when their host workspace changes (deleting
+// the first workspace or reordering), never when the Timeline switches.
+useWorkspaceStore.subscribe((state, previous) => {
+  if (state.status !== 'ready') return
+  if (appSettingsHostId(state.registry) === appSettingsHostId(previous.registry)) return
+  void useSettingsStore.getState().loadSettings()
+})

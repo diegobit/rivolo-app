@@ -5,7 +5,7 @@ import { hasAssistantPayloadContent, parseAssistantPayload, stripCodeFences, typ
 import { CITATION_MARKER_REGEX, createStreamTagParser, toCitationMarker, type StreamTagPiece } from '../../lib/llm/streamTagParser'
 import { DAILY_ANALYST_SYSTEM_PROMPT } from '../../lib/llm/systemPrompts'
 import { validateActiveLlmConfig, type ActiveLlmConfig } from '../../lib/llm/types'
-import { buildContextDays, formatContext } from '../../lib/llmContext'
+import { buildContextDays as buildLegacyContextDays, formatContext } from '../../lib/llmContext'
 import type { ChatCitation as Citation, ChatUiMessage } from '../../store/useChatStore'
 
 type SetMessages = (updater: (state: ChatUiMessage[]) => ChatUiMessage[]) => void
@@ -20,6 +20,9 @@ type UseTimelineChatParams = {
   chatPanelOpen: boolean
   setChatPanelOpen: (open: boolean) => void
   onInsertNote: (targetDay: string, text: string) => Promise<void>
+  // Reads context from the notebook this chat belongs to, never the one shown
+  // when an awaited step finishes.
+  buildContextDays?: typeof buildLegacyContextDays
 }
 
 const normalizeCitationText = (value: string) =>
@@ -50,6 +53,7 @@ export const useTimelineChat = ({
   chatPanelOpen,
   setChatPanelOpen,
   onInsertNote,
+  buildContextDays = buildLegacyContextDays,
 }: UseTimelineChatParams) => {
   const [sending, setSending] = useState(false)
   const [chatError, setChatError] = useState<string | null>(null)
@@ -389,6 +393,7 @@ export const useTimelineChat = ({
       aiLanguage,
       activeLlmConfig,
       allowWebSearch,
+      buildContextDays,
       chatPanelOpen,
       isNarrowViewport,
       onInsertNote,

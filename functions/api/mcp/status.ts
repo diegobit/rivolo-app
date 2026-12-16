@@ -1,7 +1,6 @@
 import {
   clearMcpProfileSessionCookie,
-  mcpProfileRepository,
-  readMcpProfileSession,
+  readActiveMcpSession,
   type McpAgentAccessEnv,
 } from '../../_lib/mcpAgentAccess'
 import { ProviderProfileValidationError } from '../../_lib/providerProfiles'
@@ -18,13 +17,20 @@ export const onRequestGet: PagesFunction<McpAgentAccessEnv> = async ({
   request,
   env,
 }) => {
-  const profileId = await readMcpProfileSession(request, env)
-  if (!profileId) return disabledResponse(request, env)
-
   try {
-    const profile = await mcpProfileRepository(env).getMetadata(profileId)
-    if (!profile || profile.revokedAt) return disabledResponse(request, env)
-    return jsonResponse({ enabled: true, profile })
+    const session = await readActiveMcpSession(request, env)
+    if (!session) return disabledResponse(request, env)
+    if (session.kind === 'connection') {
+      const { connection } = session
+      return jsonResponse({
+        enabled: true,
+        mode: 'connection',
+        connectionId: connection.connectionId,
+        members: connection.members,
+        ...(connection.members.length === 1 ? { profile: connection.members[0].profile } : {}),
+      })
+    }
+    return jsonResponse({ enabled: true, mode: 'profile', profile: session.profile })
   } catch (error) {
     if (error instanceof ProviderProfileValidationError) {
       return disabledResponse(request, env)
