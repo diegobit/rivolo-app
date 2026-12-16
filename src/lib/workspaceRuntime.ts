@@ -677,9 +677,15 @@ const pathsOverlap = (left: string, right: string, sameAccount: boolean) => {
   return longer === shorter || longer.startsWith(`${shorter}/`)
 }
 
+// OneDrive can spell one personal drive's ID in upper or lower case,
+// depending on how the folder was reached.
+const shareId = (left: string[], right: string[]) => {
+  const ids = new Set(left.map((id) => id.toLowerCase()))
+  return right.some((id) => ids.has(id.toLowerCase()))
+}
+
 const overlaps = (left: NotebookIdentity, right: NotebookIdentity) => {
-  if (left.ids.some((id) => right.ids.includes(id) || right.ancestors.includes(id))) return true
-  if (right.ids.some((id) => left.ancestors.includes(id))) return true
+  if (shareId(left.ids, [...right.ids, ...right.ancestors]) || shareId(right.ids, left.ancestors)) return true
   // Drive-relative paths in two different accounts can name different folders.
   if (left.account && right.account && left.account !== right.account) return false
   const sameAccount = left.account === right.account

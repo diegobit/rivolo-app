@@ -4,11 +4,13 @@ compatibility_date = "2026-06-21"
 
 # Public identifiers only. Secrets (client secrets, token encryption keys)
 # must NOT go here — set them as encrypted Secrets in the Cloudflare dashboard.
+# OneDrive stays hidden until an environment also has an ONEDRIVE_CLIENT_ID.
 [vars]
 GOOGLE_CLIENT_ID = "535138004412-dme8a9sitbamhg00jiln5eang5b7nf8s.apps.googleusercontent.com"
 GOOGLE_ALLOWED_ORIGINS = "http://localhost:8788"
 DROPBOX_CLIENT_ID = "u97wik4j3zxkssp"
 DROPBOX_ALLOWED_ORIGINS = "http://localhost:8788"
+ONEDRIVE_ALLOWED_ORIGINS = "http://localhost:8788"
 MCP_OAUTH_ISSUER_URL = "https://rivolo.app/api/mcp/oauth"
 MCP_RESOURCE_URL = "https://mcp.rivolo.app/mcp"
 VITE_MCP_ENDPOINT = "https://mcp.rivolo.app/mcp"
@@ -24,6 +26,7 @@ GOOGLE_CLIENT_ID = "535138004412-dme8a9sitbamhg00jiln5eang5b7nf8s.apps.googleuse
 GOOGLE_ALLOWED_ORIGINS = "https://rivolo.app"
 DROPBOX_CLIENT_ID = "u97wik4j3zxkssp"
 DROPBOX_ALLOWED_ORIGINS = "https://rivolo.app"
+ONEDRIVE_ALLOWED_ORIGINS = "https://rivolo.app"
 MCP_OAUTH_ISSUER_URL = "https://rivolo.app/api/mcp/oauth"
 MCP_RESOURCE_URL = "https://mcp.rivolo.app/mcp"
 VITE_MCP_ENDPOINT = "https://mcp.rivolo.app/mcp"
@@ -40,6 +43,7 @@ GOOGLE_CLIENT_ID = "535138004412-dme8a9sitbamhg00jiln5eang5b7nf8s.apps.googleuse
 DROPBOX_CLIENT_ID = "u97wik4j3zxkssp"
 GOOGLE_ALLOWED_ORIGINS = "https://codex-mcp-experimental.rivolo.pages.dev,https://dev.rivolo.pages.dev"
 DROPBOX_ALLOWED_ORIGINS = "https://codex-mcp-experimental.rivolo.pages.dev,https://dev.rivolo.pages.dev"
+ONEDRIVE_ALLOWED_ORIGINS = "https://codex-mcp-experimental.rivolo.pages.dev,https://dev.rivolo.pages.dev"
 MCP_OAUTH_ISSUER_URL = "https://dev.rivolo.pages.dev/api/mcp/oauth"
 MCP_RESOURCE_URL = "https://mcp-dev.rivolo.app/mcp"
 VITE_MCP_ENDPOINT = "https://mcp-dev.rivolo.app/mcp"

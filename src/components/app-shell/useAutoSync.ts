@@ -303,6 +303,7 @@ export const useAutoSync = (
     if (typeof catchUpWorkspace !== 'function') return
     for (const id of hiddenWorkspaceIds) void catchUpWorkspace(id).catch(() => false)
   }, [hiddenWorkspaceIds])
+  useEffect(() => { refreshHiddenWorkspaces() }, [refreshHiddenWorkspaces])
 
   // One start per workspace and connection. Right after a switch the status
   // still describes the previous workspace; the start waits for its own.
@@ -314,8 +315,7 @@ export const useAutoSync = (
     startedFor.current = key
     console.info('[Sync] auto-sync:event', { reason: 'start' })
     void maybeAutoSync('start')
-    refreshHiddenWorkspaces()
-  }, [maybeAutoSync, refreshHiddenWorkspaces, status.connected, status.targetName, provider, statusWorkspaceId, workspace.id])
+  }, [maybeAutoSync, status.connected, status.targetName, provider, statusWorkspaceId, workspace.id])
 
   useEffect(() => {
     if ((!status.connected || !status.targetName) && !hiddenWorkspaceIds.length) return

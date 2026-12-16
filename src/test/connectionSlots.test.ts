@@ -2,6 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { dropboxCookieConfig, type DropboxOAuthEnv } from '../../functions/_lib/dropboxOAuth'
 import { googleCookieConfig, type GoogleOAuthEnv } from '../../functions/_lib/googleOAuth'
+import { oneDriveCookieConfig, type OneDriveOAuthEnv } from '../../functions/_lib/oneDriveOAuth'
 import { cookieConfigForSlot, createTokenCookieHeader, readStoredToken } from '../../functions/_lib/tokenCookie'
 import { onRequestPost as dropboxExchange } from '../../functions/api/dropbox/exchange'
 import { onRequestPost as dropboxDisconnect } from '../../functions/api/dropbox/disconnect'
@@ -9,6 +10,9 @@ import { onRequestPost as dropboxRefresh } from '../../functions/api/dropbox/tok
 import { onRequestPost as googleExchange } from '../../functions/api/google-drive/exchange'
 import { onRequestPost as googleDisconnect } from '../../functions/api/google-drive/disconnect'
 import { onRequestPost as googleRefresh } from '../../functions/api/google-drive/token'
+import { onRequestPost as oneDriveExchange } from '../../functions/api/onedrive/exchange'
+import { onRequestPost as oneDriveDisconnect } from '../../functions/api/onedrive/disconnect'
+import { onRequestPost as oneDriveRefresh } from '../../functions/api/onedrive/token'
 
 // Each workspace keeps its own provider sign-in. The original notebook keeps
 // the unnamed cookie; another workspace names its slot in X-Rivolo-Connection.
@@ -22,6 +26,12 @@ const googleEnv: GoogleOAuthEnv = {
   GOOGLE_CLIENT_SECRET: 'secret',
   GOOGLE_TOKEN_ENCRYPTION_KEY: 'test-only-encryption-key',
   GOOGLE_ALLOWED_ORIGINS: 'https://rivolo.test',
+}
+const oneDriveEnv: OneDriveOAuthEnv = {
+  ONEDRIVE_CLIENT_ID: 'client',
+  ONEDRIVE_CLIENT_SECRET: 'secret',
+  ONEDRIVE_TOKEN_ENCRYPTION_KEY: 'test-only-encryption-key',
+  ONEDRIVE_ALLOWED_ORIGINS: 'https://rivolo.test',
 }
 const TEAM = '6f1c2b9e-1d2a-4c3b-9e8f-0a1b2c3d4e5f'
 
@@ -55,6 +65,14 @@ const providers = () => ([
     disconnect: googleDisconnect,
     base: googleCookieConfig(googleEnv),
     env: googleEnv,
+  },
+  {
+    route: 'onedrive',
+    refresh: oneDriveRefresh,
+    exchange: oneDriveExchange,
+    disconnect: oneDriveDisconnect,
+    base: oneDriveCookieConfig(oneDriveEnv),
+    env: oneDriveEnv,
   },
 ] as const)
 
@@ -112,6 +130,9 @@ describe('per-workspace provider sign-ins', () => {
       ['google-drive/token', googleRefresh, googleEnv],
       ['google-drive/exchange', googleExchange, googleEnv],
       ['google-drive/disconnect', googleDisconnect, googleEnv],
+      ['onedrive/token', oneDriveRefresh, oneDriveEnv],
+      ['onedrive/exchange', oneDriveExchange, oneDriveEnv],
+      ['onedrive/disconnect', oneDriveDisconnect, oneDriveEnv],
     ] as const
     for (const [route, handler, env] of endpoints) {
       for (const slot of ['../other', 'a;b', 'x'.repeat(65), 'team id']) {
@@ -159,6 +180,7 @@ describe('per-workspace provider sign-ins', () => {
   it('names each workspace cookie after the provider cookie and the workspace', () => {
     expect(cookieConfigForSlot(dropboxCookieConfig(dropboxEnv), TEAM).name).toBe(`rivolo_dropbox_refresh__${TEAM}`)
     expect(cookieConfigForSlot(googleCookieConfig(googleEnv), TEAM).name).toBe(`rivolo_gdrive_refresh__${TEAM}`)
+    expect(cookieConfigForSlot(oneDriveCookieConfig(oneDriveEnv), TEAM).name).toBe(`rivolo_onedrive_refresh__${TEAM}`)
     expect(cookieConfigForSlot(dropboxCookieConfig(dropboxEnv), '').name).toBe('rivolo_dropbox_refresh')
     expect(cookieConfigForSlot(googleCookieConfig(googleEnv), '').name).toBe('rivolo_gdrive_refresh')
   })

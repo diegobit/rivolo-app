@@ -201,7 +201,7 @@ const theme = EditorView.theme({
     border: '1px solid transparent', borderRadius: '10px', background: `${fill} border-box`,
     color: 'hsl(var(--blame-hue) 45% var(--theme-blame-text-lightness))', font: '600 11px/18px system-ui, sans-serif', boxSizing: 'border-box', cursor: 'pointer' },
   '.cm-blame-badge::before': { content: '""', position: 'absolute', top: 'calc(var(--blame-top) - 2px)', left: '1px', width: '34px', height: '24px' },
-  '.cm-blame-badge:hover, .cm-blame-badge:focus-visible': { borderColor: 'var(--theme-accent)', outline: '2px solid var(--theme-accent)', outlineOffset: '1px' },
+  '.cm-blame-badge:hover, .cm-blame-badge:focus-visible': { borderColor: 'var(--theme-accent)', outline: '2px solid var(--theme-accent)', outlineOffset: '-1px' },
   // The rail starts under the badge's edge and it curls up before the block's
   // last line ends, so it cannot be read as joining two authors. Until a line is
   // measured it has no piece to show, so its rail stays hidden.

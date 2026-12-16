@@ -805,9 +805,6 @@ export default function Timeline() {
           minHeight: '30px',
           padding: '0',
         },
-        '.cm-gutters': {
-          display: 'none',
-        },
         '.cm-cursor, .cm-dropCursor': {
           borderLeft: '2px solid var(--theme-accent)',
           borderRadius: '2px',

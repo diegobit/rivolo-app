@@ -38,14 +38,17 @@ const DEFAULT_STATE: OneDriveState = {
 }
 
 const CHANGED = 'OneDrive account or notebook changed during sync. The previous operation was stopped.'
+const DISCONNECTED = 'OneDrive is not connected. Connect it again to keep syncing. Local notes remain available.'
 
 export const targetFromState = (state: OneDriveState): NotebookTarget | null => state.folderId
   ? { provider: 'onedrive', folder: state.folderId, account: state.accountId, generation: state.targetGeneration }
   : null
 
-const matches = (state: OneDriveState | null, target: NotebookTarget) => Boolean(state?.connected) &&
-  target.provider === 'onedrive' && state?.folderId === target.folder &&
-  state.accountId === target.account && state.targetGeneration === target.generation
+const assertMatches = (state: OneDriveState | null, target: NotebookTarget) => {
+  if (!state?.connected) throw new Error(DISCONNECTED)
+  if (target.provider !== 'onedrive' || state.folderId !== target.folder ||
+      state.accountId !== target.account || state.targetGeneration !== target.generation) throw new Error(CHANGED)
+}
 
 export const assertOneDriveTargetInDatabase = (db: RivoloDatabase, target: NotebookTarget) => {
   const read = (key: string) => {
@@ -53,7 +56,8 @@ export const assertOneDriveTargetInDatabase = (db: RivoloDatabase, target: Noteb
     return row ? JSON.parse(row.value) as unknown : null
   }
   const sync = read('sync.state') as { activeProvider?: string } | null
-  if (sync?.activeProvider !== 'onedrive' || !matches(read('onedrive.state') as OneDriveState | null, target)) throw new Error(CHANGED)
+  if (sync?.activeProvider !== 'onedrive') throw new Error(CHANGED)
+  assertMatches(read('onedrive.state') as OneDriveState | null, target)
 }
 
 export type OneDriveStateStorage = Pick<typeof import('./settingsRepository'), 'getJsonSetting' | 'updateJsonSetting'> &
@@ -101,7 +105,7 @@ export const createOneDriveState = ({ getJsonSetting, updateJsonSetting, flushDa
   })
 
   const assertOneDriveTarget = async (target: NotebookTarget) => {
-    if (!matches(await getOneDriveState(), target)) throw new Error(CHANGED)
+    assertMatches(await getOneDriveState(), target)
   }
 
   return { getOneDriveState, updateOneDriveState, recordOneDriveSync, updateOneDriveFilePath, assertOneDriveTarget }

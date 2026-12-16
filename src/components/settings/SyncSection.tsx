@@ -218,7 +218,7 @@ export default function SyncSection({
                 {advanced && (
                   <div className="grid gap-2 text-xs text-slate-500 sm:grid-cols-2">
                     <div className="min-w-0 break-words">{daily || isOneDrive ? 'Folder' : 'File'}: {summary.target || '—'}</div>
-                    <div>Remote version: {summary.remoteVersion}</div>
+                    {!isOneDrive && <div>Remote version: {summary.remoteVersion}</div>}
                     <div>Local changes: {summary.dirty ? 'Not synced' : 'Synced'}</div>
                     <div>Network: {online ? 'Online' : 'Offline'}</div>
                     <div>Tab sync: {syncTabStatus}</div>
