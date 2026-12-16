@@ -464,4 +464,34 @@ describe('useAutoSync tab coordination', () => {
       vi.restoreAllMocks()
     }
   })
+
+  it('pulls announced days once, without checking the whole notebook again', async () => {
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+    let subscription: WorkspaceLiveRelaySubscription | null = null
+    setWorkspaceLiveRelayHook((next) => { subscription = next })
+    const { unmount } = renderHook(() => useAutoSync(daily, 'dropbox', 'legacy'))
+    try {
+      await waitFor(() => expect(syncActions.pullFromSyncAndRefresh).toHaveBeenCalledOnce())
+      await act(async () => {})
+      syncActions.pullFromSyncAndRefresh.mockClear()
+      const announce = (...dayIds: string[]) => act(async () => {
+        for (const dayId of dayIds) subscription!.onEvent({ type: 'day-changed', dayId })
+      })
+      const pulled = () => syncActions.pullFromSyncAndRefresh.mock.calls.map(([options]) => options.dayIds)
+      await announce('2026-10-01', '2026-10-02')
+      expect(pulled()).toEqual([['2026-10-01', '2026-10-02']])
+
+      let finish!: (result: { status: string }) => void
+      syncActions.pullFromSyncAndRefresh.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+      await announce('2026-10-03')
+      await announce('2026-10-04')
+      await act(async () => { finish({ status: 'pulled' }) })
+      expect(pulled().slice(1)).toEqual([['2026-10-03'], ['2026-10-04']])
+    } finally {
+      unmount()
+      setWorkspaceLiveRelayHook(null)
+      vi.restoreAllMocks()
+    }
+  })
 })

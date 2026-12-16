@@ -32,8 +32,8 @@ export type WorkspaceLiveRelaySubscription = {
   onReady: () => void
 }
 
-// Downstream live-update relays (for example AIT's workspaceRelays.ts) attach
-// here without changing auto-sync itself.
+// Live updates attach here (see store/workspaceRelays.ts) without changing
+// auto-sync itself.
 export type WorkspaceLiveRelayHook = (
   subscription: WorkspaceLiveRelaySubscription,
 ) => (() => void) | void
@@ -99,7 +99,7 @@ export const useAutoSync = (
   const lastAutoSyncAt = useRef(0)
   // One reconciliation loop per workspace: a request for the shown workspace
   // is never consumed by the loop of the one just left.
-  const autoSyncRuns = useRef(new Map<string, { requested: boolean }>())
+  const autoSyncRuns = useRef(new Map<string, { requested: AutoSyncReason | null }>())
   const backgroundedAt = useRef<number | null>(null)
 
   useEffect(() => {
@@ -133,6 +133,8 @@ export const useAutoSync = (
       if (statusWorkspaceIdRef.current !== null && statusWorkspaceIdRef.current !== workspace.id) return
       if (!currentStatus.connected || !currentStatus.targetName) return
       if (getTabSyncBlockReason()) return
+      // The pass that was running when this notice arrived already pulled it.
+      if (reason === 'remote-event' && !pendingDays.current.size && !pendingInventory.current) return
 
       const now = Date.now()
       const daily = Boolean(currentStatus.daily)
@@ -250,19 +252,19 @@ export const useAutoSync = (
     async (reason: AutoSyncReason) => {
       const running = autoSyncRuns.current.get(workspace.id)
       if (running) {
-        running.requested = true
+        running.requested = reason === 'remote-event' ? running.requested ?? reason : 'queued'
         return
       }
 
-      const run = { requested: false }
+      const run: { requested: AutoSyncReason | null } = { requested: null }
       autoSyncRuns.current.set(workspace.id, run)
       try {
-        let nextReason = reason
-        do {
-          run.requested = false
-          await reconcileOnce(nextReason)
-          nextReason = 'queued'
-        } while (run.requested && isActiveWorkspace(workspace.id))
+        let next: AutoSyncReason | null = reason
+        while (next) {
+          run.requested = null
+          await reconcileOnce(next)
+          next = isActiveWorkspace(workspace.id) ? run.requested : null
+        }
       } finally {
         autoSyncRuns.current.delete(workspace.id)
       }

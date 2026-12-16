@@ -58,6 +58,12 @@ export default function Privacy() {
             provider and do not pass through those functions. OneDrive notebooks also store your Microsoft account name
             and the edit date with the lines you write. Everyone with access to a shared folder can see them.
           </p>
+          <p>
+            Where live updates are enabled, your browser also tells a Cloudflare service which day changed, so your other
+            open devices can fetch it from the provider. The service checks that you can open the notebook folder using your
+            provider access token, which it does not store. It keeps the changed file&rsquo;s ID and latest revision to avoid
+            repeats, and never receives note text or author names.
+          </p>
         </div>
 
         <h2 className="mt-5 text-xs font-semibold uppercase tracking-wide text-slate-400">

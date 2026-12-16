@@ -5,6 +5,7 @@ import { readDropboxView, useDropboxStore, type DropboxView } from '../../store/
 import { readGoogleDriveView, useGoogleDriveStore, type GoogleDriveView } from '../../store/useGoogleDriveStore'
 import { readOneDriveView, useOneDriveStore, type OneDriveView } from '../../store/useOneDriveStore'
 import { useSyncStore } from '../../store/useSyncStore'
+import { refreshWorkspaceRelay } from '../../store/workspaceRelays'
 
 // Every notebook reports sync progress through these, shown or not.
 export const NOTEBOOK_PROGRESS_EVENTS = ['rivolo:dropbox-progress', 'rivolo:google-drive-progress', 'rivolo:onedrive-progress'] as const
@@ -69,6 +70,8 @@ export const useNotebookSyncView = (workspaceId: string, onChange?: () => void) 
   }, [])
 
   const refresh = useCallback(async () => {
+    // A notebook disconnected or pointed elsewhere stops hearing the old one.
+    void refreshWorkspaceRelay(workspaceId)
     await reloadShownStores(workspaceId)
     await reload()
   }, [reload, workspaceId])

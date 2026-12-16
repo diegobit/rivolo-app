@@ -33,3 +33,14 @@ export const subscribeWorkspaceSyncCompleted = (listener: WorkspaceSyncCompleted
 
 export const workspaceDataChangedEvent = (workspaceId: string) =>
   emitWorkspaceSyncCompleted(workspaceId)
+
+// A change this device uploaded waits in the workspace's database to be
+// announced to other devices.
+const queuedListeners = new Set<(workspaceId: string) => void>()
+export const emitDailyEventQueued = (workspaceId: string) => {
+  for (const listener of queuedListeners) listener(workspaceId)
+}
+export const subscribeDailyEventQueued = (listener: (workspaceId: string) => void) => {
+  queuedListeners.add(listener)
+  return () => { queuedListeners.delete(listener) }
+}
