@@ -1,4 +1,5 @@
 import { LEGACY_WORKSPACE_ID } from './workspaceIds'
+import { mergeNotebookLines } from './notebookMerge'
 import initSqlite from '@sqlite.org/sqlite-wasm'
 import sqliteWasmUrl from '@sqlite.org/sqlite-wasm/sqlite3.wasm?url'
 import {
@@ -64,6 +65,11 @@ export type PendingDayDraft = {
   baseContentMd: string | null
   baseUpdatedAt: number | null
   baseRowWasUnsaved: boolean
+  // The text the editor showed before this unsaved typing began, and the text
+  // it shows now. The stored day can be ahead of both: a download reaches the
+  // database first. contentMd is this edit merged into the stored day.
+  editorBaseMd?: string
+  editorContentMd?: string
 }
 
 type PendingDayDraftCommitter = (db: RivoloDatabase, draft: PendingDayDraft) => void
@@ -298,7 +304,9 @@ const createDatabaseRuntime = (
       typeof draft.contentMd === 'string' &&
       (draft.baseContentMd === null || typeof draft.baseContentMd === 'string') &&
       (draft.baseUpdatedAt === null || (typeof draft.baseUpdatedAt === 'number' && Number.isFinite(draft.baseUpdatedAt))) &&
-      typeof draft.baseRowWasUnsaved === 'boolean'
+      typeof draft.baseRowWasUnsaved === 'boolean' &&
+      (draft.editorBaseMd === undefined || typeof draft.editorBaseMd === 'string') &&
+      (draft.editorContentMd === undefined || typeof draft.editorContentMd === 'string')
     )
   }
 
@@ -377,12 +385,16 @@ const createDatabaseRuntime = (
     baseContentMd,
     baseUpdatedAt,
     baseRowWasUnsaved,
+    editorBaseMd,
+    editorContentMd,
   }: PendingDayDraft): RecoverableDayDraft => ({
     dayId,
     contentMd,
     baseContentMd,
     baseUpdatedAt,
     baseRowWasUnsaved,
+    editorBaseMd,
+    editorContentMd,
   })
 
   const markJournalDraftApplied = (draft: PendingDayDraft, requiredAppliedGeneration: number) => {
@@ -656,6 +668,20 @@ const createDatabaseRuntime = (
     scheduleSave(db)
   }
 
+  // Another writer may have changed the stored day since the editor last showed
+  // it. Callers that do not say what the editor showed keep their exact text.
+  const mergeDraftIntoStoredDay = (db: RivoloDatabase, draft: TrackedDayDraft) => {
+    if (draft.editorBaseMd === undefined || draft.editorContentMd === undefined) return
+    const stored = queryFirstRow<{ content_md: string }>(
+      db,
+      'SELECT content_md FROM days WHERE day_id = ? LIMIT 1',
+      [draft.dayId],
+    )
+    draft.contentMd = stored
+      ? mergeNotebookLines(draft.editorBaseMd, draft.editorContentMd, stored.content_md)
+      : draft.editorContentMd
+  }
+
   const applyPendingDayDrafts = (db: RivoloDatabase) => {
     if (disposed) throw new WorkspaceDisposedError(workspaceId)
     if (!pendingDayDrafts.size) return false
@@ -670,7 +696,8 @@ const createDatabaseRuntime = (
       for (const draft of drafts) {
         const current = pendingDayDrafts.get(draft.dayId)
         if (!current || current.generation !== draft.generation) continue
-        current.commit(db, draft)
+        mergeDraftIntoStoredDay(db, current)
+        current.commit(db, current)
         applied = true
       }
     })
@@ -699,6 +726,7 @@ const createDatabaseRuntime = (
     dayId: string,
     contentMd: string,
     commit: PendingDayDraftCommitter,
+    editorBaseMd?: string,
   ) => {
     assertNotDisposed()
     const generation = (latestDayDraftGeneration.get(dayId) ?? 0) + 1
@@ -736,8 +764,7 @@ const createDatabaseRuntime = (
         console.error('[DB] draft baseline read failed', { error })
       }
     }
-    unpersistedDayDrafts.delete(dayId)
-    pendingDayDrafts.set(dayId, {
+    const draft: TrackedDayDraft = {
       dayId,
       contentMd,
       generation,
@@ -745,7 +772,19 @@ const createDatabaseRuntime = (
       baseDraftGeneration,
       appliedUpdatedAt: null,
       ...baseline,
-    })
+      // Typing that continues an unsaved draft still starts from its text.
+      editorBaseMd: priorPendingDraft ? priorPendingDraft.editorBaseMd : editorBaseMd,
+      editorContentMd: contentMd,
+    }
+    if (dbHandle) {
+      try {
+        mergeDraftIntoStoredDay(dbHandle, draft)
+      } catch (error) {
+        console.error('[DB] draft merge failed', { error })
+      }
+    }
+    unpersistedDayDrafts.delete(dayId)
+    pendingDayDrafts.set(dayId, draft)
     return generation
   }
 
@@ -765,6 +804,13 @@ const createDatabaseRuntime = (
     if (!draft) return null
     const { dayId: pendingDayId, contentMd, generation, baseContentMd, baseUpdatedAt, baseRowWasUnsaved } = draft
     return { dayId: pendingDayId, contentMd, generation, baseContentMd, baseUpdatedAt, baseRowWasUnsaved }
+  }
+
+  // For a save about to write the draft inside its own transaction.
+  const refreshPendingDayDraft = (db: RivoloDatabase, dayId: string) => {
+    assertNotDisposed()
+    const draft = pendingDayDrafts.get(dayId)
+    if (draft) mergeDraftIntoStoredDay(db, draft)
   }
 
   const getPendingDayDraftIds = () => {
@@ -1276,6 +1322,7 @@ const createDatabaseRuntime = (
     registerDayDraftRecoveryHandler,
     markNewDayForRecovery,
     getPendingDayDraft,
+    refreshPendingDayDraft,
     getPendingDayDraftIds,
     getLatestDayDraftGeneration,
     getCommittedDayDraftGeneration,
@@ -1382,6 +1429,7 @@ export const {
   registerDayDraftRecoveryHandler,
   markNewDayForRecovery,
   getPendingDayDraft,
+  refreshPendingDayDraft,
   getPendingDayDraftIds,
   getLatestDayDraftGeneration,
   getCommittedDayDraftGeneration,

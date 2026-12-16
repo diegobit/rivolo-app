@@ -28,6 +28,28 @@ describe('a notebook room', () => {
     expect(setAlarm).toHaveBeenCalledWith(reader.deserializeAttachment().expires)
   })
 
+  it('passes on each deletion and return of a day once, whatever other days do', async () => {
+    const reader = socket('reader', Date.now() + 60_000)
+    const { room: events } = room([reader])
+    const publish = async (dayId: string, revision: string, item?: string) => {
+      await events.fetch(new Request('https://room/publish', { method: 'POST', body: JSON.stringify({ type: 'day-changed', dayId, revision, item, sender: 'writer' }) }))
+      const news = reader.send.mock.calls.length
+      reader.send.mockClear()
+      return news
+    }
+    expect(await publish('2026-10-01', 'r1', 'a')).toBe(1)
+    expect(await publish('2026-10-01', 'missing:1')).toBe(1)
+    expect(await publish('2026-10-02', 'missing:1')).toBe(1)
+    expect(await publish('2026-10-01', 'missing:1')).toBe(0)
+    // Restored at the revision it had, which its first notice already carried.
+    expect(await publish('2026-10-01', 'r1', 'a')).toBe(1)
+    expect(await publish('2026-10-01', 'r1', 'a')).toBe(0)
+    expect(await publish('2026-10-01', 'missing:2')).toBe(1)
+    // Another file for the day, even at the same revision.
+    expect(await publish('2026-10-01', 'r1', 'a')).toBe(1)
+    expect(await publish('2026-10-01', 'r1', 'b')).toBe(1)
+  })
+
   it('refuses messages sent straight from a browser', () => {
     const reader = socket('reader', Date.now() + 60_000)
     room([reader]).room.webSocketMessage(reader as never)
@@ -60,6 +82,27 @@ describe('the endpoint', () => {
     answer((url) => Response.json(url.includes('/files/folder') ? driveFolder : { ...driveDay, headRevisionId: 'r2' }))
     expect((await post({ ...google, note: 'Private text' })).status).toBe(204)
     expect(published[0].event).toEqual({ type: 'day-changed', dayId: '2026-10-01', item: 'day', revision: 'r2', sender: '' })
+  })
+
+  it.each([
+    ['no longer exists', () => new Response(null, { status: 404 })],
+    ['is in the trash', () => Response.json({ ...driveDay, trashed: true })],
+    ['is an unrelated file in the trash', () => Response.json({ id: 'day', name: 'Salaries', parents: ['elsewhere'], trashed: true })],
+  ])('passes on only the day when the Drive file %s', async (_name, file) => {
+    answer((url) => url.includes('/files/folder') ? Response.json(driveFolder) : file())
+    const report = { ...google, item: 'unrelated-item', revision: 'Anything the caller wrote' }
+    const send = async (change: object) => {
+      expect((await post({ ...report, ...change })).status).toBe(204)
+      return published.at(-1)!.event
+    }
+    const first = await send({ deleted: true })
+    expect(first).toEqual({ type: 'day-changed', dayId: '2026-10-01', revision: expect.stringMatching(/^missing:[0-9a-f]{64}$/), sender: 'writer' })
+    expect(await send({ deleted: true })).toEqual(first)
+    // An upload whose file is already gone: its writer is told as well.
+    expect(await send({})).toEqual({ ...first, sender: '' })
+    const others = [await send({ revision: 'A later deletion' }), await send({ dayId: '2026-10-02' })]
+    expect(new Set([first, ...others].map(({ revision }) => revision)).size).toBe(3)
+    expect(others[1].dayId).toBe('2026-10-02')
   })
 
   it.each([

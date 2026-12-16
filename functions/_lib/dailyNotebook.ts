@@ -105,7 +105,15 @@ export const openDailyNotebook = (provider: DailyProvider, folder: string, autho
 
 export const isDayId = (value: unknown): value is string => typeof value === 'string' && isValidDayId(value)
 
-export const roomName = async (provider: DailyProvider, notebook: DailyNotebook) => {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`daily:${provider}:${notebook.identity}`))
+const sha256 = async (text: string) => {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
+
+export const roomName = (provider: DailyProvider, notebook: DailyNotebook) => sha256(`daily:${provider}:${notebook.identity}`)
+
+// Stands for one report of a missing day. The cloud cannot confirm the
+// reported item or revision, so only this hash of them leaves the Function: a
+// retry gives the same one, a later deletion another.
+export const missingDayRevision = async (dayId: string, item: string, revision: string) =>
+  `missing:${await sha256(JSON.stringify([dayId, item, revision]))}`

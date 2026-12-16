@@ -85,10 +85,12 @@ export const startLiveUpdates = ({
   // never touches the upload it describes.
   const flush = async (): Promise<void> => {
     if (stopped.signal.aborted || dormant || !navigator.onLine) return
+    // A retry is already due, possibly at a time the server asked for. It reads
+    // the whole outbox, so a change queued meanwhile waits for it.
+    if (publishTimer !== undefined) return
     // The running pass may have read the outbox before this change was queued.
     if (publishing) { publishAgain = true; return }
     publishing = true
-    clearTimeout(publishTimer)
     try {
       do {
         publishAgain = false
@@ -107,10 +109,15 @@ export const startLiveUpdates = ({
       if (stopped.signal.aborted || error instanceof Outdated) return
       if (error instanceof RequestFailed && error.dormant) { dormant = true; return }
       const retryMs = error instanceof RequestFailed ? error.retryMs : 0
-      publishTimer = setTimeout(() => { void flush() }, backoff(publishFailures++, retryMs))
+      publishTimer = setTimeout(flushNow, backoff(publishFailures++, retryMs))
     } finally {
       publishing = false
     }
+  }
+  const flushNow = () => {
+    clearTimeout(publishTimer)
+    publishTimer = undefined
+    void flush()
   }
 
   const disconnect = () => {
@@ -171,7 +178,7 @@ export const startLiveUpdates = ({
   const resume = () => {
     dormant = false
     void connect()
-    void flush()
+    flushNow()
   }
   window.addEventListener('online', resume)
   window.addEventListener('offline', disconnect)

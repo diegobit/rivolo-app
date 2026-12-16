@@ -34,8 +34,11 @@ export class DailyEvents {
 
   private async publish(event: RoomEvent) {
     // A retried notice is dropped even after the room hibernated.
-    const key = `revision:${event.item?.toLowerCase() ?? event.type}`
-    if (await this.state.storage.get(key) === event.revision) return new Response(null, { status: 204 })
+    // One entry per day, shared by its file and its absence: a file restored at
+    // its old revision after a deletion is news again.
+    const key = `latest:${event.dayId ?? event.type}`
+    const latest = JSON.stringify([event.item?.toLowerCase() ?? null, event.revision])
+    if (await this.state.storage.get(key) === latest) return new Response(null, { status: 204 })
     const message = JSON.stringify(event)
     for (const socket of this.state.getWebSockets()) {
       const { sender, expires } = socket.deserializeAttachment() as Connection
@@ -43,7 +46,7 @@ export class DailyEvents {
       if (sender === event.sender) continue
       try { socket.send(message) } catch { socket.close(1011, 'Reconnect') }
     }
-    await this.state.storage.put(key, event.revision)
+    await this.state.storage.put(key, latest)
     return new Response(null, { status: 204 })
   }
 

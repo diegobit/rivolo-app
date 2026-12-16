@@ -1,7 +1,8 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import CodeMirror from '@uiw/react-codemirror'
+import CodeMirror, { ExternalChange, type ReactCodeMirrorProps } from '@uiw/react-codemirror'
 import { EditorView, keymap } from '@codemirror/view'
 import type { Extension } from '@codemirror/state'
+import { showText } from '../../lib/editor/externalText'
 import { createHighlightPlugin } from '../../lib/editor/searchHighlight'
 import { todoKeymap, todoPointerHandler } from '../../lib/editor/todoExtensions'
 import { wrapSelectionOnDelimiter } from '../../lib/editor/wrapSelection'
@@ -36,7 +37,7 @@ type DayEditorCardProps = {
   titleFontFamily: string
   previousDayId: string | null
   nextDayId: string | null
-  onChange: (dayId: string, value: string) => void
+  onChange: (dayId: string, value: string, previousValue: string) => void
   onBlur: (dayId: string, event?: FocusEvent) => void
   onDelete: (dayId: string) => void
   onDateChange: (dayId: string, nextDayId: string) => void
@@ -216,6 +217,29 @@ const DayEditorCardHeader = ({
         </button>
       </div>
     </div>
+  )
+}
+
+// CodeMirror's React wrapper holds a new value back while someone types and
+// applies it once they pause, over whatever they typed meanwhile. Notes here
+// change only when no typing is unsaved, so they are shown at once instead, and
+// the wrapper keeps the text its editor opened with.
+const NoteEditor = ({ value, onCreateEditor, ...props }: ReactCodeMirrorProps & { value: string }) => {
+  const [opened, setOpened] = useState<{ view: EditorView; text: string } | null>(null)
+  useEffect(() => {
+    if (!opened || opened.view.state.doc.toString() === value) return
+    // This may follow typing by a second, so the cursor stays on its line.
+    opened.view.dispatch(showText(opened.view.state, value), { annotations: ExternalChange.of(true) })
+  }, [opened, value])
+  return (
+    <CodeMirror
+      {...props}
+      value={opened?.text ?? value}
+      onCreateEditor={(view, state) => {
+        setOpened({ view, text: state.doc.toString() })
+        onCreateEditor?.(view, state)
+      }}
+    />
   )
 }
 
@@ -419,10 +443,10 @@ const DayEditorCard = memo(({
       )}
       <div className={`mt-3 overflow-hidden ${showAuthors ? '' : 'rounded-xl'}`}>
         {shouldMountEditor ? (
-          <CodeMirror
+          <NoteEditor
             value={day.contentMd}
             extensions={editorExtensions}
-            onChange={(value) => onChange(day.dayId, value)}
+            onChange={(value, update) => onChange(day.dayId, value, update.startState.doc.toString())}
             onFocus={() => {
               document.body.dataset.dayEditorFocus = 'true'
             }}

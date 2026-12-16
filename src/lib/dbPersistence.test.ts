@@ -527,6 +527,89 @@ describe('database IndexedDB commit boundary', () => {
     expect(storage.db.getDatabasePersistFailureSnapshot()).toBeNull()
   })
 
+  // The database can hold a download that the editor has not shown yet.
+  it.each(['checkpoint', 'save'] as const)('merges typing based on older text into the stored day through a %s', async (path) => {
+    const dayId = '2026-07-14'
+    const { db, repository } = storage
+    const commit = repository.commitDayDraftInDatabase
+    const store = async (generation: number, text: string) => {
+      if (path === 'save') return repository.saveDay(dayId, text, undefined, { draftGeneration: generation })
+      expect(db.checkpointDatabaseSynchronously()).toBe(true)
+      await db.flushDatabaseSave()
+    }
+    const stored = async () => (await repository.getDay(dayId))?.contentMd
+    await repository.saveDay(dayId, 'Remote\nFirst\nLast')
+
+    const stale = db.registerPendingDayDraft(dayId, 'First A\nLast', commit, 'First\nLast')
+    // More typing before the save still started from the same older text.
+    let generation = db.registerPendingDayDraft(dayId, 'First A B\nLast', commit, 'First A\nLast')
+    expect(await repository.saveDay(dayId, 'First A\nLast', undefined, { draftGeneration: stale })).toBeNull()
+    expect(await stored()).toBe('Remote\nFirst\nLast')
+    await store(generation, 'First A B\nLast')
+    expect(await stored()).toBe('Remote\nFirst A B\nLast')
+
+    // The editor may not show the merged day before the next change, which
+    // deletes a line it does show.
+    generation = db.registerPendingDayDraft(dayId, 'First A B', commit, 'First A B\nLast')
+    await store(generation, 'First A B')
+    expect(await stored()).toBe('Remote\nFirst A B')
+
+    // Once shown, the download can be deleted like any other text.
+    generation = db.registerPendingDayDraft(dayId, 'First A B', commit, 'Remote\nFirst A B')
+    await store(generation, 'First A B')
+    expect(await stored()).toBe('First A B')
+
+    // Something else adds to the day while a draft waits.
+    generation = db.registerPendingDayDraft(dayId, 'First A B C', commit, 'First A B')
+    await repository.appendLineToDay(dayId, 'Appended')
+    await store(generation, 'First A B C')
+    expect(await stored()).toBe('First A B C\nAppended')
+    expect(await persistedNotes()).toEqual([[dayId, 'First A B C\nAppended']])
+    expect(window.sessionStorage.getItem('rivolo.pending-day-recovery.v1')).toBeNull()
+  })
+
+  it.each(['checkpoint', 'save'] as const)('keeps a line downloaded above the line being typed on through a %s', async (path) => {
+    const dayId = '2026-07-14'
+    const { db, repository } = storage
+    for (const [downloaded, expected] of [
+      ['RemoteXYZ\nFirst remote', 'RemoteXYZ\nFirst local'],
+      ['RemoteXYZ\nFirst local', 'RemoteXYZ\nFirst local'],
+      ['RemoteXYZ\n\nFirst remote\nBelow', 'RemoteXYZ\n\nFirst local\nBelow'],
+    ]) {
+      await repository.saveDay(dayId, downloaded)
+      const generation = db.registerPendingDayDraft(dayId, 'First local', repository.commitDayDraftInDatabase, 'First')
+      if (path === 'save') await repository.saveDay(dayId, 'First local', undefined, { draftGeneration: generation })
+      else expect(db.checkpointDatabaseSynchronously()).toBe(true)
+      await db.flushDatabaseSave()
+      expect(await persistedNotes()).toEqual([[dayId, expected]])
+    }
+  })
+
+  it.each([
+    ['stored', 'Remote\nFirst A'],
+    ['lost with the page', 'First A'],
+  ])('recovers typing based on older text when the download was %s', async (download, recovered) => {
+    const dayId = '2026-07-14'
+    await storage.repository.saveDay(dayId, 'First')
+    await storage.db.flushDatabaseSave()
+    await storage.repository.saveDay(dayId, 'Remote\nFirst')
+    if (download === 'stored') await storage.db.flushDatabaseSave()
+
+    storage.db.registerPendingDayDraft(dayId, 'First A', storage.repository.commitDayDraftInDatabase, 'First')
+    const fault = await abortNextSnapshotPut()
+    try {
+      expect(storage.db.checkpointDatabaseSynchronously()).toBe(true)
+      await fault.transactionAborted
+    } finally {
+      fault.restore()
+    }
+
+    await reloadStorageWithoutFlushing()
+    expect(await persistedNotes()).toEqual([[dayId, recovered]])
+    expect(window.sessionStorage.getItem('rivolo.pending-day-recovery.v1')).toBeNull()
+    expect(storage.db.getDatabasePersistFailureSnapshot()).toBeNull()
+  })
+
   it('prevents an older async editor save from replacing a newer lifecycle draft', async () => {
     await storage.repository.saveDay('2026-07-14', 'baseline', undefined, { markDirty: false })
     const oldGeneration = storage.db.registerPendingDayDraft(

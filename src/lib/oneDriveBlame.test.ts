@@ -50,6 +50,31 @@ describe('OneDrive line attribution', () => {
       { author: 'Bob', date: '2026-10-03' }, { author: 'Alice', date: '2026-10-02' },
     ])
   })
+  it('keeps the author of each line when one is added above a line both writers edited', async () => {
+    const base = await attributed('First\nLast', ['Original', 'Original'])
+    const remote = await annotateLocalNotebook(notebook('RemoteXYZ\nFirst remote\nLast'), base, 'Bob')
+    for (const edit of ['First local', 'First remote']) {
+      const local = await annotateLocalNotebook(notebook(`${edit}\nLast`), base, 'Alice')
+      const merged = await mergeOneDriveNotebooksWithAuthors(base, local, remote)
+      expect(parseMarkdown(merged).days[0].contentMd).toBe(`RemoteXYZ\n${edit}\nLast`)
+      expect((await readNotebookAuthors(merged)).get(dayId)).toEqual(['Bob', 'Alice', 'Original'])
+    }
+  })
+  it.each([
+    ['[ ] Buy milk', '[ ] Buy milk today', '[ ] Buy milk chocolate\n[x] Buy milk', '[ ] Buy milk chocolate\n[ ] Buy milk today', ['Bob', 'Alice']],
+    ['1. Call Bob\n2. Call Alice', '1. Call Bob today\n2. Call Alice', '1. Email Bob\n2. Call Bob and Alice tomorrow', '1. Call Bob today\n2. Call Bob and Alice tomorrow', ['Alice', 'Bob']],
+  ])('credits each writer when an added or edited line resembles %j', async (before, ours, theirs, merged, authors) => {
+    const base = await attributed(before, before.split('\n').map(() => 'Original'))
+    const local = await annotateLocalNotebook(notebook(ours), base, 'Alice')
+    const remote = await annotateLocalNotebook(notebook(theirs), base, 'Bob')
+    const result = await mergeOneDriveNotebooksWithAuthors(base, local, remote)
+    expect(parseMarkdown(result).days[0].contentMd).toBe(merged)
+    expect((await readNotebookAuthors(result)).get(dayId)).toEqual(authors)
+    // The response to the upload was lost, so the same edit merges again.
+    const again = await mergeOneDriveNotebooksWithAuthors(base, local, result)
+    expect(parseMarkdown(again).days[0].contentMd).toBe(merged)
+    expect((await readNotebookAuthors(again)).get(dayId)).toEqual(authors)
+  })
   it('discards malformed dates while retaining verified legacy authors and note text', async () => {
     const { readAuthorsMetadata } = await import('./notebookMetadata')
     const base = await attributed('First\nSecond', ['Bob', 'Bob'])

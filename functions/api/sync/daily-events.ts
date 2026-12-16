@@ -1,4 +1,4 @@
-import { isDailyProvider, isDayId, isReference, openDailyNotebook, RejectedEvent, roomName, type DailyProvider } from '../../_lib/dailyNotebook'
+import { isDailyProvider, isDayId, isReference, missingDayRevision, openDailyNotebook, RejectedEvent, roomName, type DailyProvider } from '../../_lib/dailyNotebook'
 import { dropboxAllowedOrigins, type DropboxOAuthEnv } from '../../_lib/dropboxOAuth'
 import { googleAllowedOrigins, type GoogleOAuthEnv } from '../../_lib/googleOAuth'
 import { oneDriveAllowedOrigins, type OneDriveOAuthEnv } from '../../_lib/oneDriveOAuth'
@@ -66,7 +66,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     // The cloud decides what is announced. The writer is told too when the
     // day is no longer the way it left it.
     if (file) return await publish({ type: 'day-changed', dayId, ...file, sender: file.revision === revision ? sender : '' })
-    return await publish({ type: 'day-changed', dayId, item, revision: `missing:${revision}`, sender: body.deleted === true ? sender : '' })
+    return await publish({ type: 'day-changed', dayId, revision: await missingDayRevision(dayId, item, revision), sender: body.deleted === true ? sender : '' })
   } catch (error) {
     if (error instanceof RejectedEvent) return rejected(403)
     if (error instanceof RelayUnreachable) return unreachable()

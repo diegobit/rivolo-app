@@ -95,6 +95,27 @@ describe('announcing changes', () => {
     expect(outbox.size).toBe(0)
   })
 
+  it('makes a change queued during Retry-After wait for it, then sends both', async () => {
+    queue(day('id:a'))
+    let busy = true
+    respond = ({ action }) => action === 'subscribe' ? Response.json({ ticket: 'ticket' })
+      : busy ? fail(429, undefined, { 'Retry-After': '30' }) : new Response(null, { status: 204 })
+    const updates = start(); await tick()
+    await tick(10_000)
+    queue(day('id:b')); await updates.flush()
+    await tick(19_000)
+    expect(sent()).toEqual(['id:a@r1'])
+    expect([...outbox.keys()]).toEqual(['id:a', 'id:b'])
+    busy = false
+    await tick(1_000)
+    expect(sent()).toEqual(['id:a@r1', 'id:a@r1', 'id:b@r1'])
+    expect(outbox.size).toBe(0)
+
+    // With the wait over, the next change goes out at once again.
+    queue(day('id:c')); await updates.flush()
+    expect(sent().at(-1)).toBe('id:c@r1')
+  })
+
   it('drops a refused announcement without holding back the next one', async () => {
     queue(day('id:bad')); queue(day('id:good'))
     vi.spyOn(console, 'warn').mockImplementation(() => {})

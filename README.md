@@ -142,7 +142,7 @@ daily sync** in Settings. Manual export still produces one Markdown notebook.
 
 Notebooks that sync by day can tell other open devices which day changed, so an edit appears there within seconds. This needs one extra Cloudflare Worker, `workers/daily-events`. Without it, devices find changes when they start, every few minutes, and when you return to them. Single-file notebooks always sync that way.
 
-The Worker passes on the provider's file ID, the day, its revision and the kind of change. It never receives note text, author names or provider credentials. Before a device can listen, and before each change is passed on, a Pages Function uses that device's provider access token to check that it can open the notebook folder. The token is not stored. A listener has to pass that check again every 10 minutes.
+The Worker passes on the provider's file ID, the day, its revision and the kind of change. For a file that is gone it passes on only the day and a hash that identifies the notice. It never receives note text, author names or provider credentials. Before a device can listen, and before each change is passed on, a Pages Function uses that device's provider access token to check that it can open the notebook folder. The token is not stored. A listener has to pass that check again every 10 minutes.
 
 Production and dev use separate Workers with separate data. For each environment, deploy the Worker before its binding. A Pages deployment fails when its binding names a Worker that does not exist:
 

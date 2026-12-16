@@ -97,6 +97,10 @@ export const useAutoSync = (
     return () => { mounted.current = false; clearTimeout(retryTimer.current) }
   }, [])
   const lastAutoSyncAt = useRef(0)
+  // When the daily notebook shown now was last checked in full. Pulls of
+  // announced days do not count. Replaced, not reset, so a pull still running
+  // for an earlier notebook cannot mark this one as checked.
+  const lastFullPull = useRef({ at: 0 })
   // One reconciliation loop per workspace: a request for the shown workspace
   // is never consumed by the loop of the one just left.
   const autoSyncRuns = useRef(new Map<string, { requested: AutoSyncReason | null }>())
@@ -113,6 +117,7 @@ export const useAutoSync = (
   useEffect(() => {
     retryAt.current = 0
     failures.current = 0
+    lastFullPull.current = { at: 0 }
     clearTimeout(retryTimer.current)
   }, [provider, status.targetName, status.connected, workspaceId])
 
@@ -143,7 +148,9 @@ export const useAutoSync = (
       // While a draft is still unsaved, the timer only checks locally whether
       // typing has paused. It checks the cloud again once the draft is saved.
       if (daily && reason === 'draft-wait' && workspace.editor.getPendingEditorDayIds().size) { scheduleRetry(1000, 'draft-wait'); return }
-      if (reason === 'interval' && now - lastAutoSyncAt.current < AUTO_SYNC_INTERVAL_MS) {
+      const fullPull = lastFullPull.current
+      const intervalDue = now - (daily ? fullPull.at : lastAutoSyncAt.current) >= AUTO_SYNC_INTERVAL_MS
+      if (reason === 'interval' && !intervalDue) {
         return
       }
 
@@ -200,7 +207,9 @@ export const useAutoSync = (
       console.info('[Sync] auto-pull:trigger', { reason })
       try {
         const dayIds = reason === 'remote-event' || reason === 'queued' || reason === 'draft-wait' ? [...pendingDays.current] : []
-        const full = !dayIds.length || pendingInventory.current
+        // A due full check joins this pass: its own timer may have fired while
+        // another pass ran, which leaves only a 'queued' request behind.
+        const full = !dayIds.length || pendingInventory.current || (daily && intervalDue)
         // Claim the notices before the request: one that arrives while it runs
         // stays queued for the next pass instead of being cleared with these.
         const inventory = pendingInventory.current
@@ -214,6 +223,7 @@ export const useAutoSync = (
             ...(pushFailed ? { skipDirty: true } : {}),
             ...(daily && !full ? { dayIds } : {}),
           })
+          if (full) fullPull.at = now
         } catch (error) {
           if (!stillShown()) {
             // The notices belong to the workspace just left; it pulls them itself.

@@ -95,7 +95,12 @@ try {
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { get onLine() { return online } } })
   Object.assign(globalThis, { window: page, document: Object.assign(new EventTarget(), { visibilityState: 'visible' }) })
   const NodeWebSocket = globalThis.WebSocket
-  globalThis.WebSocket = class extends NodeWebSocket { constructor(url) { super(url, { headers: { Origin: origin } }) } }
+  // Everything the rooms sent, as it arrived.
+  const frames = []
+  globalThis.WebSocket = class extends NodeWebSocket { constructor(url) {
+    super(url, { headers: { Origin: origin } })
+    this.addEventListener('message', ({ data }) => { if (data !== 'pong') frames.push(JSON.parse(data)) })
+  } }
   const { startLiveUpdates } = await load('src/lib/liveUpdates.ts')
   const { encryptToken } = await load('functions/_lib/tokenCookie.ts')
   const post = (token, body, headers = {}) => fetch(api, { method: 'POST', body: JSON.stringify(body),
@@ -169,8 +174,27 @@ try {
     assert.equal(reader.seen.at(-1), '2026-10-02')
     await until(() => restarted.outbox.size === 0 && restarted.ready, `${name} restarted device is ready`)
 
-    await restarted.upload(day, null)
-    await until(() => reader.seen.at(-1) === day, `${name} deletion arrives`)
+    // Deleted, restored at the revision it had, and deleted again.
+    for (const revision of [null, 'r3', null]) {
+      const heard = reader.seen.length
+      await restarted.upload(day, revision)
+      await until(() => reader.seen.length > heard, `${name} ${revision ? 'restored day' : 'deletion'} arrives`)
+      assert.equal(reader.seen.at(-1), day)
+    }
+
+    // Nothing a caller claims about a missing day is passed on as it is.
+    const heard = reader.seen.length
+    const claim = { provider: name, folder: folderRef(name, 'one'), sender: 'probe', action: 'publish', item: item(name, 'unrelated', 'file'), revision: 'Claimed by the caller', deleted: true }
+    frames.length = 0
+    for (const dayId of [day, day, '2026-10-03']) assert.equal((await post('alice', { ...claim, dayId })).status, 204)
+    await until(() => reader.seen.length >= heard + 2, `${name} missing days arrive`)
+    await quiet()
+    assert.deepEqual(reader.seen.slice(heard), [day, '2026-10-03'], 'a repeated claim is dropped, another day is not')
+    for (const frame of frames) {
+      assert.deepEqual(Object.keys(frame).sort(), ['dayId', 'revision', 'sender', 'type'])
+      assert.match(frame.revision, /^missing:[0-9a-f]{64}$/)
+    }
+    assert.ok(frames.length >= 2)
 
     // Access is checked for every ticket and every notice.
     const folder = folderRef(name, 'one')

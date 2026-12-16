@@ -7,8 +7,8 @@ import { writeNotebookAuthors } from '../../lib/oneDriveBlame'
 vi.mock('../../store/useSyncStore', () => ({ useSyncStore: (select: (state: object) => unknown) => select({ activeProvider: 'onedrive' }) }))
 vi.mock('./useDayAttribution', () => ({ useShowAuthors: () => true, useDayAttribution: () => ({ attribution: null, loading: false, failed: false }) }))
 vi.mock('@uiw/react-codemirror', () => ({ default: ({ value, onChange, onBlur }: {
-  value: string; onChange: (value: string) => void; onBlur: (event: { nativeEvent: FocusEvent }) => void
-}) => <textarea aria-label="Note editor" value={value} onChange={(event) => onChange(event.target.value)} onBlur={onBlur} /> }))
+  value: string; onChange: (value: string, update: { startState: { doc: string } }) => void; onBlur: (event: { nativeEvent: FocusEvent }) => void
+}) => <textarea aria-label="Note editor" value={value} onChange={(event) => onChange(event.target.value, { startState: { doc: value } })} onBlur={onBlur} /> }))
 
 // The card reads the viewport width to decide whether authors are shown.
 Object.defineProperty(window, 'matchMedia', { configurable: true,
@@ -37,7 +37,7 @@ describe('note editor sync refresh', () => {
     expect(screen.queryByRole('button', { name: /(?:Show|Hide) line authors/ })).not.toBeInTheDocument()
     expect(editor.readOnly).toBe(false)
     fireEvent.change(editor, { target: { value: 'First\nSecond\n\nContinued' } })
-    expect(onChange).toHaveBeenCalledWith(day.dayId, 'First\nSecond\n\nContinued')
+    expect(onChange).toHaveBeenCalledWith(day.dayId, 'First\nSecond\n\nContinued', day.contentMd)
     fireEvent.blur(editor)
     expect(screen.getByRole('textbox', { name: 'Note editor' })).toBe(editor)
     expect(editor).toBeVisible()
