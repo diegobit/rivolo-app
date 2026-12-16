@@ -4,6 +4,7 @@ import {
   allowedColorsForWorkspace,
   canManageWorkspaces,
   canRenameOrReorderWorkspaces,
+  fixedWorkspacesEnabled,
   MAX_CUSTOM_WORKSPACES,
 } from '../../lib/deploymentPolicy'
 import { SYNC_PROVIDER_LABELS } from '../../lib/syncState'
@@ -638,7 +639,9 @@ export default function WorkspacesSection({
   const [announcement, setAnnouncement] = useState('')
   const [initialFocusWorkspaceId, setInitialFocusWorkspaceId] = useState<string | null>(null)
   const [pendingRowFocusId, setPendingRowFocusId] = useState<string | null>(null)
+  const [pendingAddFocus, setPendingAddFocus] = useState(false)
   const addFieldId = useId()
+  const addButtonRef = useRef<HTMLButtonElement | null>(null)
   const addInputRef = useRef<HTMLInputElement | null>(null)
   const rowLinkRefs = useRef(new Map<string, HTMLAnchorElement>())
   const writeQueueRef = useRef<Promise<unknown>>(Promise.resolve())
@@ -650,6 +653,7 @@ export default function WorkspacesSection({
   }
 
   const workspaces = useMemo(() => registry?.workspaces ?? [], [registry])
+  const showWorkspaceList = workspaces.length >= 2 || fixedWorkspacesEnabled()
   const selectedWorkspace = workspaces.find((workspace) => workspace.id === selectedWorkspaceId) ?? null
   const canAdd = canManageWorkspaces() && workspaces.length < MAX_CUSTOM_WORKSPACES
   const addColor = nextUnusedColor(workspaces)
@@ -662,6 +666,15 @@ export default function WorkspacesSection({
     const frame = requestAnimationFrame(() => addInputRef.current?.focus())
     return () => cancelAnimationFrame(frame)
   }, [addOpen])
+
+  useEffect(() => {
+    if (!pendingAddFocus || addOpen) return
+    const frame = requestAnimationFrame(() => {
+      addButtonRef.current?.focus({ preventScroll: true })
+      setPendingAddFocus(false)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [pendingAddFocus, addOpen, workspaces.length])
 
   useEffect(() => {
     if (!pendingRowFocusId) return
@@ -712,17 +725,107 @@ export default function WorkspacesSection({
   const handleEditorDeleted = (deletedId: string, deletedIndex: number) => {
     const current = useWorkspaceStore.getState().registry?.workspaces ?? []
     const remaining = current.filter((workspace) => workspace.id !== deletedId)
+    setExpandedId(null)
+    if (remaining.length < 2 && !fixedWorkspacesEnabled()) {
+      setPendingRowFocusId(null)
+      setPendingAddFocus(true)
+      return
+    }
     const target = remaining.find((workspace) => workspace.id === selectedWorkspaceId) ??
       remaining[Math.min(deletedIndex, remaining.length - 1)] ??
       remaining[0]
-    setExpandedId(null)
     setPendingRowFocusId(target?.id ?? null)
   }
 
+  const addWorkspaceCard = canAdd && (
+    <section className="settings-card space-y-3" aria-label="Add workspace">
+      {!addOpen ? (
+        <div className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:items-center">
+          <div className="min-w-0">
+            <h2 className="settings-title">Workspaces</h2>
+            <p className="mt-1 text-sm text-slate-600">
+              Add a second stream with its own sync and badge.
+            </p>
+          </div>
+          <button
+            ref={addButtonRef}
+            type="button"
+            className={`${buttonSecondary} min-h-11 shrink-0`}
+            onClick={() => {
+              setAddOpen(true)
+              setAddName('')
+              setAddError(null)
+            }}
+          >
+            Add workspace
+          </button>
+        </div>
+      ) : (
+        <form onSubmit={(event) => void handleCreate(event)} className="space-y-3">
+          <div className="flex items-center gap-2">
+            <WorkspaceBadge icon={addIcon} color={addColor} size="option" />
+            <div className="min-w-0">
+              <h2 className="settings-title text-base">New workspace</h2>
+              <p className="text-xs text-slate-500">
+                <span>{COLOR_NAMES[addColor]} · {ICON_NAMES[addIcon]}</span>
+                {' · '}
+                <span>You can change these next.</span>
+              </p>
+            </div>
+          </div>
+          <div>
+            <label htmlFor={addFieldId} className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+              Name
+            </label>
+            <input
+              ref={addInputRef}
+              id={addFieldId}
+              value={addName}
+              maxLength={40}
+              autoComplete="off"
+              placeholder="Work"
+              aria-busy={addPending}
+              aria-invalid={Boolean(addError)}
+              aria-describedby={addError ? `${addFieldId}-error` : undefined}
+              disabled={addPending}
+              className="mt-1 min-h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2 text-base text-slate-700 outline-none transition focus:border-slate-400 focus-visible:ring-2 focus-visible:ring-[var(--theme-accent-muted-text)]"
+              onChange={(event) => {
+                setAddName(event.target.value)
+                if (addError) setAddError(validateWorkspaceName(event.target.value))
+              }}
+            />
+            {addError && (
+              <p id={`${addFieldId}-error`} role="alert" className="mt-1 text-xs text-rose-600">
+                {addError}
+              </p>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button type="submit" className={`${buttonPrimary} min-h-11`} disabled={addPending}>
+              {addPending ? 'Creating…' : 'Create workspace'}
+            </button>
+            <button
+              type="button"
+              className={`${buttonSecondary} min-h-11`}
+              disabled={addPending}
+              onClick={() => {
+                setAddOpen(false)
+                setAddError(null)
+                setPendingAddFocus(true)
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+    </section>
+  )
+
   return (
-    <section aria-label="Workspaces" className="space-y-4">
+    <section aria-label={showWorkspaceList ? 'Workspaces' : 'Sync & Data'} className="space-y-4">
       <p role="status" aria-live="polite" className="sr-only">{announcement}</p>
-      {workspaces.length > 0 && (
+      {showWorkspaceList && workspaces.length > 0 && (
         <div className="settings-card divide-y divide-slate-200 overflow-hidden !p-0">
           {workspaces.map((workspace, index) => {
             const selected = selectedWorkspaceId === workspace.id
@@ -806,82 +909,7 @@ export default function WorkspacesSection({
         </div>
       )}
 
-      {canAdd && (
-        <div className="mx-3 sm:mx-0">
-          {!addOpen ? (
-            <button
-              type="button"
-              className={`${buttonSecondary} min-h-11`}
-              onClick={() => {
-                setAddOpen(true)
-                setAddName('')
-                setAddError(null)
-              }}
-            >
-              Add workspace
-            </button>
-          ) : (
-            <form onSubmit={(event) => void handleCreate(event)} className="settings-card settings-card-inline space-y-3">
-              <div className="flex items-center gap-2">
-                <WorkspaceBadge icon={addIcon} color={addColor} size="option" />
-                <div className="min-w-0">
-                  <h3 className="settings-title text-base">New workspace</h3>
-                  <p className="text-xs text-slate-500">
-                    <span>{COLOR_NAMES[addColor]} · {ICON_NAMES[addIcon]}</span>
-                    {' · '}
-                    <span>You can change these next.</span>
-                  </p>
-                </div>
-              </div>
-              <div>
-                <label htmlFor={addFieldId} className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                  Name
-                </label>
-                <input
-                  ref={addInputRef}
-                  id={addFieldId}
-                  value={addName}
-                  maxLength={40}
-                  autoComplete="off"
-                  placeholder="Work"
-                  aria-busy={addPending}
-                  aria-invalid={Boolean(addError)}
-                  aria-describedby={addError ? `${addFieldId}-error` : undefined}
-                  disabled={addPending}
-                  className="mt-1 min-h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2 text-base text-slate-700 outline-none transition focus:border-slate-400 focus-visible:ring-2 focus-visible:ring-[var(--theme-accent-muted-text)]"
-                  onChange={(event) => {
-                    setAddName(event.target.value)
-                    if (addError) setAddError(validateWorkspaceName(event.target.value))
-                  }}
-                />
-                {addError && (
-                  <p id={`${addFieldId}-error`} role="alert" className="mt-1 text-xs text-rose-600">
-                    {addError}
-                  </p>
-                )}
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <button type="submit" className={`${buttonPrimary} min-h-11`} disabled={addPending}>
-                  {addPending ? 'Creating…' : 'Create workspace'}
-                </button>
-                <button
-                  type="button"
-                  className={`${buttonSecondary} min-h-11`}
-                  disabled={addPending}
-                  onClick={() => {
-                    setAddOpen(false)
-                    setAddError(null)
-                  }}
-                >
-                  Cancel
-                </button>
-              </div>
-            </form>
-          )}
-        </div>
-      )}
-
-      {selectedWorkspace && (
+      {selectedWorkspace && (showWorkspaceList ? (
         <section className="space-y-3" aria-labelledby={`settings-workspace-${selectedWorkspace.id}`}>
           <div className="mx-3 flex min-w-0 flex-wrap items-center gap-2 pt-1 sm:mx-0">
             <WorkspaceBadge icon={selectedWorkspace.icon} color={selectedWorkspace.color} size="option" />
@@ -895,7 +923,13 @@ export default function WorkspacesSection({
           </div>
           {children}
         </section>
-      )}
+      ) : (
+        <div className="space-y-4">
+          {children}
+        </div>
+      ))}
+
+      {addWorkspaceCard}
     </section>
   )
 }

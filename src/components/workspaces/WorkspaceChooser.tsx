@@ -22,12 +22,11 @@ const mobileBadgeLayout = 'relative z-10 inline-flex h-11 w-11 items-center just
 type BadgeOption = {
   value: string
   name: string
-  detail: string
+  detail?: string
   icon: WorkspaceIcon | 'all'
   color: WorkspaceColor | 'neutral'
 }
 
-const WORKSPACE_DETAIL = 'Notes'
 const MANAGE_MENU_KEY = '__manage-workspaces__'
 
 const badgeForView = (registry: WorkspaceRegistry | null, view: string) => {
@@ -103,7 +102,6 @@ export default function WorkspaceChooser({ narrow, mobileButtonClassName, shortc
     ...workspaces.map((workspace) => ({
       value: workspace.id,
       name: workspace.name,
-      detail: WORKSPACE_DETAIL,
       icon: workspace.icon,
       color: workspace.color,
     })),
@@ -111,7 +109,7 @@ export default function WorkspaceChooser({ narrow, mobileButtonClassName, shortc
       ? [{
           value: 'all',
           name: 'All',
-          detail: 'Both workspaces · read-only',
+          detail: 'Read-only',
           icon: 'all' as const,
           color: 'neutral' as const,
         }]
@@ -315,7 +313,9 @@ export default function WorkspaceChooser({ narrow, mobileButtonClassName, shortc
         <WorkspaceBadge icon={option.icon} color={option.color} size="option" />
         <span className="grid min-w-0 leading-snug">
           <span className="font-medium text-[var(--theme-text)] [overflow-wrap:anywhere]">{option.name}</span>
-          <span className="text-xs text-[var(--theme-text-muted)]">{option.detail}</span>
+          {option.detail && (
+            <span className="text-xs text-[var(--theme-text-muted)]">{option.detail}</span>
+          )}
         </span>
         <span aria-hidden="true" className={`text-sm font-semibold text-[var(--theme-accent-muted-text)] ${selected ? 'visible' : 'invisible'}`}>✓</span>
       </button>
@@ -328,7 +328,6 @@ export default function WorkspaceChooser({ narrow, mobileButtonClassName, shortc
         {workspaces.map((workspace) => renderOption({
           value: workspace.id,
           name: workspace.name,
-          detail: WORKSPACE_DETAIL,
           icon: workspace.icon,
           color: workspace.color,
         }))}
@@ -338,7 +337,7 @@ export default function WorkspaceChooser({ narrow, mobileButtonClassName, shortc
             {renderOption({
               value: 'all',
               name: 'All',
-              detail: 'Both workspaces · read-only',
+              detail: 'Read-only',
               icon: 'all',
               color: 'neutral',
             })}

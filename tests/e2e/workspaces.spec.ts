@@ -20,8 +20,8 @@ async function openSettings(page: Page) {
   if (isNarrow(page)) await page.getByRole('button', { name: /^Menu(?:,|$)/ }).click()
   await page.getByRole('link', { name: 'Settings', exact: true }).click()
   await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible()
-  await page.getByRole('link', { name: 'Workspaces', exact: true }).click()
-  await expect(page.getByRole('region', { name: 'Workspaces', exact: true })).toBeVisible()
+  await page.getByRole('link', { name: /^(Workspaces|Sync & Data)$/ }).click()
+  await expect(page.getByRole('region', { name: /^(Workspaces|Sync & Data)$/ })).toBeVisible()
 }
 
 async function backToTimeline(page: Page) {
@@ -60,9 +60,12 @@ test('single-notebook default keeps workspace chrome hidden until a custom secon
   await workspaceChromeHidden(page)
 
   await openSettings(page)
+  await expect(page.getByRole('link', { name: 'Sync & Data', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Customize Personal', exact: true })).toHaveCount(0)
   await page.getByRole('button', { name: 'Add workspace', exact: true }).click()
   await page.getByLabel('Name', { exact: true }).fill('Studio')
   await page.getByRole('button', { name: 'Create workspace', exact: true }).click()
+  await expect(page.getByRole('link', { name: 'Workspaces', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Customize Studio', exact: true })).toBeVisible()
   await page.getByRole('radio', { name: 'Purple', exact: true }).locator('..').click()
   await expect(page.getByRole('radio', { name: 'Purple', exact: true })).toBeChecked()
@@ -82,7 +85,8 @@ test('single-notebook default keeps workspace chrome hidden until a custom secon
   await expect(studio).toBeVisible()
   await expect(studio.locator('.workspace-badge').first()).toHaveAttribute('data-tone', 'purple')
   await expect(studio.locator('.workspace-badge').first()).toHaveAttribute('data-icon', 'compass')
-  await expect(menu.getByRole('menuitemradio', { name: /^All/ })).toContainText('Both workspaces · read-only')
+  await expect(studio).not.toContainText('Notes')
+  await expect(menu.getByRole('menuitemradio', { name: /^All/ })).toContainText('Read-only')
   const manage = menu.getByRole('menuitem', { name: 'Manage workspaces', exact: true })
   await expect(manage).toHaveAttribute('href', '/settings?tab=workspaces')
   const personalItem = menu.getByRole('menuitemradio', { name: /^Personal/ })
@@ -278,12 +282,13 @@ test('narrow 390px workspace chooser and settings stay within the viewport', asy
 test('workspace editor keeps controls live after rename and manages keyboard focus', async ({ page }) => {
   await startToday(page)
   await openSettings(page)
-  const workspaces = page.getByRole('region', { name: 'Workspaces', exact: true })
-  await workspaces.getByRole('button', { name: 'Add workspace', exact: true }).click()
+  const section = page.getByRole('region', { name: /^(Workspaces|Sync & Data)$/ })
+  await section.getByRole('button', { name: 'Add workspace', exact: true }).click()
   const addName = page.getByLabel('Name', { exact: true })
   await expect(addName).toBeFocused()
   await addName.fill('Studio')
-  await workspaces.getByRole('button', { name: 'Create workspace', exact: true }).click()
+  await section.getByRole('button', { name: 'Create workspace', exact: true }).click()
+  const workspaces = page.getByRole('region', { name: 'Workspaces', exact: true })
   await expect(workspaces.getByRole('button', { name: 'Customize Studio', exact: true })).toBeVisible()
   const nameInput = page.getByLabel('Name', { exact: true })
   await expect(nameInput).toBeFocused()
@@ -350,9 +355,11 @@ test('workspace editor keeps controls live after rename and manages keyboard foc
 
   await deleteButton.click()
   await dialog.getByRole('button', { name: 'Delete from this device', exact: true }).click()
-  await expect(workspaces.getByRole('link', { name: /^Personal/ })).toBeFocused()
-  await expect(workspaces.getByRole('link', { name: /^Renamed Again/ })).toHaveCount(0)
+  const singleSection = page.getByRole('region', { name: 'Sync & Data', exact: true })
+  await expect(singleSection.getByRole('button', { name: 'Add workspace', exact: true })).toBeFocused()
+  await expect(page.getByRole('link', { name: 'Sync & Data', exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: /^Renamed Again/ })).toHaveCount(0)
   await expect(
-    workspaces.getByRole('status').filter({ hasText: 'Workspace “Renamed Again” deleted.' }),
+    singleSection.getByRole('status').filter({ hasText: 'Workspace “Renamed Again” deleted.' }),
   ).toBeAttached()
 })

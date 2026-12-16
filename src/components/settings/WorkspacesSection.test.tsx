@@ -148,7 +148,7 @@ describe('WorkspacesSection', () => {
     const user = userEvent.setup()
     renderSection('/settings?tab=workspaces')
 
-    expect(await screen.findByText('On this device only')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Customize Personal' })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Add workspace' }))
 
     const nameInput = screen.getByLabelText('Name')
@@ -181,6 +181,7 @@ describe('WorkspacesSection', () => {
 
   it('edits name, color and icon inline with friendly validation', async () => {
     const user = userEvent.setup()
+    setWorkspaces([personal, work])
     renderSection('/settings?tab=workspaces&workspace=personal')
 
     await user.click(screen.getByRole('button', { name: 'Customize Personal' }))
@@ -247,13 +248,14 @@ describe('WorkspacesSection', () => {
     }
   })
 
-  it('hides deletion while only one workspace exists', async () => {
-    const user = userEvent.setup()
-    renderSection('/settings?tab=workspaces&workspace=personal')
+  it('hides workspace rows, customization, and deletion while only one workspace exists', () => {
+    renderSection('/settings?tab=workspaces&workspace=personal', <p>Sync and data controls</p>)
 
-    await user.click(screen.getByRole('button', { name: 'Customize Personal' }))
+    expect(screen.getByText('Sync and data controls')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Add workspace' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Customize Personal' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Delete workspace' })).not.toBeInTheDocument()
-    expect(screen.queryByText('At least one workspace is required.')).not.toBeInTheDocument()
+    expect(screen.queryByText('· sync and data')).not.toBeInTheDocument()
   })
 
   it('confirms deletion of a second workspace and selects the survivor', async () => {
@@ -289,7 +291,8 @@ describe('WorkspacesSection', () => {
     await waitFor(() => {
       expect(screen.getByTestId('location')).toHaveTextContent('workspace=personal')
     })
-    expect(screen.getByRole('heading', { name: 'Personal' })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Add workspace' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Customize Personal' })).not.toBeInTheDocument()
   })
 
   it('selects another workspace for the cards below without switching the Timeline', async () => {

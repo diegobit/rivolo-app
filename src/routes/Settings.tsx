@@ -1,4 +1,5 @@
 import { moveAgentAccessToDailyNotebook } from '../lib/agentAccess'
+import { fixedWorkspacesEnabled } from '../lib/deploymentPolicy'
 import { migrateActiveNotebookAndRefresh, runSyncTargetChange } from '../store/syncActions'
 import { useCallback, useEffect, useMemo, useReducer, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
@@ -1101,7 +1102,9 @@ export default function Settings() {
             >
               {/* The focus ring hugs the label, clear of the active underline. */}
               <span className="rounded-md px-1.5 py-1 group-focus-visible:ring-2 group-focus-visible:ring-[var(--theme-accent-text)]">
-                {item === 'workspaces' ? 'Workspaces' : item === 'appearance' ? 'Appearance' : 'Assistant'}
+                {item === 'workspaces'
+                  ? (workspaceCount >= 2 || fixedWorkspacesEnabled() ? 'Workspaces' : 'Sync & Data')
+                  : item === 'appearance' ? 'Appearance' : 'Assistant'}
               </span>
             </Link>
           ))}

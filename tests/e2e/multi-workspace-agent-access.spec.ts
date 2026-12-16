@@ -152,13 +152,6 @@ async function routeGoogleDrive(page: Page) {
 }
 
 async function createCustomWorkspaces(page: Page) {
-  await page.getByRole('button', { name: 'Customize Personal', exact: true }).click()
-  const nameInput = page.getByLabel('Name', { exact: true })
-  await nameInput.fill('Journal')
-  await nameInput.press('Enter')
-  await expect(page.getByRole('link', { name: /^Journal/ })).toBeVisible()
-  await page.getByRole('button', { name: 'Customize Journal', exact: true }).click()
-
   await page.getByRole('button', { name: 'Add workspace', exact: true }).click()
   await page.getByLabel('Name', { exact: true }).fill('Studio')
   await page.getByRole('button', { name: 'Create workspace', exact: true }).click()
@@ -168,6 +161,13 @@ async function createCustomWorkspaces(page: Page) {
   await page.getByRole('radio', { name: 'Compass', exact: true }).locator('..').click()
   await expect(page.getByRole('radio', { name: 'Compass', exact: true })).toBeChecked()
   await page.getByRole('button', { name: 'Customize Studio', exact: true }).click()
+
+  await page.getByRole('button', { name: 'Customize Personal', exact: true }).click()
+  const nameInput = page.getByLabel('Name', { exact: true })
+  await nameInput.fill('Journal')
+  await nameInput.press('Enter')
+  await expect(page.getByRole('link', { name: /^Journal/ })).toBeVisible()
+  await page.getByRole('button', { name: 'Customize Journal', exact: true }).click()
 }
 
 async function setDropboxPath(page: Page, path: string) {
