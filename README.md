@@ -20,7 +20,7 @@ Hosted MCP Agent access is optional and changes that boundary: when a user enabl
 Rivolo supports two MCP modes:
 
 - **Local:** a read-only stdio server that queries a local Rivolo Markdown file or a synced daily notebook folder. Build it with `npm run mcp:build`, then point your MCP client at `dist-mcp/mcp/index.js` with `RIVOLO_NOTES_FILE` set to the file or folder.
-- **Hosted:** a multi-user Streamable HTTP server at `https://mcp.rivolo.app/mcp`. Each user enables Agent access for their active Dropbox or Google Drive profile in Rivolo Settings. Clients authenticate with Rivolo OAuth or a personal access token created in Settings. Hosted writes are additive: append by default, with optional prepend; they never replace or delete a day.
+- **Hosted:** a multi-user Streamable HTTP server at `https://mcp.rivolo.app/mcp`. Each user enables Agent access for their Dropbox, Google Drive or OneDrive notebook in Rivolo Settings. Clients authenticate with Rivolo OAuth or a personal access token created in Settings. Hosted writes are additive: append by default, with optional prepend; they never replace or delete a day.
 
 The hosted server reads only the last cloud-synced state. It exposes the local read tools plus `add_to_day` and `add_to_today`, and uses durable `operation_id` replay protection for writes. See [the MCP guide](mcp/README.md) for tools and local client configuration, and [the OAuth notes](docs/mcp-oauth.md) for the hosted authorization design.
 
@@ -107,7 +107,7 @@ A OneDrive notebook is a folder with one Markdown file per day, arranged by year
 
 Rivolo saves the writer's Microsoft account name and the edit date with each line, in a comment at the end of the day's file. Everyone with access to the folder can see them. Dropbox and Google Drive files do not contain this.
 
-Changes arrive when the app starts, every few minutes while it is open, and when you return to it or reconnect. With [live updates](#live-updates-optional) they also arrive within seconds. If the first sync finds different notes for the same day, Rivolo keeps both copies and asks which to use. A single Markdown file cannot be used as a OneDrive notebook, and Rivolo does not change one if you choose it. Agent access does not support OneDrive yet.
+Changes arrive when the app starts, every few minutes while it is open, and when you return to it or reconnect. With [live updates](#live-updates-optional) they also arrive within seconds. If the first sync finds different notes for the same day, Rivolo keeps both copies and asks which to use. A single Markdown file cannot be used as a OneDrive notebook, and Rivolo does not change one if you choose it. Agents can read and add to a OneDrive notebook if the site [allows it](#onedrive-notebooks-for-agents-optional) and you turn on Agent access for that workspace.
 
 #### Turning OneDrive off
 
@@ -150,7 +150,7 @@ Production and dev use separate Workers with separate data. For each environment
 npx wrangler deploy --config workers/daily-events/wrangler.toml --env dev         # then --env production
 ```
 
-Then uncomment the matching `DAILY_EVENTS` binding in `wrangler.toml` and deploy Pages. The Function reuses each provider's allowed origins and token encryption key, so there is nothing else to set.
+Then uncomment the matching `DAILY_EVENTS` binding in `wrangler.toml` and deploy Pages. To announce what agents add as well, uncomment it in `wrangler.mcp.toml` and deploy the MCP Worker. The Function reuses each provider's allowed origins and token encryption key, so there is nothing else to set.
 
 To try it locally, run the Worker and the built app in two terminals:
 
@@ -159,7 +159,7 @@ npx wrangler dev --config workers/daily-events/wrangler.toml
 npx wrangler pages dev dist --do DAILY_EVENTS=DailyEvents@rivolo-daily-events-local
 ```
 
-To turn live updates off, remove the Pages binding and deploy. Devices go back to checking every few minutes; a device already listening stops within 10 minutes. Changes that were not announced yet stay in each device's database and are announced if live updates return. Delete the Worker only after the binding is gone.
+To turn live updates off, remove the Pages and MCP Worker bindings and deploy both. Devices go back to checking every few minutes; a device already listening stops within 10 minutes. Changes that were not announced yet stay in each device's database and are announced if live updates return. Delete the Worker only after the binding is gone.
 
 ## Hosted MCP deployment
 
@@ -235,7 +235,7 @@ npx wrangler d1 migrations apply MCP_DB --remote --config wrangler.mcp.toml
 npx wrangler d1 migrations list MCP_DB --remote --config wrangler.mcp.toml
 ```
 
-The initial deployment applies `migrations/0001` through `0004`. Wrangler asks for confirmation and captures a backup before applying migrations. Verify the resulting schema and foreign keys:
+The initial deployment applies every file in `migrations/`. Wrangler asks for confirmation and captures a backup before applying migrations. Verify the resulting schema and foreign keys:
 
 ```bash
 npx wrangler d1 execute MCP_DB --remote --config wrangler.mcp.toml --command "SELECT name, type FROM sqlite_master WHERE name LIKE 'mcp_%' ORDER BY type, name;"
@@ -266,6 +266,10 @@ npx wrangler secret put GOOGLE_CLIENT_SECRET --config wrangler.mcp.toml
 ```
 
 Paste the same first generated value when the Worker prompts for `MCP_PROVIDER_TOKEN_ENCRYPTION_KEY`. The last command prompts for the existing Google OAuth client secret. Cloudflare does not reveal existing secret values, so keep the source value in a password manager or local untracked `.dev.vars` file. Dropbox does not require a client secret.
+
+#### OneDrive notebooks for agents (optional)
+
+Agents cannot use OneDrive until you turn it on for each environment. [The MCP guide](mcp/README.md#onedrive-notebooks) has the order to follow and how to turn it off.
 
 ### 5. Protect the OAuth endpoints
 

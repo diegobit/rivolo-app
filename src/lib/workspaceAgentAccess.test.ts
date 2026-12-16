@@ -4,6 +4,7 @@ import {
   claimAgentAccessWorkspace,
   loadWorkspaceAgentCandidates,
   prepareWorkspaceDeleteAgentAccess,
+  profileMatchesCandidate,
   resolveLegacyProfileWorkspaceKey,
   retireAgentAccessWorkspaceMarker,
   storedAgentAccessWorkspaceMarker,
@@ -258,6 +259,34 @@ describe('loadWorkspaceAgentCandidates', () => {
       ready: false,
       notReadyReason: 'Connect cloud sync before including Studio.',
     })
+  })
+
+  // A OneDrive notebook offered too early gives an agent no folder, or one the
+  // deployment's MCP Worker cannot read.
+  it('offers a OneDrive notebook only with a prepared folder, where the deployment allows it', async () => {
+    const folderId = '/drives/ABC/items/ABC!1'
+    const load = async (state: object, offered: boolean | null) => {
+      workspaceProviders.getWorkspaceProviders.mockReturnValue({
+        sync: { getActiveProviderId: async () => 'onedrive', getActiveProviderStatus: async () => ({ offlineReady: true, localDirty: false, daily: true }) },
+        oneDriveState: { getOneDriveState: async () => ({
+          connected: true, filePath: '/Rivolo', folderId, accountId: 'ms-1', accountEmail: null, accountName: 'Ari', ...state,
+        }) },
+      })
+      return (await loadWorkspaceAgentCandidates({ ...registryWithPersonalAndStudio, workspaces: registryWithPersonalAndStudio.workspaces.slice(0, 1) }, offered))[0]
+    }
+    const ready = await load({}, true)
+    expect(ready).toMatchObject({ ready: true, notReadyReason: null, enableTarget: { provider: 'onedrive', folder: folderId }, accountLabel: 'Ari' })
+    expect(await load({ folderId: null }, true)).toMatchObject({ ready: false, enableTarget: null, notReadyReason: expect.stringContaining('Sync OneDrive once') })
+    expect(await load({ connected: false }, true)).toMatchObject({ ready: false, enableTarget: null, notReadyReason: expect.stringContaining('Reconnect OneDrive') })
+    expect(await load({}, null)).toMatchObject({ ready: false, notReadyReason: expect.stringContaining('Checking') })
+
+    // Turning new access off does not disown a notebook agents already use.
+    const closed = await load({}, false)
+    expect(closed).toMatchObject({ ready: false, notReadyReason: expect.stringContaining('not available') })
+    const granted: AgentAccessProfile = { ...profile, provider: 'onedrive', providerAccountId: 'ms-1', target: { folder: '/drives/abc/items/ABC!1', folderName: 'Rivolo' } }
+    expect(profileMatchesCandidate(granted, closed)).toBe(true)
+    expect(profileMatchesCandidate({ ...granted, providerAccountId: 'ms-2' }, ready)).toBe(false)
+    expect(profileMatchesCandidate({ ...granted, target: { folder: '/drives/abc/items/ABC!2', folderName: 'Rivolo' } }, ready)).toBe(false)
   })
 })
 

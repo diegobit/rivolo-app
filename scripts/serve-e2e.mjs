@@ -1,5 +1,6 @@
 import { preview, createServer } from 'vite'
 import { createServer as createHttpServer } from 'node:http'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -18,7 +19,7 @@ const fixtures = new Map()
 const ssr = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
 const { SqliteD1, closeTestDatabases } = await ssr.ssrLoadModule('/src/test/helpers/d1.ts')
 const key = randomBytes(32).toString('base64')
-const envFor = (db, withOneDrive) => ({
+const envFor = (db, withOneDrive, withAgents) => ({
   MCP_DB: db,
   DROPBOX_CLIENT_ID: 'browser-fixture-client',
   DROPBOX_TOKEN_ENCRYPTION_KEY: key,
@@ -38,9 +39,13 @@ const envFor = (db, withOneDrive) => ({
     ONEDRIVE_CLIENT_SECRET: 'browser-onedrive-secret',
     ONEDRIVE_TOKEN_ENCRYPTION_KEY: key,
     ONEDRIVE_ALLOWED_ORIGINS: origin,
+    ...(withAgents ? { ONEDRIVE_AGENT_ACCESS: 'true' } : {}),
   } : {}),
 })
 const oneDriveFixtures = new Set()
+const agentFixtures = new Set()
+// The journey's cloud, while one of its requests is handled.
+const journeyCloud = new AsyncLocalStorage()
 // Live updates are optional, so only a journey that names its cloud gets them:
 // the real endpoint and events Worker in Cloudflare's local runtime, one per
 // cloud. Their provider requests go to the journey that owns the cloud.
@@ -56,12 +61,13 @@ const startLiveUpdates = async (cloud) => {
   const runtime = new Miniflare({ port: 0, workers: [
     { name: 'endpoint', modules: true, script: endpoint, compatibilityDate: '2026-06-21', bindings,
       durableObjects: { DAILY_EVENTS: { className: 'DailyEvents', scriptName: 'events' } },
-      outboundService: async (request) => fetchCloud(cloud, { method: 'POST', headers: { ...Object.fromEntries(request.headers), 'x-cloud-url': request.url, 'x-cloud-method': request.method }, body: await request.text() }) },
+      outboundService: (request) => forwardToCloud(cloud, request) },
     { name: 'events', modules: true, script: rooms, compatibilityDate: '2026-06-21', durableObjects: { DAILY_EVENTS: { className: 'DailyEvents', useSQLite: true } } },
   ] })
-  return { runtime, address: await runtime.ready, down: false, sockets: new Set() }
+  return { runtime, address: await runtime.ready, cloud, rooms: await runtime.getDurableObjectNamespace('DAILY_EVENTS', 'endpoint'), down: false, sockets: new Set() }
 }
 const fetchCloud = globalThis.fetch
+const forwardToCloud = async (cloud, request) => fetchCloud(cloud, { method: 'POST', headers: { ...Object.fromEntries(request.headers), 'x-cloud-url': request.url, 'x-cloud-method': request.method }, body: await request.arrayBuffer() })
 const account = { account_id: 'browser-fixture-account', email: 'fixture@example.test', name: { display_name: 'Browser Fixture' } }
 const metadata = { '.tag': 'file', name: 'inbox.md', id: 'fixture-file', path_display: '/rivolo/inbox.md', path_lower: '/rivolo/inbox.md', rev: 'fixture-rev', size: 32 }
 const googleAccount = {
@@ -107,6 +113,11 @@ const providerFetch = async (input, init) => {
     const account = (exchanging ? params.get('code') : params.get('refresh_token'))?.match(/^fixture-onedrive-(\w+)$/)?.[1]
     if (!account) throw new Error('Unexpected Microsoft credential')
     return Response.json({ access_token: `token-${account}`, refresh_token: `fixture-onedrive-${account}`, expires_in: 3600 })
+  }
+  if (['graph.microsoft.com', 'upload.test', 'download.test'].includes(url.hostname)) {
+    const cloud = journeyCloud.getStore()
+    if (!cloud) throw new Error('Microsoft Graph was reached by a journey without a cloud')
+    return forwardToCloud(cloud, request)
   }
   if (url.href.startsWith('https://oauth2.googleapis.com/revoke')) return Response.json({})
   if (url.origin === 'https://www.googleapis.com') {
@@ -161,6 +172,7 @@ const routes = new Map([
   ['/api/onedrive/exchange', '/functions/api/onedrive/exchange.ts'],
   ['/api/onedrive/token', '/functions/api/onedrive/token.ts'],
   ['/api/onedrive/disconnect', '/functions/api/onedrive/disconnect.ts'],
+  ['/api/onedrive/mcp-enable', '/functions/api/onedrive/mcp-enable.ts'],
   ['/api/sync/daily-events', '/functions/api/sync/daily-events.ts'],
   ['/api/mcp/status', '/functions/api/mcp/status.ts'],
   ['/api/mcp/disable', '/functions/api/mcp/disable.ts'],
@@ -193,6 +205,7 @@ const handle = async (req, res, next) => {
       const id = randomUUID()
       fixtures.set(id, new SqliteD1())
       if (url.searchParams.has('onedrive')) oneDriveFixtures.add(id)
+      if (url.searchParams.has('agents')) agentFixtures.add(id)
       const cloud = url.searchParams.get('cloud')
       if (cloud) {
         if (!liveClouds.has(cloud)) liveClouds.set(cloud, startLiveUpdates(cloud))
@@ -231,10 +244,11 @@ const handle = async (req, res, next) => {
       const headers = new Headers(['Content-Type', 'Retry-After'].flatMap((name) => answer.headers.has(name) ? [[name, answer.headers.get(name)]] : []))
       return send(new Response(answer.status === 204 ? null : await answer.arrayBuffer(), { status: answer.status, headers }), res)
     }
-    const env = envFor(db, oneDriveFixtures.has(id))
+    const env = envFor(db, oneDriveFixtures.has(id), agentFixtures.has(id))
+    const inJourney = (work) => journeyCloud.run(live?.cloud, work)
     if (url.pathname === '/mcp') {
       const { default: worker } = await ssr.ssrLoadModule('/mcp/worker.ts')
-      return send(await worker.fetch(request, env), res)
+      return send(await inJourney(() => worker.fetch(request, { ...env, ...(live && !live.down ? { DAILY_EVENTS: live.rooms } : {}) })), res)
     }
     const tokenId = url.pathname.match(/^\/api\/mcp\/tokens\/([^/]+)$/)?.[1]
     const modulePath = tokenId ? '/functions/api/mcp/tokens/[id].ts' : routes.get(url.pathname)
@@ -242,7 +256,7 @@ const handle = async (req, res, next) => {
     const module = await ssr.ssrLoadModule(modulePath)
     const handler = module[`onRequest${req.method[0]}${req.method.slice(1).toLowerCase()}`]
     if (!handler) return send(new Response('Method not allowed', { status: 405 }), res)
-    return send(await handler({ request, env, params: tokenId ? { id: tokenId } : {} }), res)
+    return send(await inJourney(() => handler({ request, env, params: tokenId ? { id: tokenId } : {} })), res)
   } catch (error) {
     console.error(error)
     return send(Response.json({ error: 'Browser fixture handler failed' }, { status: 500 }), res)

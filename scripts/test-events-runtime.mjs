@@ -26,8 +26,10 @@ const item = (provider, folder, dayId) => provider === 'onedrive' ? `/drives/b!D
 const folderRef = (provider, folder) => provider === 'onedrive' ? `/drives/b!D/items/${folder}` : provider === 'dropbox' ? `id:${folder}` : folder
 let providerRequests = []
 const json = (value, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } })
+let agentNotebook = null
 const provider = async (request) => {
   const url = new URL(request.url)
+  if (agentNotebook) return agentNotebook(request)
   const allowed = grants.get(request.headers.get('Authorization')?.replace('Bearer ', ''))
   providerRequests.push(`${url.hostname}${url.pathname}`)
   if (!allowed) return json({}, 401)
@@ -81,10 +83,21 @@ try {
   const pages = await readFile(join(directory, 'index.js'), 'utf8')
   const secrets = Object.fromEntries(['DROPBOX', 'GOOGLE', 'ONEDRIVE'].flatMap((name) => [[`${name}_TOKEN_ENCRYPTION_KEY`, key], [`${name}_ALLOWED_ORIGINS`, origin]]))
   const pagesWorker = { modules: true, script: pages, compatibilityDate, bindings: secrets, outboundService: provider, serviceBindings: { ASSETS: () => new Response('app shell') } }
-  runtime = new Miniflare({ port: 0, workers: [
+  // The database as a deployment migrates it, for the agents' Worker.
+  const config = await readFile(join(cwd, 'wrangler.mcp.toml'), 'utf8')
+  const migrated = spawnSync(process.execPath, [wrangler, 'd1', 'migrations', 'apply', 'MCP_DB', '--local', '--config', 'wrangler.mcp.toml', '--persist-to', directory], { cwd, encoding: 'utf8' })
+  assert.equal(migrated.status, 0, migrated.stderr || migrated.stdout)
+  const agentEnv = {
+    MCP_PROVIDER_TOKEN_ENCRYPTION_KEY: key, MCP_ALLOWED_ORIGINS: origin, MCP_OAUTH_ISSUER_URL: `${origin}/api/mcp/oauth`,
+    MCP_RESOURCE_URL: `${origin}/mcp`, ONEDRIVE_CLIENT_ID: 'fixture-client', ONEDRIVE_CLIENT_SECRET: 'fixture-secret',
+  }
+  runtime = new Miniflare({ port: 0, d1Persist: join(directory, 'v3/d1'), workers: [
     { name: 'pages', ...pagesWorker, durableObjects: { DAILY_EVENTS: { className: 'DailyEvents', scriptName: 'rivolo-daily-events' } } },
     { name: 'rivolo-daily-events', modules: true, script: await bundle('workers/daily-events/index.ts'), compatibilityDate,
       durableObjects: { DAILY_EVENTS: { className: 'DailyEvents', useSQLite: true } } },
+    { name: 'agents', modules: true, script: await bundle('mcp/worker.ts'), compatibilityDate, bindings: agentEnv, outboundService: provider,
+      d1Databases: { MCP_DB: config.match(/database_id = "([^"]+)"/)[1] },
+      durableObjects: { DAILY_EVENTS: { className: 'DailyEvents', scriptName: 'rivolo-daily-events' } } },
   ] })
   const base = await runtime.ready
   const api = new URL('/api/sync/daily-events', base)
@@ -214,13 +227,61 @@ try {
     for (const client of clients.splice(0)) client.stop()
   }
 
+  // --- An agent writes through the MCP Worker. The browser's room name and the
+  // Worker's are computed in different deployments, so only a real room shows
+  // that they meet.
+  const { createGraphServer } = await load('src/test/helpers/graphServer.ts')
+  const { ProviderProfileRepository } = await load('functions/_lib/providerProfiles.ts')
+  const { McpPersonalTokenRepository } = await load('functions/_lib/mcpPersonalTokens.ts')
+  const graph = createGraphServer()
+  agentNotebook = async (request) => {
+    if (request.url === 'https://login.microsoftonline.com/common/oauth2/v2.0/token') return json({ access_token: 'token-alice', expires_in: 3600 })
+    const bytes = new Uint8Array(await request.arrayBuffer())
+    const answer = await graph.fetch(request.url, { method: request.method, headers: Object.fromEntries(request.headers),
+      ...(bytes.length ? { body: request.url.startsWith('https://upload.test/') ? bytes : new TextDecoder().decode(bytes) } : {}) })
+    return new Response(answer.status === 204 ? null : await answer.arrayBuffer(), { status: answer.status, headers: { 'Content-Type': 'application/json' } })
+  }
+  const db = await runtime.getD1Database('MCP_DB', 'agents')
+  const profile = await new ProviderProfileRepository(db, key).createOrUpdate({ provider: 'onedrive', providerAccountId: 'alice', providerName: 'Alice',
+    target: { folder: graph.folder, folderName: 'Rivolo' }, timeZone: 'UTC', refreshToken: 'fixture-refresh' })
+  const { token } = await new McpPersonalTokenRepository(db).create(profile.profileId, 'Runtime agent')
+  const open = [], heard = []
+  const person = startLiveUpdates({
+    target: { provider: 'onedrive', folder: graph.folder, account: 'alice', generation: 1 },
+    authorizedFetch: (_path, init) => post('token-alice', JSON.parse(init.body)),
+    assertCurrent: async () => {}, readOutbox: async () => [], acknowledge: async () => {},
+    onChanged: (dayId) => heard.push(dayId ?? '*'), onReady: () => open.push(true),
+  })
+  clients.push(person)
+  await until(() => open.length, 'the person’s device connects')
+  const agents = await runtime.getWorker('agents')
+  const add = async (operationId) => {
+    const answer = await agents.fetch(`${origin}/mcp`, { method: 'POST',
+      headers: { Accept: 'application/json, text/event-stream', 'Content-Type': 'application/json', 'MCP-Protocol-Version': '2025-06-18', Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'add_to_day', arguments: { day_id: '2026-10-05', content_md: 'From the agent', operation_id: operationId } } }) })
+    const { result } = await answer.json()
+    assert.ok(!result.isError, result.content[0].text)
+  }
+  frames.length = 0
+  await add('runtime-1')
+  await until(() => heard.length, 'the agent’s entry is announced')
+  assert.match(graph.texts.get('file-2026-10-05'), /From the agent/)
+  // A repeated request writes nothing and announces nothing.
+  await add('runtime-1')
+  await quiet()
+  assert.deepEqual(heard, ['2026-10-05'])
+  assert.deepEqual(graph.counters.commits, ['2026-10-05'])
+  // Only the day's address and revision leave: no text, name or token.
+  assert.deepEqual(frames.filter(({ type }) => type === 'day-changed'), [{ type: 'day-changed', dayId: '2026-10-05', item: '/drives/drive/items/file-2026-10-05', revision: 'v1', sender: '' }])
+  agentNotebook = null
+
   // The same Functions without the optional binding.
   plain = new Miniflare({ port: 0, ...pagesWorker })
   const answer = await fetch(new URL(api.pathname, await plain.ready), { method: 'POST', headers: { Authorization: 'Bearer alice', Origin: origin, 'X-Requested-With': 'XmlHttpRequest' },
     body: JSON.stringify({ provider: 'dropbox', folder: 'id:one', sender: 'probe', action: 'subscribe' }) })
   assert.equal(answer.status, 503)
   assert.deepEqual(await answer.json(), { code: 'relay_unavailable' })
-  console.log('Local Cloudflare runtime: live updates passed for OneDrive, Dropbox and Google Drive.')
+  console.log('Local Cloudflare runtime: live updates passed for OneDrive, Dropbox and Google Drive, and for an agent’s OneDrive entry.')
 } finally {
   for (const client of clients) client.stop()
   await runtime?.dispose()
