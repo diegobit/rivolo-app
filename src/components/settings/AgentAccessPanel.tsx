@@ -14,6 +14,7 @@ export type AgentAccessPanelProps = {
   busy: boolean
   online: boolean
   targetReady: boolean
+  notReadyReason?: string | null
   advanced?: boolean
   onEnable: () => void | Promise<void>
   onDisable: () => void | Promise<void>
@@ -26,6 +27,7 @@ export default function AgentAccessPanel({
   busy,
   online,
   targetReady,
+  notReadyReason,
   advanced = false,
   onEnable,
   onDisable,
@@ -118,9 +120,7 @@ export default function AgentAccessPanel({
           </button>
           {!targetReady && (
             <p className="text-xs text-amber-700">
-              {provider === 'onedrive'
-                ? 'Agent access does not support OneDrive notebooks yet.'
-                : 'Sync this provider once before enabling Agent access.'}
+              {notReadyReason ?? 'Sync this provider once before enabling Agent access.'}
             </p>
           )}
           {view.message && (
@@ -139,6 +139,12 @@ export default function AgentAccessPanel({
                 <div className="min-w-0">
                   <dt className="font-semibold text-slate-500">Google file ID</dt>
                   <dd className="break-all">{view.profile.target.fileId}</dd>
+                </div>
+              )}
+              {view.profile.provider === 'onedrive' && (
+                <div className="min-w-0">
+                  <dt className="font-semibold text-slate-500">OneDrive folder</dt>
+                  <dd className="break-words">{view.profile.target.folderName}</dd>
                 </div>
               )}
               <div className="min-w-0">

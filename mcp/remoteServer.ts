@@ -29,7 +29,16 @@ import {
   refreshGoogleAccessToken,
 } from '../functions/_lib/googleOAuth.js'
 import {
+  refreshOneDriveAccessToken,
+  toPublicOneDriveError,
+} from '../functions/_lib/oneDriveOAuth.js'
+import { openDailyNotebook, roomName, type AuthorizedFetch } from '../functions/_lib/dailyNotebook.js'
+import { publishToRoom } from '../functions/_lib/dailyRelay.js'
+import { createVerifiedDrives } from '../src/lib/oneDriveGraphApi.js'
+import {
   createHostedDailyNotes,
+  createHostedOneDriveNotes,
+  type DayCommitted,
   type HostedDailyReadOptions,
 } from './hostedDailyNotes.js'
 import { createGoogleDriveNotesSource } from './googleDriveNotesSource.js'
@@ -86,6 +95,12 @@ export type RemoteMcpEnv = {
   DROPBOX_CLIENT_ID: string
   GOOGLE_CLIENT_ID: string
   GOOGLE_CLIENT_SECRET: string
+  // OneDrive tools answer "temporarily unavailable" until both are set.
+  ONEDRIVE_CLIENT_ID?: string
+  ONEDRIVE_CLIENT_SECRET?: string
+  // Live updates are optional. Without this binding devices find agent writes
+  // by polling.
+  DAILY_EVENTS?: DurableObjectNamespace
   MCP_OAUTH_ISSUER_URL?: string
   MCP_RESOURCE_URL?: string
 }
@@ -143,7 +158,11 @@ export type RemoteMcpDependencies = {
       'GOOGLE_CLIENT_ID' | 'GOOGLE_CLIENT_SECRET'
     >,
   ) => Promise<GoogleRefreshResult>
+  refreshOneDrive: typeof refreshOneDriveAccessToken
 }
+
+// Keeps the Worker alive for a notification after the response is sent.
+type BackgroundWork = Pick<ExecutionContext, 'waitUntil'>
 
 type RemoteCompactWriteResult = CompactAddToDayWriterResult & {
   source: unknown
@@ -180,6 +199,7 @@ const defaultDependencies: RemoteMcpDependencies = {
   fetch,
   refreshDropbox: refreshDropboxAccessToken,
   refreshGoogle: refreshGoogleAccessToken,
+  refreshOneDrive: refreshOneDriveAccessToken,
 }
 
 const jsonResponse = (payload: unknown, status: number, headers: HeadersInit = {}) =>
@@ -267,6 +287,7 @@ const toPrincipal = (auth: RemoteMcpAuthResult): RemoteMcpPrincipal => {
 
 // Lives for the isolate, shared by requests that already passed MCP auth.
 const providerAccessTokens = createProviderAccessTokenCache()
+const verifiedOneDriveDrives = createVerifiedDrives()
 
 type ProviderAccessTokens = {
   get: () => Promise<ProviderAccessToken>
@@ -354,6 +375,42 @@ const loadGoogleAccessToken = (
       )
     })
 
+const loadOneDriveAccessToken = (
+  auth: ProfileCredential,
+  env: RemoteMcpEnv,
+  dependencies: RemoteMcpDependencies,
+) => async (): Promise<ProviderAccessTokenGrant> => {
+  const { ONEDRIVE_CLIENT_ID, ONEDRIVE_CLIENT_SECRET } = env
+  if (!ONEDRIVE_CLIENT_ID || !ONEDRIVE_CLIENT_SECRET) {
+    throw new Error('OneDrive Agent access is temporarily unavailable.')
+  }
+  try {
+    const token = await dependencies.refreshOneDrive(auth.providerRefreshToken, {
+      ONEDRIVE_CLIENT_ID,
+      ONEDRIVE_CLIENT_SECRET,
+    })
+    const grant = { accessToken: token.access_token, expiresInSeconds: token.expires_in }
+    if (!token.refresh_token || token.refresh_token === auth.providerRefreshToken) return grant
+    // Microsoft usually replaces the refresh token. Later requests sign in with
+    // the stored replacement and can reuse this access token.
+    await new ProviderProfileRepository(
+      env.MCP_DB,
+      env.MCP_PROVIDER_TOKEN_ENCRYPTION_KEY,
+    ).updateCredential(auth.profile.profileId, token.refresh_token)
+    return {
+      ...grant,
+      nextKey: await providerAccessTokenKey(auth.profile.profileId, token.refresh_token),
+    }
+  } catch (error) {
+    throw new Error(
+      toPublicOneDriveError(error).status === 401
+        ? 'OneDrive authorization expired. Reconnect OneDrive and enable Agent access again in Rivolo.'
+        : 'OneDrive authorization is temporarily unavailable. Retry the request.',
+      { cause: error },
+    )
+  }
+}
+
 const compactProviderResult = (
   result: Parameters<typeof compactWriteResult>[0] & Record<string, unknown>,
 ): RemoteCompactWriteResult =>
@@ -364,30 +421,90 @@ type NotesRuntime = {
   addToDay: AddToDayWriter<RemoteCompactWriteResult>
 }
 
+// Tells open devices that an agent changed a day, through the same room and
+// checks as a browser's announcement. The write is already stored, so nothing
+// here may fail it: devices that miss the notice find the change by polling.
+const announceDay = async (
+  rooms: DurableObjectNamespace,
+  { provider, dailyFolderId }: ProviderProfileMetadata,
+  send: AuthorizedFetch,
+  dayId: string,
+  findItem: () => Promise<string | null>,
+) => {
+  try {
+    const item = await findItem()
+    if (!item || !dailyFolderId) return
+    const notebook = await openDailyNotebook(provider, dailyFolderId, send)
+    const file = await notebook.findDay(dayId, item)
+    if (!file) return
+    // No sender: every open device should fetch the day.
+    await publishToRoom(rooms, await roomName(provider, notebook), { type: 'day-changed', dayId, ...file, sender: '' })
+  } catch {
+    console.warn('[mcp-live-updates] could not announce a day', { provider })
+  }
+}
+
+type RequestContext = {
+  env: RemoteMcpEnv
+  dependencies: RemoteMcpDependencies
+  background?: BackgroundWork
+  // Throws unless this request could still write to the profile if it arrived now.
+  assertWriteAccess: (profileId: string) => Promise<void>
+}
+
 const createNotesRuntime = (
   auth: ProfileCredential,
-  env: RemoteMcpEnv,
-  dependencies: RemoteMcpDependencies,
+  { env, dependencies, background, assertWriteAccess }: RequestContext,
 ): NotesRuntime => {
   const providerFetch = dependencies.fetch
-  const loadToken = auth.profile.provider === 'dropbox'
+  const { profile } = auth
+  const loadToken = profile.provider === 'dropbox'
     ? loadDropboxAccessToken(auth, env, dependencies)
-    : loadGoogleAccessToken(auth, env, dependencies)
+    : profile.provider === 'onedrive'
+      ? loadOneDriveAccessToken(auth, env, dependencies)
+      : loadGoogleAccessToken(auth, env, dependencies)
   const fetchForProfile = authorizedFetch(cachedProviderAccessTokens(auth, loadToken), providerFetch)
+  const rooms = env.DAILY_EVENTS
+  const onCommitted: DayCommitted | undefined = rooms && (async (dayId, findItem) => {
+    const notice = announceDay(rooms, profile, fetchForProfile, dayId, findItem)
+    if (background) background.waitUntil(notice)
+    else await notice
+  })
 
-  // A profile moved to daily sync reads and writes one file per day.
-  if (auth.profile.dailyFolderId) {
-    const notes = createHostedDailyNotes(auth.profile.provider, auth.profile.dailyFolderId, fetchForProfile)
+  if (profile.provider === 'onedrive') {
+    const notes = createHostedOneDriveNotes({
+      folder: profile.target.folder,
+      graph: {
+        // A redirect could carry the Microsoft token to another host.
+        authorizedFetch: (url, init) => fetchForProfile(url, { ...init, redirect: 'manual' }),
+        accountKey: async () => profile.providerAccountId,
+        fetch: (url, init) => providerFetch(url, init),
+        verifiedDrives: verifiedOneDriveDrives,
+      },
+      author: profile.providerName ? `Agent · ${profile.providerName}` : 'Agent',
+      timeZone: profile.timeZone,
+      beforeCommit: () => assertWriteAccess(profile.profileId),
+      onCommitted,
+    })
     return {
       loadNotes: notes.loadNotes,
       addToDay: async (input) => compactProviderResult(await notes.add(input)),
     }
   }
 
-  if (auth.profile.provider === 'dropbox') {
+  // A profile moved to daily sync reads and writes one file per day.
+  if (profile.dailyFolderId) {
+    const notes = createHostedDailyNotes(profile.provider, profile.dailyFolderId, fetchForProfile, onCommitted)
+    return {
+      loadNotes: notes.loadNotes,
+      addToDay: async (input) => compactProviderResult(await notes.add(input)),
+    }
+  }
+
+  if (profile.provider === 'dropbox') {
     const adapter = createDropboxNotesAdapter({
       authorizedFetch: fetchForProfile,
-      path: auth.profile.target.path,
+      path: profile.target.path,
     })
     return {
       loadNotes: adapter.loadNotes,
@@ -395,7 +512,7 @@ const createNotesRuntime = (
     }
   }
 
-  const source = createGoogleDriveNotesSource(fetchForProfile, auth.profile.target)
+  const source = createGoogleDriveNotesSource(fetchForProfile, profile.target)
   return {
     loadNotes: source.read,
     addToDay: async (input) => compactProviderResult(await source.addToDay(input)),
@@ -455,6 +572,7 @@ export const handleRemoteMcpRequest = async (
   request: Request,
   env: RemoteMcpEnv,
   overrides: Partial<RemoteMcpDependencies> = {},
+  background?: BackgroundWork,
 ): Promise<Response> => {
   const dependencies = { ...defaultDependencies, ...overrides }
   if (!validateOrigin(request, env)) {
@@ -474,6 +592,29 @@ export const handleRemoteMcpRequest = async (
   if (!auth) return unauthorizedResponse(env)
 
   const principal = toPrincipal(auth)
+
+  const context: RequestContext = {
+    env,
+    dependencies,
+    background,
+    // The whole sign-in again: the token, its connection, the membership or the
+    // profile can each have been revoked since the request arrived.
+    assertWriteAccess: async (profileId) => {
+      let current: RemoteMcpPrincipal | null
+      try {
+        const signedIn = await dependencies.authenticate(request, env)
+        current = signedIn && toPrincipal(signedIn)
+      } catch (error) {
+        throw new Error('Agent access could not be confirmed, so nothing was written. Retry the write.', { cause: error })
+      }
+      const profiles = current?.mode === 'connection'
+        ? current.members.map((member) => member.profile)
+        : current ? [current.profile] : []
+      if (!current || !hasScope(current, 'notes:write') || !profiles.some((profile) => profile.profileId === profileId)) {
+        throw new Error('Agent access to this notebook was turned off, so nothing was written.')
+      }
+    },
+  }
 
   const canRead = hasScope(principal, 'notes:read')
   const canWrite = hasScope(principal, 'notes:write')
@@ -508,7 +649,7 @@ export const handleRemoteMcpRequest = async (
     )
 
     if (principal.mode === 'profile') {
-      const runtime = createNotesRuntime(principal, env, dependencies)
+      const runtime = createNotesRuntime(principal, context)
       if (canRead) registerReadTools(server, runtime.loadNotes as LoadNotes)
       if (canWrite) {
         registerWriteTools(
@@ -530,7 +671,7 @@ export const handleRemoteMcpRequest = async (
         if (!member) {
           throw new Error(`Workspace "${workspaceKey}" is not enabled on this connection.`)
         }
-        const created = createNotesRuntime(member, env, dependencies)
+        const created = createNotesRuntime(member, context)
         runtimeCache.set(workspaceKey, created)
         return created
       }

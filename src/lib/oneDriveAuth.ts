@@ -52,12 +52,18 @@ const createCodeChallenge = async (verifier: string) => {
   return toBase64Url(digest)
 }
 
+export type OneDriveConfig = {
+  clientId: string
+  // Whether this deployment also lets agents use OneDrive notebooks.
+  agentAccess: boolean
+}
+
 // Null when this deployment has no Microsoft app. An unreachable server throws.
-export const readOneDriveClientId = async () => {
+export const readOneDriveConfig = async (): Promise<OneDriveConfig | null> => {
   const response = await fetch('/api/onedrive/config', { cache: 'no-store' })
   if (response.ok) {
-    const payload = (await response.json().catch(() => null)) as { clientId?: string } | null
-    return payload?.clientId || null
+    const payload = (await response.json().catch(() => null)) as Partial<OneDriveConfig> | null
+    return payload?.clientId ? { clientId: payload.clientId, agentAccess: payload.agentAccess === true } : null
   }
   const error = await parseApiError(response, 'OneDrive could not be reached.')
   if (response.status === 404 || (error as { code?: string }).code === 'NOT_CONFIGURED') return null
@@ -65,9 +71,9 @@ export const readOneDriveClientId = async () => {
 }
 
 const getOneDriveClientId = async () => {
-  const clientId = await readOneDriveClientId()
-  if (!clientId) throw new Error('OneDrive sync is not configured.')
-  return clientId
+  const config = await readOneDriveConfig()
+  if (!config) throw new Error('OneDrive sync is not configured.')
+  return config.clientId
 }
 
 const getOneDriveRedirectUri = () => `${window.location.origin}/auth/onedrive/callback`

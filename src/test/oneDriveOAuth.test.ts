@@ -19,7 +19,9 @@ afterEach(() => vi.unstubAllGlobals())
 describe('OneDrive OAuth Pages Functions', () => {
   it('returns only public configuration and rejects incomplete setup', async () => {
     const result = await config({ env } as never) as Response
-    expect(await result.json()).toEqual({ clientId: 'client' })
+    expect(await result.json()).toEqual({ clientId: 'client', agentAccess: false })
+    const open = await config({ env: { ...env, ONEDRIVE_AGENT_ACCESS: 'true' } } as never) as Response
+    expect(await open.json()).toEqual({ clientId: 'client', agentAccess: true })
     expect((await config({ env: { ...env, ONEDRIVE_CLIENT_SECRET: '' } } as never) as Response).status).toBe(503)
   })
 

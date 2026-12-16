@@ -35,6 +35,10 @@ export type AgentAccessProfile = AgentAccessProfileBase &
           fileName: string
         }
       }
+    | {
+        provider: 'onedrive'
+        target: { folder: string; folderName: string }
+      }
   )
 
 export type AgentAccessConnectionMember = {
@@ -75,6 +79,7 @@ export type AgentAccessViewState =
 export type AgentAccessEnableTarget =
   | { provider: 'dropbox'; path: string; dailyFolderId?: string }
   | { provider: 'google-drive'; fileId: string; dailyFolderId?: string }
+  | { provider: 'onedrive'; folder: string }
 
 export type AgentAccessSetupStart = {
   transactionId: string
@@ -136,7 +141,9 @@ const enableRequestBody = (
   const base =
     target.provider === 'dropbox'
       ? { timeZone, dailyFolderId: target.dailyFolderId, target: { path: target.path } }
-      : { timeZone, dailyFolderId: target.dailyFolderId, target: { fileId: target.fileId } }
+      : target.provider === 'onedrive'
+        ? { timeZone, target: { folder: target.folder } }
+        : { timeZone, dailyFolderId: target.dailyFolderId, target: { fileId: target.fileId } }
   return stage
     ? {
         ...base,
@@ -250,7 +257,9 @@ export const disableAgentAccess = async (
 }
 
 export const agentAccessTargetLabel = (profile: AgentAccessProfile) =>
-  profile.provider === 'dropbox' ? profile.target.path : profile.target.fileName
+  profile.provider === 'dropbox'
+    ? profile.target.path
+    : profile.provider === 'onedrive' ? profile.target.folderName : profile.target.fileName
 
 export const moveAgentAccessToDailyNotebook = async ({
   provider,

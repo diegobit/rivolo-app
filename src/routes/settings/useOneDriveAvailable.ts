@@ -1,17 +1,26 @@
 import { useEffect, useState } from 'react'
-import { readOneDriveClientId } from '../../lib/oneDriveAuth'
+import { readOneDriveConfig } from '../../lib/oneDriveAuth'
 
-// Whether this deployment offers OneDrive sign-in. It stays hidden until the
-// server says so, including while offline.
-export const useOneDriveAvailable = (online: boolean) => {
-  const [available, setAvailable] = useState(false)
+export type OneDriveAvailability = {
+  // Whether this deployment offers OneDrive sign-in. It stays hidden until the
+  // server says so, including while offline.
+  signIn: boolean
+  // Whether agents can use OneDrive notebooks here. Null until the server answers.
+  agentAccess: boolean | null
+}
+
+export const useOneDriveAvailable = (online: boolean): OneDriveAvailability => {
+  const [availability, setAvailability] = useState<OneDriveAvailability>({ signIn: false, agentAccess: null })
+  const { signIn } = availability
   useEffect(() => {
-    if (!online || available) return
+    if (!online || signIn) return
     let cancelled = false
-    void readOneDriveClientId()
-      .then((clientId) => { if (!cancelled) setAvailable(Boolean(clientId)) })
+    void readOneDriveConfig()
+      .then((config) => {
+        if (!cancelled) setAvailability({ signIn: Boolean(config), agentAccess: config?.agentAccess ?? false })
+      })
       .catch((error: unknown) => console.warn('[Settings] OneDrive availability check failed', error))
     return () => { cancelled = true }
-  }, [available, online])
-  return available
+  }, [signIn, online])
+  return availability
 }

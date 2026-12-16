@@ -283,11 +283,16 @@ const consentFields = (
   ${hidden('code_challenge_method', 'S256')}
   ${hidden('resource', authorization.resource)}`
 
-const providerDisplayName = (provider: ProviderProfileMetadata['provider']) =>
-  provider === 'dropbox' ? 'Dropbox' : 'Google Drive'
+const PROVIDER_NAMES: Record<ProviderProfileMetadata['provider'], string> = {
+  dropbox: 'Dropbox',
+  'google-drive': 'Google Drive',
+  onedrive: 'OneDrive',
+}
 
 const targetDisplayLabel = (profile: ProviderProfileMetadata) =>
-  profile.provider === 'dropbox' ? profile.target.path : profile.target.fileName
+  profile.provider === 'dropbox' ? profile.target.path
+    : profile.provider === 'onedrive' ? profile.target.folderName
+      : profile.target.fileName
 
 const profileAccountLabel = (profile: ProviderProfileMetadata) =>
   profile.providerEmail ?? profile.providerName ?? profile.providerAccountId
@@ -336,7 +341,7 @@ const consentPage = (
       ? `<div><dt>Notebooks</dt><dd><ul class="scopes">${session.connection.members
           .map((member) => {
             const detail = [
-              providerDisplayName(member.profile.provider),
+              PROVIDER_NAMES[member.profile.provider],
               profileAccountLabel(member.profile),
               targetDisplayLabel(member.profile),
             ].join(' · ')
@@ -559,7 +564,7 @@ ${cancelForm(issuerUrl, pending.payload.transactionId)}`,
       return continuationPage(
         'Finish connecting',
         `<h1>Finish connecting Rivolo</h1>
-<p>Open Settings in this browser, connect Dropbox or Google Drive, and enable Agent access. Then continue from Settings to review the request.</p>
+<p>Open Settings in this browser, connect Dropbox, Google Drive, or OneDrive, and enable Agent access. Then continue from Settings to review the request.</p>
 <div class="actions">
   <a class="button" href="${escapeHtml(settingsContinuationUrl(issuerUrl).href)}">Open Settings</a>
 </div>

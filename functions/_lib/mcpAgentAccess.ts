@@ -5,6 +5,7 @@ import {
   type McpConnectionMetadata,
   type WorkspaceKey,
 } from './mcpConnections'
+import { ONEDRIVE_FOLDER_ADDRESS } from './oneDriveOAuth'
 import {
   ProviderProfileRepository,
   ProviderProfileValidationError,
@@ -42,6 +43,15 @@ type GoogleDriveEnableBody = SetupStageFields & {
   dailyFolderId?: string
   target: {
     fileId: string
+  }
+}
+
+// The daily notebook folder is the whole target, so there is no separate
+// dailyFolderId as for the other providers.
+type OneDriveEnableBody = SetupStageFields & {
+  timeZone: string
+  target: {
+    folder: string
   }
 }
 
@@ -158,6 +168,24 @@ export const parseGoogleDriveEnableBody = (body: unknown): GoogleDriveEnableBody
     target: {
       fileId: requiredText(input?.target?.fileId, 'target.fileId', 512),
     },
+  }
+}
+
+export const parseOneDriveEnableBody = (body: unknown): OneDriveEnableBody => {
+  const input = body as {
+    timeZone?: unknown
+    setupTransactionId?: unknown
+    workspaceKey?: unknown
+    target?: { folder?: unknown }
+  } | null
+  const folder = requiredText(input?.target?.folder, 'target.folder', 512)
+  if (!ONEDRIVE_FOLDER_ADDRESS.test(folder)) {
+    throw new ProviderProfileValidationError('target.folder must be a OneDrive item address.')
+  }
+  return {
+    ...parseSetupFields(input),
+    timeZone: validateTimeZone(input?.timeZone),
+    target: { folder },
   }
 }
 

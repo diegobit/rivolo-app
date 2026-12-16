@@ -5,6 +5,7 @@ export type OneDriveOAuthEnv = {
   ONEDRIVE_CLIENT_ID: string
   ONEDRIVE_TOKEN_ENCRYPTION_KEY: string
   ONEDRIVE_ALLOWED_ORIGINS?: string
+  ONEDRIVE_AGENT_ACCESS?: string
 }
 
 type OneDriveTokenResponse = {
@@ -14,6 +15,9 @@ type OneDriveTokenResponse = {
   error?: string
   error_description?: string
 }
+
+// A drive item by its Microsoft Graph address, never a path or a sharing link.
+export const ONEDRIVE_FOLDER_ADDRESS = /^\/drives\/[A-Za-z0-9!_%.-]+\/items\/[A-Za-z0-9!_%.-]+$/
 
 export const ONEDRIVE_REFRESH_COOKIE = 'rivolo_onedrive_refresh'
 const ONEDRIVE_COOKIE_PATH = '/api/onedrive'
@@ -32,6 +36,10 @@ export const oneDriveAllowedOrigins = (env: OneDriveOAuthEnv) =>
     .split(',')
     .map((origin) => origin.trim())
     .filter(Boolean)
+
+// Set to "true" only after the hosted MCP Worker of the same environment can
+// read OneDrive profiles. It gates new access; existing grants are unaffected.
+export const oneDriveAgentAccessEnabled = (env: OneDriveOAuthEnv) => env.ONEDRIVE_AGENT_ACCESS === 'true'
 
 const requestOneDriveToken = async (params: URLSearchParams) => {
   const response = await fetch(ONEDRIVE_TOKEN_ENDPOINT, {

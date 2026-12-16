@@ -4,7 +4,7 @@ import { refreshIdleProviderCredentials } from '../../functions/_lib/mcpCredenti
 import { ProviderProfileRepository, type ProviderProfileInput } from '../../functions/_lib/providerProfiles'
 import { SqliteD1, closeTestDatabases } from './helpers/d1'
 
-// Owner: Agent access credentials for Dropbox and Google Drive must refresh
+// Owner: Agent access credentials for every provider must refresh
 // before providers expire idle tokens while agents still use them, and
 // abandoned profiles must still lapse.
 const SECRET = 'keepalive-secret'
@@ -16,7 +16,7 @@ const setup = async () => {
   const create = async (
     account: string,
     created: Date,
-    provider: 'dropbox' | 'google-drive' = 'dropbox',
+    provider: 'dropbox' | 'google-drive' | 'onedrive' = 'dropbox',
     input: Partial<ProviderProfileInput> = {},
   ) => {
     const profiles = new ProviderProfileRepository(db as unknown as D1Database, SECRET, () => created)
@@ -29,7 +29,9 @@ const setup = async () => {
     return profiles.createOrUpdate(
       provider === 'dropbox'
         ? { ...base, provider, target: { path: `/${account}.md` } }
-        : { ...base, provider, target: { fileId: `${account}-file`, fileName: `${account}.md` }, folderId: `${account}-folder` },
+        : provider === 'onedrive'
+          ? { ...base, provider, target: { folder: `/drives/d/items/${account}`, folderName: account } }
+          : { ...base, provider, target: { fileId: `${account}-file`, fileName: `${account}.md` }, folderId: `${account}-folder` },
     )
   }
   const personalToken = (profileId: string, lastUsed: Date | null, created = daysBefore(200)) =>
@@ -91,7 +93,7 @@ afterEach(() => {
   closeTestDatabases()
 })
 
-describe('Dropbox and Google Drive credential keep-alive', () => {
+describe('provider credential keep-alive', () => {
   it('refreshes stale credentials of profiles an agent still uses, and leaves the rest to expire', async () => {
     const { db, create, personalToken, connectionToken, oauthGrant, credential } = await setup()
     const dropbox = await create('dropbox', daysBefore(45), 'dropbox')
@@ -100,6 +102,8 @@ describe('Dropbox and Google Drive credential keep-alive', () => {
     oauthGrant(googleOauth.profileId, daysBefore(10))
     const googleConnection = await create('google-connection', daysBefore(45), 'google-drive', { providerAccountId: 'same-account' })
     connectionToken(googleConnection.profileId, daysBefore(20))
+    const oneDrive = await create('onedrive', daysBefore(45), 'onedrive')
+    connectionToken(oneDrive.profileId, daysBefore(20))
     const abandoned = await create('abandoned', daysBefore(45), 'dropbox')
     personalToken(abandoned.profileId, daysBefore(120))
     const fresh = await create('fresh', daysBefore(5), 'google-drive')
@@ -110,14 +114,15 @@ describe('Dropbox and Google Drive credential keep-alive', () => {
 
     const refreshDropbox = vi.fn(async (token: string) => ({ refresh_token: `${token}-next` }))
     const refreshGoogle = vi.fn(async (token: string) => ({ refresh_token: `${token}-next` }))
+    const refreshOneDrive = vi.fn(async (token: string) => ({ refresh_token: `${token}-next` }))
     const stats = await refreshIdleProviderCredentials(
       db as unknown as D1Database,
       SECRET,
-      { dropbox: refreshDropbox, 'google-drive': refreshGoogle },
+      { dropbox: refreshDropbox, 'google-drive': refreshGoogle, onedrive: refreshOneDrive },
       { now: () => NOW },
     )
 
-    expect(stats).toEqual({ due: 3, refreshed: 3, failed: 0 })
+    expect(stats).toEqual({ due: 4, refreshed: 4, failed: 0 })
     expect(refreshDropbox.mock.calls.map(([token]) => token)).toEqual(['dropbox-refresh'])
     expect(refreshGoogle.mock.calls.map(([token]) => token).sort()).toEqual([
       'google-connection-refresh',
@@ -126,6 +131,7 @@ describe('Dropbox and Google Drive credential keep-alive', () => {
     expect(await credential(dropbox.profileId)).toBe('dropbox-refresh-next')
     expect(await credential(googleOauth.profileId)).toBe('google-oauth-refresh-next')
     expect(await credential(googleConnection.profileId)).toBe('google-connection-refresh-next')
+    expect(await credential(oneDrive.profileId)).toBe('onedrive-refresh-next')
     expect(await credential(abandoned.profileId)).toBe('abandoned-refresh')
     expect(await credential(fresh.profileId)).toBe('fresh-refresh')
     // Refreshing is not a Settings change.
@@ -143,7 +149,7 @@ describe('Dropbox and Google Drive credential keep-alive', () => {
       await refreshIdleProviderCredentials(
         db as unknown as D1Database,
         SECRET,
-        { dropbox: refreshDropbox, 'google-drive': refreshGoogle },
+        { dropbox: refreshDropbox, 'google-drive': refreshGoogle, onedrive: refreshOneDrive },
         { now: () => NOW },
       ),
     ).toEqual({ due: 0, refreshed: 0, failed: 0 })
