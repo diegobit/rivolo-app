@@ -1,6 +1,6 @@
 import { isValidDayId } from '../../src/lib/dates'
 
-// Proves, with the caller's own provider token, that it can open a daily
+// Proves, with the caller's own provider access, that it can open a daily
 // notebook folder and which file that folder holds for a day. Live updates use
 // the answer, never what the browser claims.
 export type DailyProvider = 'dropbox' | 'google-drive' | 'onedrive'
@@ -14,6 +14,9 @@ export type DailyNotebook = {
 
 // A request that can never succeed, so repeating it is pointless.
 export class RejectedEvent extends Error {}
+
+// Sends the request with the caller's provider token.
+export type AuthorizedFetch = (url: string, init?: RequestInit) => Promise<Response>
 
 type GraphItem = { id?: string; name?: string; eTag?: string; file?: object; folder?: object; parentReference?: { driveId?: string } }
 type DropboxEntry = { '.tag'?: string; id?: string; path_lower?: string; rev?: string; shared_folder_id?: string; sharing_info?: { shared_folder_id?: string } }
@@ -30,8 +33,8 @@ export const isReference = (value: unknown, provider: DailyProvider): value is s
   typeof value === 'string' && value.length <= 1024 && REFERENCE[provider].test(value)
 
 // Null for "not found", so a caller can tell a removed file from lost access.
-const read = async <T>(url: string, authorization: string, init: RequestInit = {}): Promise<T | null> => {
-  const response = await fetch(url, { ...init, headers: { Authorization: authorization, ...init.headers } })
+const read = async <T>(send: AuthorizedFetch, url: string, init?: RequestInit): Promise<T | null> => {
+  const response = await send(url, init)
   if (response.ok) return await response.json() as T
   if (response.status === 404) return null
   if (response.status === 409 && (await response.text()).includes('not_found')) return null
@@ -40,9 +43,9 @@ const read = async <T>(url: string, authorization: string, init: RequestInit = {
 const dayPath = (dayId: string) => `${dayId.slice(0, 4)}/${dayId.slice(5, 7)}/${dayId}.md`
 const notFound = () => new Response(null, { status: 404 })
 
-const openOneDrive = async (folder: string, authorization: string): Promise<DailyNotebook> => {
+const openOneDrive = async (folder: string, send: AuthorizedFetch): Promise<DailyNotebook> => {
   const item = (path: string) =>
-    read<GraphItem>(`https://graph.microsoft.com/v1.0${path}?$select=id,name,eTag,file,folder,parentReference`, authorization)
+    read<GraphItem>(send, `https://graph.microsoft.com/v1.0${path}?$select=id,name,eTag,file,folder,parentReference`)
   const address = ({ id, parentReference }: GraphItem) => {
     if (!id || !parentReference?.driveId) throw new Response(null, { status: 502 })
     return `/drives/${encodeURIComponent(parentReference.driveId)}/items/${encodeURIComponent(id)}`
@@ -63,8 +66,8 @@ const openOneDrive = async (folder: string, authorization: string): Promise<Dail
   }
 }
 
-const openDropbox = async (folder: string, authorization: string): Promise<DailyNotebook> => {
-  const entry = (path: string) => read<DropboxEntry>('https://api.dropboxapi.com/2/files/get_metadata', authorization, {
+const openDropbox = async (folder: string, send: AuthorizedFetch): Promise<DailyNotebook> => {
+  const entry = (path: string) => read<DropboxEntry>(send, 'https://api.dropboxapi.com/2/files/get_metadata', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path }),
   })
   const root = await entry(folder)
@@ -81,9 +84,9 @@ const openDropbox = async (folder: string, authorization: string): Promise<Daily
   }
 }
 
-const openGoogleDrive = async (folder: string, authorization: string): Promise<DailyNotebook> => {
+const openGoogleDrive = async (folder: string, send: AuthorizedFetch): Promise<DailyNotebook> => {
   const file = (id: string) => read<DriveFile>(
-    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}?fields=id,name,mimeType,parents,headRevisionId,trashed,appProperties`, authorization)
+    send, `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}?fields=id,name,mimeType,parents,headRevisionId,trashed,appProperties`)
   const root = await file(folder)
   if (!root || root.trashed) throw notFound()
   if (root.id !== folder || root.mimeType !== 'application/vnd.google-apps.folder' || !root.appProperties?.rivoloDailySource) throw new RejectedEvent()
@@ -100,8 +103,8 @@ const openGoogleDrive = async (folder: string, authorization: string): Promise<D
   }
 }
 
-export const openDailyNotebook = (provider: DailyProvider, folder: string, authorization: string) =>
-  (provider === 'onedrive' ? openOneDrive : provider === 'dropbox' ? openDropbox : openGoogleDrive)(folder, authorization)
+export const openDailyNotebook = (provider: DailyProvider, folder: string, send: AuthorizedFetch) =>
+  (provider === 'onedrive' ? openOneDrive : provider === 'dropbox' ? openDropbox : openGoogleDrive)(folder, send)
 
 export const isDayId = (value: unknown): value is string => typeof value === 'string' && isValidDayId(value)
 

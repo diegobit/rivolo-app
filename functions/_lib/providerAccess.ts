@@ -1,6 +1,7 @@
 import { hashSyncContent } from '../../src/lib/syncHash'
 const DROPBOX_API = 'https://api.dropboxapi.com/2'
 const GOOGLE_DRIVE_API = 'https://www.googleapis.com/drive/v3'
+const GRAPH_API = 'https://graph.microsoft.com/v1.0'
 const GOOGLE_FOLDER_MIME_TYPE = 'application/vnd.google-apps.folder'
 
 type DropboxAccount = {
@@ -54,7 +55,7 @@ export class ProviderAccessError extends Error {
 
 const providerResponse = async (
   response: Response,
-  provider: 'Dropbox' | 'Google Drive',
+  provider: 'Dropbox' | 'Google Drive' | 'OneDrive',
 ) => {
   if (response.status === 401 || response.status === 403) {
     throw new ProviderAccessError(
@@ -224,4 +225,61 @@ export const verifyGoogleDailyTarget = async (accessToken: string, folder: strin
     throw new ProviderAccessError(409, 'TARGET_UNAVAILABLE', 'The Google Drive daily folder is not ready for Agent access.')
   }
   return source ?? { fileId: folder, folderId: item.parents?.[0] ?? null, fileName: item.name }
+}
+
+export const fetchOneDriveAccount = async (accessToken: string) => {
+  const response = await fetch(`${GRAPH_API}/me?$select=id,displayName,mail,userPrincipalName`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  })
+  await providerResponse(response, 'OneDrive')
+  const user = (await response.json()) as {
+    id?: string
+    displayName?: string | null
+    mail?: string | null
+    userPrincipalName?: string | null
+  }
+  if (!user.id) {
+    throw new ProviderAccessError(
+      502,
+      'PROVIDER_IDENTITY_MISSING',
+      'Microsoft account identity could not be verified.',
+    )
+  }
+  const email = user.mail ?? user.userPrincipalName ?? null
+  return {
+    accountId: user.id,
+    // Personal accounts can report a principal name that is not an address.
+    email: email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null,
+    name: user.displayName ?? null,
+  }
+}
+
+// Agent access is bound to the exact folder the app verified. A shortcut or any
+// other address is refused instead of resolved. Returns Graph's own spelling.
+export const verifyOneDriveDailyTarget = async (accessToken: string, folder: string) => {
+  const response = await fetch(`${GRAPH_API}${folder}?$select=id,name,folder,parentReference,remoteItem`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  })
+  if (response.status === 403 || response.status === 404) {
+    throw new ProviderAccessError(
+      409,
+      'TARGET_UNAVAILABLE',
+      'This Microsoft account cannot open the OneDrive notebook folder.',
+    )
+  }
+  await providerResponse(response, 'OneDrive')
+  const item = (await response.json()) as {
+    id?: string
+    name?: string
+    folder?: object
+    remoteItem?: object
+    parentReference?: { driveId?: string }
+  }
+  const canonical = item.id && item.parentReference?.driveId
+    ? `/drives/${encodeURIComponent(item.parentReference.driveId)}/items/${encodeURIComponent(item.id)}`
+    : null
+  if (!item.folder || item.remoteItem || !item.name || !canonical || canonical.toLowerCase() !== folder.toLowerCase()) {
+    throw new ProviderAccessError(409, 'TARGET_UNAVAILABLE', 'The OneDrive notebook folder is not ready for Agent access.')
+  }
+  return { folder: canonical, folderName: item.name }
 }

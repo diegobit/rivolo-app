@@ -1,4 +1,4 @@
-import { moveAgentAccessToDailyNotebook } from '../lib/agentAccess'
+import { moveAgentAccessToDailyNotebook, type AgentAccessEnableTarget } from '../lib/agentAccess'
 import { fixedWorkspacesEnabled } from '../lib/deploymentPolicy'
 import { migrateActiveNotebookAndRefresh, runSyncTargetChange } from '../store/syncActions'
 import { useCallback, useEffect, useMemo, useReducer, useState } from 'react'
@@ -32,6 +32,7 @@ import {
 import {
   claimAgentAccessWorkspace,
   loadWorkspaceAgentCandidates,
+  oneDriveAgentAccessBlock,
   prepareWorkspaceDeleteAgentAccess,
   resolveLegacyProfileWorkspaceKey,
   storedAgentAccessWorkspaceMarker,
@@ -65,9 +66,9 @@ import { updateOneDriveTarget, useOneDriveStore } from '../store/useOneDriveStor
 import { useSyncStore } from '../store/useSyncStore'
 import { useShowAuthors } from '../components/timeline/useDayAttribution'
 import { useOneDriveWorkspaces } from '../store/useOneDriveWorkspaces'
-import { useOneDriveAvailable } from './settings/useOneDriveAvailable'
+import { useOneDriveAvailable, type OneDriveAvailability } from './settings/useOneDriveAvailable'
 import { DEFAULT_ONEDRIVE_PATH, validateOneDriveTarget } from '../lib/oneDriveGraph'
-import { SYNC_PROVIDER_IDS } from '../lib/syncState'
+import { SYNC_PROVIDER_IDS, type SyncProviderId } from '../lib/syncState'
 
 const formatSyncTime = (timestamp: number | null) => {
   if (!timestamp) return 'Never'
@@ -75,6 +76,22 @@ const formatSyncTime = (timestamp: number | null) => {
     dateStyle: 'medium',
     timeStyle: 'short',
   }).format(new Date(timestamp))
+}
+
+// What Agent access would be given for this notebook. Null until its cloud copy
+// is known.
+const agentAccessTarget = (view: NotebookSyncView, provider: SyncProviderId): AgentAccessEnableTarget | null => {
+  const { dropbox, googleDrive, oneDrive, activeProvider, status } = view
+  if (provider === 'onedrive') {
+    const { hasAuth, folderId, accountId } = oneDrive
+    return hasAuth && folderId && accountId ? { provider, folder: folderId, accountId } : null
+  }
+  const dailyFolderId = activeProvider === provider && status.daily ? status.notebookChannel ?? undefined : undefined
+  if (provider === 'dropbox') {
+    return dropbox.hasAuth ? { provider, path: dropbox.filePath || DEFAULT_DROPBOX_PATH, dailyFolderId } : null
+  }
+  const fileId = googleDrive.fileId ?? dailyFolderId
+  return googleDrive.connected && fileId ? { provider, fileId, dailyFolderId } : null
 }
 
 type SettingsTab = 'workspaces' | 'appearance' | 'assistant'
@@ -176,6 +193,7 @@ type NotebookSettingsProps = {
   workspaceCount: number
   resolvedLegacyWorkspaceKey: LegacyProfileWorkspaceResolution
   online: boolean
+  oneDriveAvailable: OneDriveAvailability
   agentAccess: ReturnType<typeof useAgentAccess>
   oauthPending: ReturnType<typeof useMcpOAuthPending>
   disableAgentAccess: () => Promise<void>
@@ -197,6 +215,7 @@ function LoadedNotebookSettings({
   workspaceCount,
   resolvedLegacyWorkspaceKey,
   online,
+  oneDriveAvailable,
   agentAccess,
   oauthPending,
   disableAgentAccess,
@@ -206,8 +225,7 @@ function LoadedNotebookSettings({
   const location = useLocation()
   const { dropbox, googleDrive, oneDrive, activeProvider, status: activeSyncStatus } = notebook
   // Kept for a notebook that already uses OneDrive, so it can be disconnected.
-  const oneDriveAvailable = useOneDriveAvailable(online)
-  const showOneDrive = oneDriveAvailable || oneDrive.hasAuth || activeProvider === 'onedrive'
+  const showOneDrive = oneDriveAvailable.signIn || oneDrive.hasAuth || activeProvider === 'onedrive'
   const workspaceRegistry = useWorkspaceStore((state) => state.registry)
   const [running, setRunning] = useState(false)
   // Only the shown notebook drives the Timeline's sync indicator and
@@ -393,7 +411,15 @@ function LoadedNotebookSettings({
         setSyncStatus(conflict)
         return
       }
-      await runSyncTargetChange(() => updateOneDriveTarget(settingsWorkspaceId, nextTarget))
+      if (
+        !(await runWithAgentSafety(
+          'change the sync target',
+          () => runSyncTargetChange(() => updateOneDriveTarget(settingsWorkspaceId, nextTarget)),
+          agentAccessBoundToSelectedProvider && selectedTargetDirty,
+        ))
+      ) {
+        return
+      }
       setOneDriveTargetDraft(null)
     } else {
       const nextFileName = googleFileName.trim() || DEFAULT_GOOGLE_DRIVE_FILE_NAME
@@ -530,19 +556,8 @@ function LoadedNotebookSettings({
         return
       }
     }
-    const dailyFolderId = activeSyncStatus.daily ? activeSyncStatus.notebookChannel ?? undefined : undefined
-    const googleFile = googleDrive.fileId ?? dailyFolderId
-    const enabled = selectedSyncProvider === 'dropbox'
-      ? await agentAccess.enable(
-          { provider: 'dropbox', path: savedDropboxPath, dailyFolderId },
-          settingsWorkspaceId,
-        )
-      : selectedSyncProvider === 'google-drive' && googleFile
-        ? await agentAccess.enable(
-            { provider: 'google-drive', fileId: googleFile, dailyFolderId },
-            settingsWorkspaceId,
-          )
-        : false
+    const target = agentAccessTarget(notebook, selectedSyncProvider)
+    const enabled = target !== null && await agentAccess.enable(target, settingsWorkspaceId)
     if (!enabled) {
       restoreOwner()
       return
@@ -611,11 +626,7 @@ function LoadedNotebookSettings({
             view: agentAccess.view,
             busy: agentAccess.busy,
             online,
-            targetReady:
-              selectedSyncProvider === 'onedrive' ? false
-                : selectedSyncProvider === 'dropbox'
-                ? Boolean(savedDropboxPath.trim())
-                : Boolean(googleDrive.fileId || activeSyncStatus.daily && activeSyncStatus.notebookChannel),
+            targetReady: agentAccessTarget(notebook, selectedSyncProvider) !== null,
             statusKnown: agentAccess.statusKnown,
             enabled: agentAccessEnabledHere,
             boundToProvider: agentAccessBoundToSelectedProvider,
@@ -724,11 +735,12 @@ function NotebookDataSettings({ workspaceId: settingsWorkspaceId, workspaceName,
   )
 }
 
-function AssistantAgentAccess({ workspaceId, workspaceKey, workspaceName, online, agentAccess, oauthPending }: {
+function AssistantAgentAccess({ workspaceId, workspaceKey, workspaceName, online, oneDriveAvailable, agentAccess, oauthPending }: {
   workspaceId: string
   workspaceKey: string | null
   workspaceName: string | null
   online: boolean
+  oneDriveAvailable: OneDriveAvailability
   agentAccess: ReturnType<typeof useAgentAccess>
   oauthPending: ReturnType<typeof useMcpOAuthPending>
 }) {
@@ -742,12 +754,10 @@ function AssistantAgentAccess({ workspaceId, workspaceKey, workspaceName, online
     )
   }
   const provider = view.activeProvider ?? 'dropbox'
-  const savedDropboxPath = view.dropbox.filePath || DEFAULT_DROPBOX_PATH
-  const connected = provider === 'dropbox' ? view.dropbox.hasAuth : view.googleDrive.connected
-  // Agents cannot open OneDrive notebooks yet.
-  const targetReady = provider !== 'onedrive' && connected && (provider === 'dropbox'
-    ? Boolean(savedDropboxPath.trim())
-    : Boolean(view.googleDrive.fileId || view.status.daily && view.status.notebookChannel))
+  const target = agentAccessTarget(view, provider)
+  const notReadyReason = provider === 'onedrive' && view.oneDrive.hasAuth
+    ? oneDriveAgentAccessBlock(view.oneDrive.accountId && view.oneDrive.folderId, oneDriveAvailable.agentAccess)
+    : null
 
   const handleEnable = async () => {
     setEnableError(null)
@@ -762,21 +772,7 @@ function AssistantAgentAccess({ workspaceId, workspaceKey, workspaceName, online
         return
       }
     }
-    const dailyFolderId = view.activeProvider === provider && view.status.daily
-      ? view.status.notebookChannel ?? undefined
-      : undefined
-    const googleFile = view.googleDrive.fileId ?? dailyFolderId
-    const enabled = provider === 'dropbox'
-      ? await agentAccess.enable(
-          { provider: 'dropbox', path: savedDropboxPath, dailyFolderId },
-          workspaceId,
-        )
-      : provider === 'google-drive' && googleFile
-        ? await agentAccess.enable(
-            { provider: 'google-drive', fileId: googleFile, dailyFolderId },
-            workspaceId,
-          )
-        : false
+    const enabled = target !== null && await agentAccess.enable(target, workspaceId)
     if (!enabled) {
       restoreOwner()
       return
@@ -808,7 +804,8 @@ function AssistantAgentAccess({ workspaceId, workspaceKey, workspaceName, online
           view={agentAccess.view}
           busy={agentAccess.busy}
           online={online}
-          targetReady={targetReady}
+          targetReady={target !== null && notReadyReason === null}
+          notReadyReason={notReadyReason}
           advanced
           onEnable={handleEnable}
           onDisable={handleDisable}
@@ -853,6 +850,7 @@ export default function Settings() {
   const [agentActionStatus, setAgentActionStatus] = useState<string | null>(null)
   const [notebookVersion, notebookChanged] = useReducer((version: number) => version + 1, 0)
   const onNotebookChanged = useCallback(() => notebookChanged(), [])
+  const oneDriveAvailable = useOneDriveAvailable(online)
   const agentAccess = useAgentAccess(online)
   const oauthPending = useMcpOAuthPending(online)
 
@@ -923,7 +921,7 @@ export default function Settings() {
   useEffect(() => {
     if (!workspacesReadyWithRegistry || !workspaceRegistry) return
     let cancelled = false
-    void loadWorkspaceAgentCandidates(workspaceRegistry)
+    void loadWorkspaceAgentCandidates(workspaceRegistry, oneDriveAvailable.agentAccess)
       .then((next) => {
         if (!cancelled) setWorkspaceCandidates(next)
       })
@@ -945,6 +943,7 @@ export default function Settings() {
     activeSyncStatus.daily,
     activeSyncStatus.notebookChannel,
     agentAccess.view,
+    oneDriveAvailable.agentAccess,
   ])
 
   const resolvedLegacyWorkspaceKey = useMemo<LegacyProfileWorkspaceResolution>(() => {
@@ -1163,6 +1162,7 @@ export default function Settings() {
             workspaceCount={workspaceCount}
             resolvedLegacyWorkspaceKey={resolvedLegacyWorkspaceKey}
             online={online}
+            oneDriveAvailable={oneDriveAvailable}
             agentAccess={agentAccess}
             oauthPending={oauthPending}
             disableAgentAccess={handleDisableAgentAccess}
@@ -1208,6 +1208,7 @@ export default function Settings() {
               }
               workspaceName={selectedWorkspace?.name ?? null}
               online={online}
+              oneDriveAvailable={oneDriveAvailable}
               agentAccess={agentAccess}
               oauthPending={oauthPending}
             />

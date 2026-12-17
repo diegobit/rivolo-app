@@ -115,7 +115,7 @@ const runTool = async (handler: () => MaybePromise<CallToolResult>) => {
   }
 }
 
-const resolveDayIdInTimeZone = (timeZone: string): ResolvedZonedDay => {
+export const resolveDayIdInTimeZone = (timeZone: string): ResolvedZonedDay => {
   const requestedTimeZone = timeZone.trim()
   if (!requestedTimeZone) {
     throw new Error('A valid IANA time zone is required.')

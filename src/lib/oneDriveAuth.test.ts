@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { del, set } from 'idb-keyval'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createOneDriveAuth, readOneDriveClientId } from './oneDriveAuth'
+import { createOneDriveAuth, readOneDriveConfig } from './oneDriveAuth'
 import type { OneDriveState } from './oneDriveState'
 
 const redirect = vi.hoisted(() => vi.fn())
@@ -48,11 +48,11 @@ afterEach(async () => {
 describe('OneDrive sign-in', () => {
   it('knows a deployment without a Microsoft app from one that cannot be reached', async () => {
     vi.stubGlobal('fetch', async () => new Response('<!doctype html><html></html>'))
-    expect(await readOneDriveClientId()).toBeNull()
+    expect(await readOneDriveConfig()).toBeNull()
     vi.stubGlobal('fetch', async () => Response.json({ code: 'NOT_CONFIGURED' }, { status: 503 }))
-    expect(await readOneDriveClientId()).toBeNull()
+    expect(await readOneDriveConfig()).toBeNull()
     vi.stubGlobal('fetch', async () => new Response(null, { status: 502 }))
-    await expect(readOneDriveClientId()).rejects.toThrow('could not be reached')
+    await expect(readOneDriveConfig()).rejects.toThrow('could not be reached')
   })
 
   it('refuses a missing, expired, altered or misdirected sign-in without using its code', async () => {

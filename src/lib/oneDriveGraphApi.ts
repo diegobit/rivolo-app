@@ -52,7 +52,7 @@ export class GraphError extends Error {
 }
 // The drive did not hold an upload back until the commit. It may have created
 // the file already, under the ID its reply names.
-class UndeferredUpload extends Error {
+export class UndeferredUpload extends Error {
   readonly created: boolean
   readonly itemId: string | undefined
   constructor(created: boolean, itemId?: string) {
@@ -91,18 +91,22 @@ export type OneDriveGraphOptions = {
   // Plain fetch for preauthenticated download and upload-session URLs, which
   // must never receive Graph credentials. Defaults to the global fetch.
   fetch?: Fetch
+  // Drives already checked, by account. A Worker shares them between requests,
+  // so each agent write does not repeat the disposable upload checks.
+  verifiedDrives?: VerifiedDrives
 }
+export type VerifiedDrives = { types: Map<string, string>; contentConditions: Set<string> }
+export const createVerifiedDrives = (): VerifiedDrives => ({ types: new Map(), contentConditions: new Set() })
 
-// Throttling and per-drive verification state belong to one instance, so each
-// account or Worker request keeps its own.
+// Throttling state belongs to one instance, so each account or Worker request
+// keeps its own.
 export const createOneDriveGraph = (options: OneDriveGraphOptions) => {
   const plainFetch: Fetch = options.fetch ?? ((input, init) => fetch(input, init))
   let retryAfterAt = 0
-  const driveTypes = new Map<string, string>()
-  const verifiedContentConditions = new Set<string>()
+  const { types: driveTypes, contentConditions: verifiedContentConditions } = options.verifiedDrives ?? createVerifiedDrives()
 
   const graphRequest = async (address: string, init: GraphRequestInit = {}, missing = false) => {
-    if (Date.now() < retryAfterAt) throw new Error('OneDrive is busy. Sync will retry automatically shortly.')
+    if (Date.now() < retryAfterAt) throw new GraphError('OneDrive is busy. Sync will retry automatically shortly.', 429)
     const url = address.startsWith(GRAPH + '/') ? address : GRAPH + address
     if (!url.startsWith(GRAPH + '/')) throw new Error('Invalid OneDrive Graph URL.')
     const response = await options.authorizedFetch(url, { cache: 'no-store', ...init })

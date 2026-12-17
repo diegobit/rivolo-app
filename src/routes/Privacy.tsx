@@ -64,6 +64,15 @@ export default function Privacy() {
             provider access token, which it does not store. It keeps the changed file&rsquo;s ID and latest revision to avoid
             repeats, and never receives note text or author names.
           </p>
+          <p>
+            <span className="font-semibold text-slate-700">E) Optional Agent access</span>
+            <br />
+            If you turn on Agent access for a workspace, Rivolo keeps an encrypted copy of that provider&rsquo;s sign-in,
+            your account name and email, and the notebook&rsquo;s location in a Cloudflare database. A Cloudflare service
+            uses them to read the notebook and add text to it when an agent you connected asks, so note text passes
+            through that service. In OneDrive, added lines show &ldquo;Agent&rdquo; with your account name. Turning Agent
+            access off deletes the stored sign-in. You can turn it off in Settings at any time.
+          </p>
         </div>
 
         <h2 className="mt-5 text-xs font-semibold uppercase tracking-wide text-slate-400">

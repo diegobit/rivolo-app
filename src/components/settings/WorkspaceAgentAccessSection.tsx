@@ -83,7 +83,7 @@ export default function WorkspaceAgentAccessSection({
 }: WorkspaceAgentAccessSectionProps) {
   const headingId = useId()
   const [copyStatus, setCopyStatus] = useState<string | null>(null)
-  const [overrides, setOverrides] = useState<Record<string, boolean>>({})
+  const [chosenKeys, setChosenKeys] = useState<string[]>([])
   const isConnectionView = view.state === 'enabled' && view.mode === 'connection'
 
   const activeMembersByKey = useMemo(() => {
@@ -131,8 +131,19 @@ export default function WorkspaceAgentAccessSection({
     Boolean(candidates) &&
     candidates!.length > 0 &&
     !candidates!.some((candidate) => candidate.ready)
+  // Only a person's own choice includes a workspace. A choice ends when access is
+  // enabled or the workspace stops being ready, so it never returns by itself.
+  const keptKeys =
+    view.state === 'enabled'
+      ? []
+      : candidates
+        ? chosenKeys.filter((key) =>
+            candidates.some((candidate) => candidate.ready && candidate.workspaceKey === key),
+          )
+        : chosenKeys
+  if (keptKeys.length !== chosenKeys.length) setChosenKeys(keptKeys)
   const selectedKeys = (candidates ?? [])
-    .filter((candidate) => candidate.ready && (overrides[candidate.workspaceKey] ?? true))
+    .filter((candidate) => keptKeys.includes(candidate.workspaceKey))
     .map((candidate) => candidate.workspaceKey)
   const enabledWorkspacesReady = enabledCandidates.every((candidate) => candidate.ready)
   const hasChangedTarget = enabledCandidates.some((candidate) => {
@@ -162,6 +173,9 @@ export default function WorkspaceAgentAccessSection({
   const canRetry = Boolean(
     setupFailure &&
       candidates &&
+      (!selectingInitialWorkspaces ||
+        (selectedKeys.length === setupFailure.requestedWorkspaceKeys.length &&
+          selectedKeys.every((key) => setupFailure.requestedWorkspaceKeys.includes(key)))) &&
       setupFailure.requestedWorkspaceKeys.every((workspaceKey) =>
         candidates.find((candidate) => candidate.workspaceKey === workspaceKey)?.ready,
       ) &&
@@ -404,10 +418,10 @@ export default function WorkspaceAgentAccessSection({
                         disabled={!candidate.ready || busy}
                         onChange={(event) => {
                           const checked = event.target.checked
-                          setOverrides((current) => ({
-                            ...current,
-                            [candidate.workspaceKey]: checked,
-                          }))
+                          setChosenKeys((current) => [
+                            ...current.filter((key) => key !== candidate.workspaceKey),
+                            ...(checked ? [candidate.workspaceKey] : []),
+                          ])
                         }}
                       />
                       {details}
@@ -486,7 +500,7 @@ export default function WorkspaceAgentAccessSection({
             </p>
           )}
           <div className="flex flex-wrap gap-2 pt-1">
-            {canRetry && (
+            {showSelectionControls && canRetry && (
               <button
                 type="button"
                 className={`${buttonSecondary} min-h-11`}

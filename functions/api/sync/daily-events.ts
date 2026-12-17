@@ -1,4 +1,5 @@
 import { isDailyProvider, isDayId, isReference, missingDayRevision, openDailyNotebook, RejectedEvent, roomName, type DailyProvider } from '../../_lib/dailyNotebook'
+import { publishToRoom, reachRoom, RelayUnreachable } from '../../_lib/dailyRelay'
 import { dropboxAllowedOrigins, type DropboxOAuthEnv } from '../../_lib/dropboxOAuth'
 import { googleAllowedOrigins, type GoogleOAuthEnv } from '../../_lib/googleOAuth'
 import { oneDriveAllowedOrigins, type OneDriveOAuthEnv } from '../../_lib/oneDriveOAuth'
@@ -22,17 +23,9 @@ const encryptionKey = (env: Env, provider: DailyProvider) =>
 // Named apart from the sign-in cookies, so neither can stand in for the other.
 const ticketKey = (env: Env, provider: DailyProvider) => `rivolo-daily-events-v1:${provider}:${encryptionKey(env, provider)}`
 
-class RelayUnreachable extends Error {}
 const unreachable = () => jsonResponse({ code: 'relay_unreachable' }, 503)
 const unavailable = () => jsonResponse({ code: 'relay_unavailable' }, 503)
 const rejected = (status: 400 | 403) => jsonResponse({ code: 'event_rejected' }, status)
-
-const reachRoom = async (rooms: DurableObjectNamespace, room: string, path: string, init?: RequestInit) => {
-  let response: Response | null = null
-  try { response = await rooms.get(rooms.idFromName(room)).fetch(`https://room${path}`, init) } catch { /* Reported below. */ }
-  if (!response || response.status >= 500) throw new RelayUnreachable()
-  return response
-}
 
 export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const body = await request.json().catch(() => null) as Body | null
@@ -46,10 +39,11 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   if (!authorization?.startsWith('Bearer ') || authorization.length > 16_384) return jsonResponse({ message: 'Provider authorization required.' }, 401)
 
   try {
-    const notebook = await openDailyNotebook(provider, folder, authorization)
+    const notebook = await openDailyNotebook(provider, folder, (url, init) =>
+      fetch(url, { ...init, headers: { Authorization: authorization, ...init?.headers } }))
     const room = await roomName(provider, notebook)
     const publish = async (event: object) => {
-      await reachRoom(rooms, room, '/publish', { method: 'POST', body: JSON.stringify(event) })
+      await publishToRoom(rooms, room, event)
       return new Response(null, { status: 204 })
     }
     if (action === 'subscribe') {

@@ -12,7 +12,7 @@ export type LiveProvider = 'onedrive' | 'dropbox' | 'google-drive'
 
 // One cloud notebook shared by several browsers, with live updates. Browsers
 // reach it through routed provider requests, and the relay over local HTTP.
-export async function createLiveCloud(provider: LiveProvider) {
+export async function createLiveCloud(provider: LiveProvider, { agents = false } = {}) {
   const graph = createGraphServer()
   const files = createDailyCloud(provider === 'google-drive' ? 'google-drive' : 'dropbox')
   const accounts: Fetch = async (url, init) => {
@@ -29,15 +29,22 @@ export async function createLiveCloud(provider: LiveProvider) {
     const chunks: Buffer[] = []
     for await (const chunk of request) chunks.push(chunk as Buffer)
     const method = request.headers['x-cloud-method'] as string
-    const answer = await fetch(request.headers['x-cloud-url'] as string, {
-      method, headers: { Authorization: request.headers.authorization ?? '' },
-      ...(method === 'GET' ? {} : { body: Buffer.concat(chunks).toString('utf8') }),
+    const url = request.headers['x-cloud-url'] as string
+    const body = Buffer.concat(chunks)
+    const headers = new Headers()
+    for (const name of ['authorization', 'if-match', 'if-none-match'] as const) {
+      const value = request.headers[name]
+      if (value) headers.set(name, value)
+    }
+    const answer = await fetch(url, {
+      method, headers,
+      ...(body.length ? { body: url.startsWith('https://upload.test/') ? new Uint8Array(body) : body.toString('utf8') } : {}),
     })
     response.writeHead(answer.status, { 'Content-Type': answer.headers.get('Content-Type') ?? 'text/plain' })
     response.end(Buffer.from(await answer.arrayBuffer()))
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const fixture = `cloud=http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  const fixture = `cloud=http://127.0.0.1:${(server.address() as AddressInfo).port}${agents ? '&agents' : ''}`
 
   const connect = async (page: Page) => {
     if (provider === 'onedrive') {
@@ -70,6 +77,8 @@ export async function createLiveCloud(provider: LiveProvider) {
 
   return {
     connect,
+    graph,
+    fixture,
     // Lost relay: every connection drops and nothing can be announced.
     setRelay: async (page: Page, up: boolean) => {
       expect((await page.request.post(`/__fixtures/live?${up ? 'up' : 'down'}`)).ok()).toBe(true)

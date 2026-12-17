@@ -29,7 +29,7 @@ const searchFilterSchema = z.enum(['open-todos', 'tags', 'mentions', 'headings']
 export type WorkspaceReadDescriptor = {
   workspace: string
   label: string
-  provider: 'dropbox' | 'google-drive'
+  provider: 'dropbox' | 'google-drive' | 'onedrive'
   daily: boolean
 }
 

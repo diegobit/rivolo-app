@@ -9,10 +9,13 @@ import {
   type McpAgentAccessEnv,
 } from '../../../_lib/mcpAgentAccess'
 import { McpSetupError } from '../../../_lib/mcpConnections'
+import { oneDriveAgentAccessEnabled, type OneDriveOAuthEnv } from '../../../_lib/oneDriveOAuth'
 import { ProviderProfileValidationError } from '../../../_lib/providerProfiles'
 import { jsonResponse, validateMutationRequest } from '../../../_lib/tokenCookie'
 
-export const onRequestPost: PagesFunction<McpAgentAccessEnv> = async ({
+type Env = McpAgentAccessEnv & Pick<OneDriveOAuthEnv, 'ONEDRIVE_AGENT_ACCESS'>
+
+export const onRequestPost: PagesFunction<Env> = async ({
   request,
   env,
 }) => {
@@ -45,6 +48,7 @@ export const onRequestPost: PagesFunction<McpAgentAccessEnv> = async ({
       browserToken: setupCookie.browserToken,
       existingConnectionId,
       existingProfileId,
+      allowOneDrive: oneDriveAgentAccessEnabled(env),
     })
     return jsonResponse(
       {

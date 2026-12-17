@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomBytes, webcrypto } from 'node:crypto'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -20,19 +20,34 @@ const token = `rvl_${randomBytes(32).toString('base64url')}`
 const combinedToken = `rvl_${randomBytes(32).toString('base64url')}`
 let server
 
-const runD1 = (...args) => {
-  const result = spawnSync(process.execPath, [wrangler, 'd1', ...args, '--local', '--config', 'wrangler.mcp.toml', '--persist-to', persistence], { cwd, encoding: 'utf8' })
+const runD1With = (config, ...args) => {
+  const result = spawnSync(process.execPath, [wrangler, 'd1', ...args, '--local', '--config', config, '--persist-to', persistence], { cwd, encoding: 'utf8' })
   assert.equal(result.status, 0, result.stderr || result.stdout)
   return result.stdout
 }
+const runD1 = (...args) => runD1With('wrangler.mcp.toml', ...args)
+const query = (sql) => JSON.parse(runD1('execute', 'MCP_DB', '--json', '--command', sql))[0].results
 const sqlFile = async (name, sql) => {
   const path = join(persistence, name)
   await writeFile(path, sql)
   runD1('execute', 'MCP_DB', '--file', path)
 }
 
+// Migrates the database as it was before OneDrive, for rows to be upgraded.
+const migrateTo = async (last) => {
+  const migrations = join(persistence, 'earlier-migrations')
+  await mkdir(migrations)
+  for (const name of (await readdir(join(cwd, 'migrations'))).filter((name) => name.endsWith('.sql') && name.slice(0, 4) <= last)) {
+    await copyFile(join(cwd, 'migrations', name), join(migrations, name))
+  }
+  const config = join(persistence, 'wrangler.earlier.toml')
+  const databaseId = (await readFile(join(cwd, 'wrangler.mcp.toml'), 'utf8')).match(/database_id = "([^"]+)"/)[1]
+  await writeFile(config, `name = "earlier"\ncompatibility_date = "2026-06-21"\n[[d1_databases]]\nbinding = "MCP_DB"\ndatabase_name = "rivolo-mcp"\ndatabase_id = "${databaseId}"\nmigrations_dir = "earlier-migrations"\n`)
+  runD1With(config, 'migrations', 'apply', 'MCP_DB')
+}
+
 try {
-  runD1('migrations', 'apply', 'MCP_DB')
+  await migrateTo('0006')
   const encoder = new TextEncoder()
   const key = await webcrypto.subtle.importKey('raw', await webcrypto.subtle.digest('SHA-256', encoder.encode(encryptionSecret)), 'AES-GCM', false, ['encrypt'])
   const iv = randomBytes(12)
@@ -56,6 +71,24 @@ try {
     VALUES
       ('22222222-2222-4222-8222-222222222222', '${profileId}', NULL, 'Runtime fixture', '${hash}', '${token.slice(0, 12)}', 'notes:read notes:write', '2026-01-01'),
       ('66666666-6666-4666-8666-666666666666', NULL, '${connectionId}', 'Combined fixture', '${combinedHash}', '${combinedToken.slice(0, 12)}', 'notes:read notes:write', '2026-01-01');
+  `)
+
+  // D1 enforces foreign keys while it migrates, unlike plain SQLite, so the
+  // rebuild in 0007 must keep every connection, member and token here too.
+  const rows = () => ['mcp_provider_profiles', 'mcp_connections', 'mcp_connection_members', 'mcp_personal_tokens']
+    .map((table) => query(`SELECT * FROM ${table} ORDER BY 1, 2`).map(({ onedrive_folder_name: _added, ...row }) => row))
+  const before = rows()
+  assert.deepEqual(before.map(({ length }) => length), [3, 1, 2, 2])
+  runD1('migrations', 'apply', 'MCP_DB')
+  assert.deepEqual(rows(), before)
+  assert.deepEqual(query('PRAGMA foreign_key_check'), [])
+  const oneDriveToken = `rvl_${randomBytes(32).toString('base64url')}`
+  const oneDriveHash = Buffer.from(await webcrypto.subtle.digest('SHA-256', encoder.encode(oneDriveToken))).toString('hex')
+  await sqlFile('onedrive.sql', `
+    INSERT INTO mcp_provider_profiles (profile_id, provider, provider_account_id, target_key, onedrive_folder_name, daily_folder_id, time_zone, encrypted_refresh_token, created_at, updated_at)
+    VALUES ('77777777-7777-4777-8777-777777777777', 'onedrive', 'runtime-fixture-account', '/drives/b!d/items/folder', 'Rivolo', '/drives/b!D/items/folder', 'UTC', '${credential}', '2026-01-01', '2026-01-01');
+    INSERT INTO mcp_personal_tokens (token_id, profile_id, name, token_hash, token_prefix, scopes, created_at)
+    VALUES ('88888888-8888-4888-8888-888888888888', '77777777-7777-4777-8777-777777777777', 'OneDrive fixture', '${oneDriveHash}', '${oneDriveToken.slice(0, 12)}', 'notes:read notes:write', '2026-01-01');
   `)
 
   server = spawn(process.execPath, [wrangler, 'dev', '--local', '--config', 'wrangler.mcp.toml', '--persist-to', persistence, '--port', '0', '--var', `MCP_PROVIDER_TOKEN_ENCRYPTION_KEY:${encryptionSecret}`, '--var', 'GOOGLE_CLIENT_SECRET:isolated-runtime-fixture'], { cwd, stdio: ['ignore', 'pipe', 'pipe'] })
@@ -96,6 +129,13 @@ try {
   assert(names.includes('list_days') && names.includes('add_to_day') && names.includes('add_to_today'))
   assert.equal((await fetch(`${origin}/mcp`, { headers: { Accept: 'text/event-stream', Authorization: `Bearer ${token}` } })).status, 405)
 
+  // A Worker without OneDrive credentials keeps serving the other notebooks and
+  // says so for this one, before contacting Microsoft.
+  assert.equal((await call('tools/list', oneDriveToken)).status, 200)
+  const closed = (await (await call('tools/call', oneDriveToken, { name: 'get_day', arguments: { day_id: '2026-10-05' } })).json()).result
+  assert.equal(closed.isError, true)
+  assert.match(closed.content[0].text, /OneDrive Agent access is temporarily unavailable/)
+
   await sqlFile('revoke.sql', `UPDATE mcp_provider_profiles SET encrypted_refresh_token = '', revoked_at = '2026-10-11' WHERE profile_id = '${profileId}';`)
   assert.equal((await call('tools/list')).status, 401)
   await sqlFile('reenable.sql', `UPDATE mcp_provider_profiles SET encrypted_refresh_token = '${credential}', revoked_at = NULL WHERE profile_id = '${profileId}';`)
@@ -131,7 +171,7 @@ try {
   await sqlFile('reenable-work.sql', `UPDATE mcp_provider_profiles SET encrypted_refresh_token = '${credential}', revoked_at = NULL WHERE profile_id = '${workProfileId}';`)
   const afterWorkReenable = JSON.parse((await (await call('tools/call', combinedToken, { name: 'list_workspaces', arguments: {} })).json()).result.content[0].text)
   assert.deepEqual(afterWorkReenable.workspaces.map(w => w.workspace), ['personal'], 're-enabling Work must not revive Work on an old connection')
-  console.log('MCP local runtime: migrations, metadata, legacy + customizable-workspace initialize/list/workspaces, auth, GET 405, and revocation isolation passed.')
+  console.log('MCP local runtime: migrations, upgrade with existing connections, OneDrive without credentials, metadata, legacy + customizable-workspace initialize/list/workspaces, auth, GET 405, and revocation isolation passed.')
 } finally {
   if (server && server.exitCode === null) {
     const exited = new Promise(resolve => server.once('exit', resolve))

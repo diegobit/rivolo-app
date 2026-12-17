@@ -61,6 +61,22 @@ describe('Agent access API', () => {
     })
   })
 
+  // The server refuses a OneDrive request that does not name the account.
+  it('names the workspace account when enabling OneDrive, alone or in a setup', async () => {
+    const fetchMock = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(async () => Response.json({}))
+    vi.stubGlobal('fetch', fetchMock)
+    const target = { provider: 'onedrive', folder: '/drives/a/items/b', accountId: 'ms-1' } as const
+    await enableAgentAccess(target, 'UTC')
+    await stageAgentAccessWorkspace({
+      transactionId: 'tx', workspaceId: 'studio-id', target, timeZone: 'UTC',
+      workspace: { workspaceKey: 'studio', workspaceLabel: 'Studio', displayOrder: 1 },
+    })
+    expect(fetchMock.mock.calls.map(([url, init]) => [url, JSON.parse(String(init.body))])).toEqual([
+      ['/api/onedrive/mcp-enable', { timeZone: 'UTC', accountId: 'ms-1', target: { folder: '/drives/a/items/b' } }],
+      ['/api/onedrive/mcp-enable', expect.objectContaining({ accountId: 'ms-1', setupTransactionId: 'tx', workspaceKey: 'studio' })],
+    ])
+  })
+
   it('surfaces the server error message', async () => {
     vi.stubGlobal(
       'fetch',
