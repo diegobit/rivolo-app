@@ -6,6 +6,7 @@ import WorkspaceUnavailable from './routes/WorkspaceUnavailable.tsx'
 import { useWorkspaceStore } from './lib/workspaceRuntime'
 
 const DropboxCallback = lazy(() => import('./routes/DropboxCallback.tsx'))
+const OneDriveCallback = lazy(() => import('./routes/OneDriveCallback.tsx'))
 const Privacy = lazy(() => import('./routes/Privacy.tsx'))
 const Settings = lazy(() => import('./routes/Settings.tsx'))
 
@@ -32,6 +33,10 @@ export default function App() {
         <Route
           path="/auth/dropbox/callback"
           element={<Suspense fallback={null}><DropboxCallback /></Suspense>}
+        />
+        <Route
+          path="/auth/onedrive/callback"
+          element={<Suspense fallback={null}><OneDriveCallback /></Suspense>}
         />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>

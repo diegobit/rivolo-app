@@ -8,6 +8,10 @@ import { wrapSelectionOnDelimiter } from '../../lib/editor/wrapSelection'
 import { editorHighlights } from '../../lib/editorHighlights'
 import type { Day } from '../../lib/dayRepository'
 import { hashtagCompletion } from '../../lib/editor/hashtagCompletion'
+import { blameGutter, type BlameGroup } from '../../lib/editor/blameGutter'
+import { useSyncStore } from '../../store/useSyncStore'
+import { DayBlameDetails } from './DayBlame'
+import { useDayAttribution, useShowAuthors } from './useDayAttribution'
 
 type DayEditorCardProps = {
   day: Day
@@ -247,6 +251,27 @@ const DayEditorCard = memo(({
   registerEditor,
   registerDayRef,
 }: DayEditorCardProps) => {
+  const recordsAuthors = useSyncStore((state) => state.activeProvider === 'onedrive')
+  const showAuthors = useShowAuthors() && recordsAuthors
+  const { attribution, loading: authorsLoading, failed: authorsFailed } =
+    useDayAttribution(day.dayId, day.contentMd, day.updatedAt, showAuthors && shouldMountEditor)
+  const [authorDetails, setAuthorDetails] = useState<{ group: BlameGroup; anchor: HTMLElement; left: number; top: number; content: string } | null>(null)
+  const openAuthorDetails = useCallback((group: BlameGroup, anchor: HTMLElement) => {
+    const editor = anchor.closest<HTMLElement>('.cm-editor')
+    const view = editor && EditorView.findFromDOM(editor)
+    const card = anchor.closest('.day-editor-card')?.getBoundingClientRect()
+    if (!view || !card) return
+    const content = view.state.doc.toString()
+    const rect = anchor.getBoundingClientRect()
+    setAuthorDetails((current) => current?.group.start === group.start && current.content === content ? null : {
+      group, anchor, content, left: Math.max(8, Math.min(rect.left - card.left, card.width - 232)), top: rect.bottom - card.top + 4,
+    })
+  }, [])
+  const closeAuthorDetails = useCallback(() => setAuthorDetails(null), [])
+  const authorsExtension = useMemo(
+    () => showAuthors ? blameGutter(day.dayId, attribution, openAuthorDetails) : [],
+    [showAuthors, day.dayId, attribution, openAuthorDetails],
+  )
   const containerRef = useRef<HTMLDivElement | null>(null)
   const searchHighlight = useMemo(() => createHighlightPlugin(searchQuery), [searchQuery])
   const hashtagSuggestions = useMemo(() => hashtagCompletion(day.dayId), [day.dayId])
@@ -325,6 +350,7 @@ const DayEditorCard = memo(({
       todoKeymap,
       todoPointerHandler,
       hashtagSuggestions,
+      authorsExtension,
       ...editorHighlights,
     ]
     if (searchHighlight) {
@@ -335,6 +361,7 @@ const DayEditorCard = memo(({
     }
     return extensions
   }, [
+    authorsExtension,
     clearActiveLine,
     editorTheme,
     hashtagSuggestions,
@@ -357,7 +384,7 @@ const DayEditorCard = memo(({
     <div
       ref={handleContainerRef}
       data-scroll-target={isToday ? 'today' : undefined}
-      className={`day-editor-card scroll-anchor group rounded-[4px] border p-4 transition max-sm:rounded-none max-sm:border-x-0 ${
+      className={`day-editor-card relative scroll-anchor group rounded-[4px] border p-4 transition max-sm:rounded-none max-sm:border-x-0 ${
         heroReveal ? 'hero-reveal' : ''
       } ${
         isFuture
@@ -385,7 +412,12 @@ const DayEditorCard = memo(({
           {dateError}
         </div>
       )}
-      <div className="mt-3 overflow-hidden rounded-xl">
+      {showAuthors && authorsLoading && <span role="status" className="sr-only">Loading authors…</span>}
+      {showAuthors && authorsFailed && <p role="alert" className="mt-2 text-xs text-slate-500">Could not load line authors.</p>}
+      {showAuthors && authorDetails?.content === day.contentMd && (
+        <DayBlameDetails {...authorDetails} onClose={closeAuthorDetails} />
+      )}
+      <div className={`mt-3 overflow-hidden ${showAuthors ? '' : 'rounded-xl'}`}>
         {shouldMountEditor ? (
           <CodeMirror
             value={day.contentMd}
@@ -400,7 +432,7 @@ const DayEditorCard = memo(({
           />
         ) : (
           <button
-            className="block min-h-[34px] w-full cursor-text rounded-xl border border-slate-100 bg-white px-2 py-1 text-left text-[0.98rem] leading-6 text-[var(--theme-editor-text)] transition hover:border-slate-200"
+            className={`block min-h-[34px] w-full cursor-text rounded-xl border border-slate-100 bg-white px-2 py-1 text-left text-[0.98rem] leading-6 text-[var(--theme-editor-text)] transition hover:border-slate-200 ${showAuthors ? 'pl-[42px]' : ''}`}
             type="button"
             aria-label={`Edit note for ${day.dayId}`}
             onClick={() => onRequestEditorMount(day.dayId, 'end')}

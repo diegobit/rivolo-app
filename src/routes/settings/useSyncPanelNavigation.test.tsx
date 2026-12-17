@@ -34,7 +34,7 @@ describe('sync notification navigation', () => {
 
   it('ignores unsupported providers and keeps the default provider', () => {
     const { result } = renderHook(() => useSyncPanelNavigation(null, true), {
-      wrapper: ({ children }) => <MemoryRouter initialEntries={['/settings?syncProvider=onedrive#settings-sync']}>{children}</MemoryRouter>,
+      wrapper: ({ children }) => <MemoryRouter initialEntries={['/settings?syncProvider=box#settings-sync']}>{children}</MemoryRouter>,
     })
     expect(result.current.provider).toBe('dropbox')
     expect(result.current.openRequest).toBe(1)

@@ -15,6 +15,17 @@ import { createHashtagRepository } from './hashtagRepository'
 import * as legacyHashtags from './hashtagRepository'
 import { createLlmContext } from './llmContext'
 import * as legacyLlmContext from './llmContext'
+import { createOneDrive } from './oneDrive'
+import * as legacyOneDrive from './oneDrive'
+import { createOneDriveAuth, getPendingOneDriveAuthWorkspaceId } from './oneDriveAuth'
+import * as legacyOneDriveAuth from './oneDriveAuth'
+import { createOneDriveDailySync } from './oneDriveDailySync'
+import { createOneDriveFolder, setOneDrivePeers } from './oneDriveFolder'
+import * as legacyOneDriveFolder from './oneDriveFolder'
+import { createOneDriveGraphClient } from './oneDriveGraph'
+import * as legacyOneDriveGraph from './oneDriveGraph'
+import { createOneDriveState, type FolderAncestry } from './oneDriveState'
+import * as legacyOneDriveState from './oneDriveState'
 import { createSync } from './sync'
 import * as legacySync from './sync'
 import { createSyncDirty } from './syncDirty'
@@ -22,6 +33,7 @@ import * as legacySyncDirty from './syncDirty'
 import { createSyncState, type SyncProviderId } from './syncState'
 import * as legacySyncState from './syncState'
 import { LEGACY_WORKSPACE_ID } from './workspaceIds'
+import { loadWorkspaceRegistry } from './workspaceRegistry'
 import { disposeWorkspaceSyncStorage, getWorkspaceSyncStorage } from './workspaceSyncStorage'
 
 // Builds the provider stack over one workspace's own database. Provider state,
@@ -56,11 +68,21 @@ const bindWorkspaceProviders = (workspaceId: string) => {
     cloudStorage,
     workspaceId,
   })
+  const oneDriveState = createOneDriveState({ ...settings, flushDatabaseSave: database.flushDatabaseSave })
+  const oneDriveAuth = createOneDriveAuth(oneDriveState, workspaceId)
+  const oneDriveGraph = createOneDriveGraphClient({ ...oneDriveAuth, ...oneDriveState })
+  const oneDriveFolder = createOneDriveFolder({ workspaceId, graph: oneDriveGraph, ...oneDriveState })
+  const oneDrive = createOneDrive({
+    ...oneDriveAuth, ...oneDriveState, ...state,
+    ...oneDriveFolder,
+    ...createOneDriveDailySync({ workspaceId, graph: oneDriveGraph, ...oneDriveState, ...oneDriveFolder, storage: dailySyncStorage }),
+  })
   const sync = createSync({
     ...syncState,
     providers: {
       dropbox: dropbox.dropboxProvider,
       'google-drive': googleDrive.googleDriveProvider,
+      onedrive: oneDrive.oneDriveProvider,
     },
   })
   return {
@@ -73,6 +95,11 @@ const bindWorkspaceProviders = (workspaceId: string) => {
     googleDrive,
     googleDriveState,
     googleDriveAuth,
+    oneDrive,
+    oneDriveState,
+    oneDriveAuth,
+    oneDriveGraph,
+    oneDriveFolder,
     hashtags: createHashtagRepository(database),
     llmContext: createLlmContext(days),
   }
@@ -92,6 +119,11 @@ const legacyProviders: WorkspaceProviders = {
   googleDrive: legacyGoogleDrive,
   googleDriveState: legacyGoogleDriveState,
   googleDriveAuth: legacyGoogleDriveAuth,
+  oneDrive: legacyOneDrive,
+  oneDriveState: legacyOneDriveState,
+  oneDriveAuth: legacyOneDriveAuth,
+  oneDriveGraph: legacyOneDriveGraph,
+  oneDriveFolder: legacyOneDriveFolder,
   hashtags: legacyHashtags,
   llmContext: legacyLlmContext,
 }
@@ -107,10 +139,29 @@ export const getWorkspaceProviders = (workspaceId: string): WorkspaceProviders =
   return providers
 }
 
+setOneDrivePeers(async (workspaceId) => {
+  const peers = []
+  for (const { id } of (await loadWorkspaceRegistry()).workspaces) {
+    if (id === workspaceId) continue
+    const { oneDriveGraph, oneDriveState, sync } = getWorkspaceProviders(id)
+    if (await sync.getActiveProviderId() !== 'onedrive') continue
+    const { connected, folderId, accountId } = await oneDriveState.getOneDriveState()
+    if (!folderId) continue
+    peers.push({
+      folder: folderId,
+      account: accountId,
+      getItem: connected ? oneDriveGraph.getItem : null,
+      saveAncestors: (ancestry: FolderAncestry) => oneDriveState.saveOneDriveAncestors(folderId, ancestry),
+    })
+  }
+  return peers
+})
+
 // The workspace whose sign-in redirect is returning to this tab. Google Drive
 // signs in through a popup that completes inside the calling workspace.
 export const getPendingAuthWorkspaceId = (provider: SyncProviderId) =>
-  provider === 'dropbox' ? getPendingDropboxAuthWorkspaceId() : LEGACY_WORKSPACE_ID
+  provider === 'dropbox' ? getPendingDropboxAuthWorkspaceId()
+    : provider === 'onedrive' ? getPendingOneDriveAuthWorkspaceId() : LEGACY_WORKSPACE_ID
 
 export const disposeWorkspaceProviders = async (workspaceId: string) => {
   workspaces.delete(workspaceId)

@@ -17,11 +17,16 @@ export type DailyState = {
   dayId: string; item: string | null; eTag: string | null; baseline: string | null
   uploadedHash: string | null; localRevision: number; deleted: boolean
   error?: string | null
+  // The person chose this device's copy, but its upload is not confirmed. The
+  // ordinary sync keeps both copies until the choice is made again.
+  keepDevice?: true
   deleteUncertain?: true | { ref: string; revision: string }
   // Written before an upload: the hash sent and the local document it was
   // merged from. If the reply is lost, the next pass recognises its own upload.
   pending?: { hash: string; base: string; remoteRevision?: string; remoteRef?: string; createRef?: string; applied?: { uploaded: string; previous: string; submitted: string } } | null
 }
+export const freshDailyState = (dayId: string): DailyState =>
+  ({ dayId, item: null, eTag: null, baseline: null, uploadedHash: null, localRevision: 0, deleted: false })
 export type DayChange = { dayId: string; revision: number; deleted: boolean }
 export const targetKey = (target: NotebookTarget) => JSON.stringify([target.provider, target.account, target.folder])
 export const writeDailyStateInDatabase = (db: RivoloDatabase, target: NotebookTarget, state: DailyState) => {
@@ -97,6 +102,16 @@ export const createDailySyncState = (
     }, { shouldMarkChanged: (result) => result === null })
     if (rejected) throw rejected.error
   }
+  const markKeepDevice = async (target: NotebookTarget, assertTargetInDatabase: TargetGuard, dayIds: string[]) => {
+    const states = new Map((await listDailyStates(target)).map((state) => [state.dayId, state]))
+    await runAtomicDatabaseMutation((db) => {
+      assertTargetInDatabase(db, target)
+      for (const dayId of dayIds) {
+        writeDailyStateInDatabase(db, target, { ...states.get(dayId) ?? freshDailyState(dayId), keepDevice: true })
+      }
+    })
+    await persistDailyCheckpoint()
+  }
   const listDailyErrors = async (target: NotebookTarget) =>
     (await queryAll<{ error: string }>('SELECT error FROM onedrive_daily_state WHERE target = ? AND error IS NOT NULL', [targetKey(target)])).map((row) => row.error)
   const listDirtyDays = async (target: NotebookTarget): Promise<DayChange[]> => {
@@ -150,6 +165,7 @@ export const createDailySyncState = (
     listDailyStateIds,
     listDailyStates,
     writeDailyState,
+    markKeepDevice,
     listDailyErrors,
     listDirtyDays,
     getNotebookProgress,
@@ -166,6 +182,7 @@ export const {
   listDailyStateIds,
   listDailyStates,
   writeDailyState,
+  markKeepDevice,
   listDailyErrors,
   listDirtyDays,
   getNotebookProgress,

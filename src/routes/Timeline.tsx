@@ -805,9 +805,6 @@ export default function Timeline() {
           minHeight: '30px',
           padding: '0',
         },
-        '.cm-gutters': {
-          display: 'none',
-        },
         '.cm-cursor, .cm-dropCursor': {
           borderLeft: '2px solid var(--theme-accent)',
           borderRadius: '2px',
@@ -1419,13 +1416,23 @@ export default function Timeline() {
         if (timelineUnmounted.current) return
       }
       if (position) {
-        requestAnimationFrame(() => requestAnimationFrame(() => {
+        // Editors mount a few frames after their days load. Until then the page
+        // can be too short to reach the position, so retry while it is cut off.
+        let expectedY = scrollYAtRestore
+        let attempts = 0
+        const restore = () => {
           // A person who already scrolled keeps their position.
-          if (timelineUnmounted.current || window.scrollY !== scrollYAtRestore) return
+          if (timelineUnmounted.current || window.scrollY !== expectedY) return
           const node = dayRefs.current.get(dayId)
-          if (node) window.scrollBy(0, node.getBoundingClientRect().top - position.offset)
-          else window.scrollTo(0, position.y)
-        }))
+          const distance = () => node
+            ? node.getBoundingClientRect().top - position.offset
+            : position.y - window.scrollY
+          window.scrollBy(0, distance())
+          expectedY = window.scrollY
+          attempts += 1
+          if (Math.abs(distance()) > 1 && attempts < 30) requestAnimationFrame(restore)
+        }
+        requestAnimationFrame(() => requestAnimationFrame(restore))
         return
       }
       pinDayForEditorMount(dayId, 'citation')

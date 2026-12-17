@@ -15,7 +15,7 @@ const fixtures = new Map()
 const ssr = await createServer({ server: { middlewareMode: true, hmr: false }, appType: 'custom' })
 const { SqliteD1, closeTestDatabases } = await ssr.ssrLoadModule('/src/test/helpers/d1.ts')
 const key = randomBytes(32).toString('base64')
-const envFor = db => ({
+const envFor = (db, withOneDrive) => ({
   MCP_DB: db,
   DROPBOX_CLIENT_ID: 'browser-fixture-client',
   DROPBOX_TOKEN_ENCRYPTION_KEY: key,
@@ -29,7 +29,15 @@ const envFor = db => ({
   DROPBOX_ALLOWED_ORIGINS: origin,
   MCP_OAUTH_ISSUER_URL: `${origin}/api/mcp/oauth`,
   MCP_RESOURCE_URL: `${origin}/mcp`,
+  // Off unless a journey asks for it, like a deployment without a Microsoft app.
+  ...(withOneDrive ? {
+    ONEDRIVE_CLIENT_ID: 'browser-onedrive-client',
+    ONEDRIVE_CLIENT_SECRET: 'browser-onedrive-secret',
+    ONEDRIVE_TOKEN_ENCRYPTION_KEY: key,
+    ONEDRIVE_ALLOWED_ORIGINS: origin,
+  } : {}),
 })
+const oneDriveFixtures = new Set()
 const account = { account_id: 'browser-fixture-account', email: 'fixture@example.test', name: { display_name: 'Browser Fixture' } }
 const metadata = { '.tag': 'file', name: 'inbox.md', id: 'fixture-file', path_display: '/rivolo/inbox.md', path_lower: '/rivolo/inbox.md', rev: 'fixture-rev', size: 32 }
 const googleAccount = {
@@ -66,6 +74,15 @@ const providerFetch = async (input, init) => {
       refresh_token: 'fixture-google-refresh',
       expires_in: 3600,
     })
+  }
+  if (url.href === 'https://login.microsoftonline.com/common/oauth2/v2.0/token') {
+    const params = new URLSearchParams(await request.text())
+    if (params.get('client_secret') !== 'browser-onedrive-secret') throw new Error('Unexpected Microsoft client')
+    const exchanging = params.get('grant_type') === 'authorization_code'
+    if (exchanging && !params.get('code_verifier')) throw new Error('Unexpected Microsoft code exchange')
+    const account = (exchanging ? params.get('code') : params.get('refresh_token'))?.match(/^fixture-onedrive-(\w+)$/)?.[1]
+    if (!account) throw new Error('Unexpected Microsoft credential')
+    return Response.json({ access_token: `token-${account}`, refresh_token: `fixture-onedrive-${account}`, expires_in: 3600 })
   }
   if (url.href.startsWith('https://oauth2.googleapis.com/revoke')) return Response.json({})
   if (url.origin === 'https://www.googleapis.com') {
@@ -116,6 +133,10 @@ const routes = new Map([
   ['/api/google-drive/token', '/functions/api/google-drive/token.ts'],
   ['/api/google-drive/disconnect', '/functions/api/google-drive/disconnect.ts'],
   ['/api/google-drive/mcp-enable', '/functions/api/google-drive/mcp-enable.ts'],
+  ['/api/onedrive/config', '/functions/api/onedrive/config.ts'],
+  ['/api/onedrive/exchange', '/functions/api/onedrive/exchange.ts'],
+  ['/api/onedrive/token', '/functions/api/onedrive/token.ts'],
+  ['/api/onedrive/disconnect', '/functions/api/onedrive/disconnect.ts'],
   ['/api/mcp/status', '/functions/api/mcp/status.ts'],
   ['/api/mcp/disable', '/functions/api/mcp/disable.ts'],
   ['/api/mcp/daily-target', '/functions/api/mcp/daily-target.ts'],
@@ -146,6 +167,7 @@ const handle = async (req, res, next) => {
     if (url.pathname === '/__fixtures/new' && req.method === 'POST') {
       const id = randomUUID()
       fixtures.set(id, new SqliteD1())
+      if (url.searchParams.has('onedrive')) oneDriveFixtures.add(id)
       return send(Response.json({ ok: true }, { headers: { 'Set-Cookie': `e2e_fixture=${id}; Path=/; HttpOnly; SameSite=Lax` } }), res)
     }
     const id = request.headers.get('Cookie')?.match(/(?:^|;\s*)e2e_fixture=([^;]+)/)?.[1]
@@ -166,7 +188,7 @@ const handle = async (req, res, next) => {
       codes: db.all('SELECT used_at FROM mcp_oauth_authorization_codes'),
       grants: db.all('SELECT scopes, access_revoked_at, refresh_used_at FROM mcp_oauth_token_grants'),
     }), res)
-    const env = envFor(db)
+    const env = envFor(db, oneDriveFixtures.has(id))
     if (url.pathname === '/mcp') {
       const { default: worker } = await ssr.ssrLoadModule('/mcp/worker.ts')
       return send(await worker.fetch(request, env), res)

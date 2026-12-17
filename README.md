@@ -8,7 +8,7 @@ Rivolo (REE-voh-loh) is the Italian word for "small stream". Every day, you writ
 
 Try it here: [rivolo.app](https://rivolo.app)
 
-Rivolo is a local-first PWA deployed on Cloudflare Pages. Notes, settings, AI requests, and cloud file transfers normally run in the browser. Same-origin Pages Functions exchange and refresh Google Drive and Dropbox OAuth credentials; normal browser sync does not send note contents through Rivolo's backend. AI prompts and relevant notes are sent only when you ask, directly to the provider you select: Gemini, Anthropic, OpenAI, or your own OpenAI-compatible endpoint. Dropbox or Google Drive receives notes only if you enable that sync provider. Custom endpoints must be reachable from the device and allow Rivolo's browser origin, headers, and HTTPS connection; on a phone, `localhost` refers to the phone itself.
+Rivolo is a local-first PWA deployed on Cloudflare Pages. Notes, settings, AI requests, and cloud file transfers normally run in the browser. Same-origin Pages Functions exchange and refresh Google Drive, Dropbox and OneDrive OAuth credentials; normal browser sync does not send note contents through Rivolo's backend. AI prompts and relevant notes are sent only when you ask, directly to the provider you select: Gemini, Anthropic, OpenAI, or your own OpenAI-compatible endpoint. Dropbox, Google Drive or OneDrive receives notes only if you enable that sync provider. Custom endpoints must be reachable from the device and allow Rivolo's browser origin, headers, and HTTPS connection; on a phone, `localhost` refers to the phone itself.
 
 Hosted MCP Agent access is optional and changes that boundary: when a user enables it in Settings, Rivolo stores an encrypted provider credential and target metadata in Cloudflare D1. The authenticated MCP Worker then downloads and, for additive tools, uploads that user's configured cloud Markdown file or daily files. D1 stores credentials, profiles, tokens, and operation metadata—not the notes themselves.
 
@@ -31,7 +31,7 @@ npm install
 npm run dev
 ```
 
-The Vite server is sufficient unless you are testing Google Drive or Dropbox authentication. To run the built app and its Pages Functions together:
+The Vite server is sufficient unless you are testing Google Drive, Dropbox or OneDrive authentication. To run the built app and its Pages Functions together:
 
 ```bash
 npm run build
@@ -51,9 +51,9 @@ While writing a note, type a hashtag prefix such as `#ne` to see matching tags a
 
 ## Cloud sync setup
 
-> Only needed if you run your own copy of Rivolo and want Google Drive or Dropbox sync. The hosted app at [rivolo.app](https://rivolo.app) already has this configured — nothing to do.
+> Only needed if you run your own copy of Rivolo and want Google Drive, Dropbox or OneDrive sync. The hosted app at [rivolo.app](https://rivolo.app) already has Google Drive and Dropbox configured. OneDrive is optional and appears in Settings only where a Microsoft app is configured.
 
-Both providers work the same way. Two kinds of values:
+All providers work the same way. Two kinds of values:
 
 - **Public** (client ids, allowed origins) — kept in `wrangler.toml`, already committed for `localhost` and `rivolo.app`. Swap in your own ids there.
 - **Secret** (client secrets, encryption keys) — never in the repo. Put them in a local `.dev.vars` file for development, and add them as encrypted secrets in the Cloudflare Pages dashboard for production. Start from `.dev.vars.example`. Any long random string works for the encryption keys.
@@ -78,6 +78,40 @@ Create a Dropbox app with `files.content.read` and `files.content.write` access,
 ```bash
 DROPBOX_TOKEN_ENCRYPTION_KEY=...
 ```
+
+### OneDrive (optional)
+
+Without these values, Rivolo hides OneDrive and everything else works as before.
+
+1. In Microsoft Entra, register an app that supports **accounts in any organizational directory and personal Microsoft accounts**.
+2. Add a **Web** platform with the callback `https://<your domain>/auth/onedrive/callback`, plus the `http://localhost:8788` equivalent for development. Every hostname you sign in from needs its own callback.
+3. Add the delegated Microsoft Graph permissions `User.Read`, `Files.ReadWrite.All` and `offline_access`. Shared folders need `Files.ReadWrite.All`. Some organizations require an administrator to approve it.
+4. Create a client secret, and note when it expires.
+
+Set the public values separately for each environment in `wrangler.toml`. `ONEDRIVE_ALLOWED_ORIGINS` is already there; add your client ID beside it:
+
+```toml
+ONEDRIVE_CLIENT_ID = "..."
+```
+
+Keep the other two on the server, as you do for the other providers:
+
+```bash
+ONEDRIVE_CLIENT_SECRET=...
+ONEDRIVE_TOKEN_ENCRYPTION_KEY=...
+```
+
+#### Using a OneDrive folder
+
+A OneDrive notebook is a folder with one Markdown file per day, arranged by year and month. The default is `/Rivolo`. To share a notebook, share the folder with edit access and have each person enter its link in **Settings → Cloud sync → OneDrive**. Each workspace needs its own folder: Rivolo refuses a folder that another workspace on the device uses, or one inside or around it.
+
+Rivolo saves the writer's Microsoft account name and the edit date with each line, in a comment at the end of the day's file. Everyone with access to the folder can see them. Dropbox and Google Drive files do not contain this.
+
+Changes arrive when the app starts, every few minutes while it is open, and when you return to it or reconnect. If the first sync finds different notes for the same day, Rivolo keeps both copies and asks which to use. A single Markdown file cannot be used as a OneDrive notebook, and Rivolo does not change one if you choose it. Agent access does not support OneDrive yet.
+
+#### Turning OneDrive off
+
+To roll back, remove `ONEDRIVE_CLIENT_ID` first. This hides OneDrive for new users and stops token refreshes, so uploads stop once the current access tokens expire, usually within 90 minutes. Then deploy the earlier build. Do not ask people to clear site data: unsent edits and the saved folder stay in the browser's database, and sync continues from them when OneDrive returns. Files already in OneDrive stay there.
 
 ### Upgrade Dropbox or Google Drive to daily sync
 

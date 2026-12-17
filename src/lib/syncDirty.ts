@@ -19,8 +19,9 @@ export type SyncDirtyStates = {
 
 export const createSyncDirty = (states: SyncDirtyStates) => {
   const markSyncLocalDirty = async (_dayIds?: string[], options: { excludeProvider?: SyncProviderId } = {}) => {
-    // Per-day intent is captured transactionally by the SQLite journal. Other
-    // providers deliberately keep their existing whole-notebook dirty flag.
+    // Per-day intent is captured transactionally by the SQLite journal, which is
+    // all OneDrive needs. The other providers deliberately keep their existing
+    // whole-notebook dirty flag.
     await Promise.all([
       options.excludeProvider !== 'dropbox' && states.markDropboxLocalDirty(),
       options.excludeProvider !== 'google-drive' && states.markGoogleDriveLocalDirty(),

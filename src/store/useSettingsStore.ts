@@ -56,6 +56,8 @@ type SettingsState = {
   themePreference: ThemePreference
   wallpaper: Wallpaper
   autocorrection: boolean
+  // Null until chosen on this device: shown on wide screens only.
+  lineAuthors: boolean | null
   animations: boolean
   fontPreference: FontPreference
   bodyFont: BodyFont
@@ -76,6 +78,7 @@ type SettingsState = {
   updateWallpaper: (wallpaper: Wallpaper) => Promise<void>
   updateAnimations: (enabled: boolean) => Promise<void>
   updateAutocorrection: (enabled: boolean) => Promise<void>
+  updateLineAuthors: (enabled: boolean) => Promise<void>
   updateFontPreset: (preset: FontPreset) => Promise<void>
   updateTitleFont: (titleFont: TitleFont) => Promise<void>
   updateBodyFontChoice: (choice: BodyFontChoice) => Promise<void>
@@ -228,6 +231,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
   themePreference: getLocalThemePreference() ?? 'system',
   wallpaper: 'thoughts-light',
   autocorrection: true,
+  lineAuthors: null,
   animations: true,
   fontPreference: 'monospace',
   bodyFont: 'system',
@@ -252,6 +256,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         storedTheme,
         storedWallpaper,
         storedAutocorrection,
+        storedLineAuthors,
         storedAnimations,
         storedFontPreference,
         storedBodyFont,
@@ -272,6 +277,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         getSetting('appearance.theme'),
         getSetting('appearance.wallpaper'),
         getSetting('appearance.autocorrection'),
+        getSetting('appearance.lineAuthors'),
         getSetting('appearance.animations'),
         getSetting('appearance.font'),
         getSetting('appearance.bodyFont'),
@@ -386,6 +392,7 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
         themePreference,
         wallpaper,
         autocorrection,
+        lineAuthors: storedLineAuthors === null ? null : storedLineAuthors === 'true',
         animations,
         fontPreference,
         bodyFont,
@@ -543,6 +550,12 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
     return serializeSettingsOperation(async () => {
       await setSetting('appearance.autocorrection', enabled ? 'true' : 'false')
       set({ autocorrection: enabled })
+    })
+  },
+  updateLineAuthors: async (enabled) => {
+    return serializeSettingsOperation(async () => {
+      await setSetting('appearance.lineAuthors', enabled ? 'true' : 'false')
+      set({ lineAuthors: enabled })
     })
   },
 

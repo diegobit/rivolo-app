@@ -36,7 +36,7 @@ const containsSequence = (haystack: string[], needle: string[]) => {
   return false
 }
 
-const mergeUnits = (base: string[], ours: string[], theirs: string[]): MergedUnit[] => {
+export const mergeUnits = (base: string[], ours: string[], theirs: string[]): MergedUnit[] => {
   const local = changes(base, ours)
   const remote = changes(base, theirs)
   const result: MergedUnit[] = []
@@ -78,7 +78,7 @@ const readNotebook = (content: string) => {
   return new Map(parsed.days.map((day) => [day.dayId, day]))
 }
 
-const mergeNotebook = (baseText: string, localText: string, remoteText: string,
+export const mergeNotebook = (baseText: string, localText: string, remoteText: string,
   mergeContent: (id: string, base: string, local: string, remote: string) => string) => {
   const base = readNotebook(baseText)
   const local = readNotebook(localText)

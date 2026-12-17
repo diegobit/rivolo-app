@@ -655,6 +655,44 @@ describe.each(['dropbox', 'google-drive'] as const)('%s daily recovery', (provid
     expect(cloud.current(today)).toContain('First')
   })
 
+  it('asks again when keeping this device’s copy failed, even after a restart', async () => {
+    const { cloud } = await start()
+    await storage.repository.saveDay(today, 'This device', 'Notebook')
+    cloud.reviseDay(today, day(today, 'Other device'))
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes('/upload')) throw new TypeError('Connection lost')
+      return cloud.fetch(input, init)
+    })
+    await expect((await import('./sync')).pushToSync(true)).rejects.toThrow('Connection lost')
+    storage = await reopenStorage(storage)
+    vi.stubGlobal('fetch', cloud.fetch)
+    const sync = await import('./sync')
+    await expect(sync.pushToSync()).rejects.toThrow('did not finish')
+    await expect(sync.pullFromSync({ dayIds: [today] })).rejects.toThrow('did not finish')
+    expect((await storage.repository.getDay(today))?.contentMd).toBe('This device')
+    expect(cloud.current(today)).toContain('Other device')
+
+    await sync.pushToSync(true)
+    expect(cloud.current(today)).toBe(`<!-- day:${today} -->\nNotebook\n--------\n\nThis device`)
+    await expect(sync.pushToSync()).resolves.toEqual({ status: 'clean' })
+  })
+
+  it('never discards a copy saved while this device’s copy uploads', async () => {
+    const { cloud, sync } = await start()
+    await storage.repository.saveDay(today, 'This device', 'Notebook')
+    cloud.race()
+    await sync.pushToSync(true).catch((error: Error) => expect(error.message).toContain('did not finish'))
+    expect(cloud.current(today)).toContain('Other device')
+    expect((await storage.repository.getDay(today))?.contentMd).toContain('This device')
+  })
+
+  it('writes the plain notebook Markdown, without line authors', async () => {
+    const { cloud, sync } = await start()
+    await storage.repository.saveDay(today, 'First\n\nMine', 'Notebook')
+    await sync.pushToSync()
+    expect(cloud.current(today)).toBe(`<!-- day:${today} -->\nNotebook\n--------\n\nFirst\n\nMine`)
+  })
+
   it('preserves new and edited days saved during a forced download', async () => {
     const { cloud, sync } = await start()
     const other = '2026-10-04'
