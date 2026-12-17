@@ -1282,7 +1282,7 @@ export default function Timeline() {
       const content = view?.state.doc.toString() ?? ''
 
       if (view) {
-        setPendingSaveContent(dayId, content)
+        setPendingSaveContent(dayId, content, content)
       }
 
       await flushPendingDaySave(dayId)
@@ -1324,7 +1324,7 @@ export default function Timeline() {
   )
 
   const handleEditorChange = useCallback(
-    (dayId: string, value: string) => {
+    (dayId: string, value: string, previousValue: string) => {
       if (value.trim() && createdDayIdsRef.current.has(dayId)) {
         createdDayIdsRef.current.delete(dayId)
       }
@@ -1336,7 +1336,7 @@ export default function Timeline() {
       pinDayForEditorMount(dayId, 'edit', false)
 
       setSearchResults((state) => patchResultDayContent(state, dayId, value))
-      scheduleSave(dayId, value)
+      scheduleSave(dayId, value, previousValue)
     },
     [highlightedQuote, pinDayForEditorMount, scheduleSave, setSearchResults],
   )
@@ -1495,7 +1495,7 @@ export default function Timeline() {
           scrollIntoView: true,
         })
         patchDayContent(todayId, nextContent)
-        scheduleSave(todayId, nextContent)
+        scheduleSave(todayId, nextContent, content)
       } else {
         view.dispatch({ selection: EditorSelection.single(targetPosition), scrollIntoView: true })
       }
@@ -1510,7 +1510,7 @@ export default function Timeline() {
         if (today?.contentMd && !today.contentMd.endsWith('\n')) {
           const nextContent = `${today.contentMd}\n`
           patchDayContent(todayId, nextContent)
-          scheduleSave(todayId, nextContent)
+          scheduleSave(todayId, nextContent, today.contentMd)
         }
         requestDayEditorMount(todayId, 'end')
       }
@@ -1993,6 +1993,7 @@ export default function Timeline() {
     (dayId: string, blockIndex: number, sourceLineIndex: number, action: TodoAction = 'complete') => {
       const currentResults = searchResultsRef.current
       let nextContentToSave: string | null = null
+      let shownContent = ''
       let hasChanges = false
 
       const nextResults = currentResults.map((result) => {
@@ -2019,6 +2020,7 @@ export default function Timeline() {
         }
 
         nextContentToSave = nextContent
+        shownContent = result.day.contentMd
         hasChanges = true
 
         return {
@@ -2039,7 +2041,7 @@ export default function Timeline() {
       searchResultsRef.current = nextResults
       setSearchResults(nextResults)
       patchDayContent(dayId, nextContentToSave)
-      void saveDayImmediately(dayId, nextContentToSave)
+      void saveDayImmediately(dayId, nextContentToSave, shownContent)
     },
     [patchDayContent, saveDayImmediately],
   )

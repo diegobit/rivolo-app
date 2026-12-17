@@ -1,5 +1,6 @@
 import { expect, test, type Page } from 'playwright/test'
 import { connectDropbox } from './helpers/dropbox'
+import { routeGoogleSignIn } from './helpers/googleDrive'
 
 test.use({ serviceWorkers: 'block' })
 
@@ -48,24 +49,7 @@ async function callMcp(page: Page, token: string, method: string, params?: Recor
 }
 
 async function routeGoogleDrive(page: Page) {
-  await page.context().route('https://accounts.google.com/gsi/client', (route) =>
-    route.fulfill({
-      contentType: 'application/javascript',
-      body: `window.google = {
-        accounts: {
-          oauth2: {
-            initCodeClient: function (config) {
-              return {
-                requestCode: function () {
-                  setTimeout(function () { config.callback({ code: 'fixture-google-code' }) }, 0)
-                },
-              }
-            },
-          },
-        },
-      }`,
-    }),
-  )
+  await routeGoogleSignIn(page)
 
   const folder = {
     id: 'gdrive-fixture-folder',

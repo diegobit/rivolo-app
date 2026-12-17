@@ -5,9 +5,8 @@ export type Graph = ReturnType<typeof createGraphServer>
 
 // Simulates Microsoft's sign-in page and Graph. The callback, code exchange,
 // cookie encryption, folder checks and sync are the app's own.
-export async function routeOneDrive(page: Page) {
-  expect((await page.request.post('/__fixtures/new?onedrive')).ok()).toBe(true)
-  const graph = createGraphServer()
+export async function routeOneDrive(page: Page, graph: Graph = createGraphServer(), fixture = '') {
+  expect((await page.request.post(`/__fixtures/new?onedrive${fixture}`)).ok()).toBe(true)
   let account = 'alice'
   await page.context().route('https://login.microsoftonline.com/**', (route) => {
     const url = new URL(route.request().url())

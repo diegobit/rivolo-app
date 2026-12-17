@@ -1,21 +1,25 @@
 import { exportMarkdown, parseMarkdown, type ParsedDay } from './markdown'
-import { matchingLines, textLines } from './sequenceDiff'
+import { alignLines } from './lineAlignment'
+import { textLines } from './sequenceDiff'
 
-const changes = (base: string[], next: string[]) => {
-  const anchors = [...matchingLines(base, next), [base.length, next.length]]
+const changes = (base: string[], next: string[], expected?: (base: number) => string | undefined) => {
   const replacements = new Map<number, number | null>()
   const additions = new Map<number, number[]>()
   let baseStart = 0
   let nextStart = 0
-  for (const [baseEnd, nextEnd] of anchors) {
+  for (const [baseEnd, nextEnd] of [...alignLines(base, next, expected), [base.length, next.length]]) {
+    // Between lines that clearly belong together, the rest pair up in order.
     const removed = baseEnd - baseStart
     const inserted = nextEnd - nextStart
     for (let k = 0; k < removed; k++) replacements.set(baseStart + k, k < inserted ? nextStart + k : null)
     if (inserted > removed) additions.set(baseEnd, Array.from({ length: inserted - removed }, (_, k) => nextStart + removed + k))
+    if (baseEnd < base.length && base[baseEnd] !== next[nextEnd]) replacements.set(baseEnd, nextEnd)
     baseStart = baseEnd + 1
     nextStart = nextEnd + 1
   }
-  return { replacements, additions }
+  // What a changed line became, for recognizing the same edit on the other side.
+  const became = (index: number) => next[replacements.get(index) ?? -1]
+  return { replacements, additions, became }
 }
 
 type MergedUnit = { text: string; side: 'base' | 'local' | 'remote'; index: number }
@@ -37,8 +41,8 @@ const containsSequence = (haystack: string[], needle: string[]) => {
 }
 
 export const mergeUnits = (base: string[], ours: string[], theirs: string[]): MergedUnit[] => {
-  const local = changes(base, ours)
-  const remote = changes(base, theirs)
+  const remote = changes(base, theirs, changes(base, ours).became)
+  const local = changes(base, ours, remote.became)
   const result: MergedUnit[] = []
   for (let i = 0; i <= base.length; i++) {
     const remoteAdded = remote.additions.get(i) ?? []

@@ -340,6 +340,11 @@ export const useDaysStore = create<DaysState>((set, get) => ({
     const day = await workspace.days.saveDay(dayId, content, undefined, { draftGeneration: generation })
     if (!day) return false
     if (get().workspaceId !== workspace.id) return true
+    // Typed while this save was being written: the editor is already ahead of it,
+    // and showing the older text would take the newer typing away. That typing
+    // may itself be stored by now; its own save shows the day.
+    if (workspace.database.getPendingDayDraft(dayId) ||
+      (generation !== undefined && workspace.database.getLatestDayDraftGeneration(dayId) > generation)) return true
 
     set((state) => ({
       days: upsertDayInList(state.days, day),

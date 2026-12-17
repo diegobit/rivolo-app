@@ -65,7 +65,7 @@ describe('useDaySaveQueue', () => {
     )
 
     act(() => {
-      result.current.scheduleSave('2026-09-26', 'edited')
+      result.current.scheduleSave('2026-09-26', 'edited', '')
     })
     await act(async () => {
       vi.advanceTimersByTime(1000)
@@ -100,7 +100,7 @@ describe('useDaySaveQueue', () => {
     )
 
     act(() => {
-      result.current.scheduleSave('2026-09-26', 'edited')
+      result.current.scheduleSave('2026-09-26', 'edited', '')
     })
     await act(async () => {
       vi.advanceTimersByTime(1000)

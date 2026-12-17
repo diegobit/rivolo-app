@@ -9,7 +9,7 @@ import { markSyncLocalDirty } from './syncDirty'
 import { hashSyncContent } from './syncHash'
 import { DailyPushError, SYNC_PROVIDER_LABELS, type SyncProviderId } from './syncState'
 import { getDailyState, getDayChange, snapshotDayRevisions, listDirtyDays, listDailyStateIds, listDailyErrors, commitDailyCheckpoint,
-  getNotebookProgress, setNotebookProgress, targetKey, applyDailyDocument, writeDailyState, markKeepDevice, freshDailyState, type DailyState, type NotebookTarget, type TargetGuard } from './dailySyncState'
+  getNotebookProgress, setNotebookProgress, targetKey, applyDailyDocument, writeDailyState, markKeepDevice, freshDailyState, type DailyEvent, type DailyState, type NotebookTarget, type TargetGuard } from './dailySyncState'
 import type { SyncPullOptions, SyncPushResult } from './sync'
 
 const emptyBase = (id: string, title?: string) => encodeNotebookDay({ dayId: id, humanTitle: title ?? '', contentMd: '' })
@@ -123,8 +123,8 @@ export const createDailySync = <File extends DailyRemoteFile>(
     decodeNotebookDay(text, id)
     return text
   }
-  const checkpoint = async (target: NotebookTarget, state: DailyState) => {
-    await commitDailyCheckpoint(target, driver.assertTargetInDatabase, { ...state, error: null, pending: null, deleteUncertain: undefined, keepDevice: undefined })
+  const checkpoint = async (target: NotebookTarget, state: DailyState, event?: DailyEvent) => {
+    await commitDailyCheckpoint(target, driver.assertTargetInDatabase, { ...state, error: null, pending: null, deleteUncertain: undefined, keepDevice: undefined }, event)
   }
   const recordFailure = async (target: NotebookTarget, id: string, error: unknown) => {
     await assertTarget(target)
@@ -240,7 +240,11 @@ export const createDailySync = <File extends DailyRemoteFile>(
           }
           uploaded = true
         }
-        await checkpoint(target, { ...stored, item: remote ? remote.ref : stored.item, eTag: null, baseline: null, uploadedHash: null, localRevision: change.revision, deleted: true })
+        // Also announced when the file is already gone: an earlier deletion may
+        // have reached the cloud without its reply reaching this device.
+        const removed = remote ? remote.ref : stored.deleted ? null : stored.item
+        await checkpoint(target, { ...stored, item: remote ? remote.ref : stored.item, eTag: null, baseline: null, uploadedHash: null, localRevision: change.revision, deleted: true },
+          removed ? { type: 'day-changed', dayId: id, item: removed, revision: crypto.randomUUID(), deleted: true } : undefined)
         return { uploaded, applied }
       }
       if (!remote) {
@@ -342,7 +346,8 @@ export const createDailySync = <File extends DailyRemoteFile>(
         // Until additions reach the editor, the baseline remains its captured
         // local document. The uploaded hash makes the next pass fetch the remote.
         await checkpoint(target, { ...stored, item: result.ref, eTag: result.revision, baseline: localText ?? merged,
-          uploadedHash: hash, localRevision: localText === merged ? change.revision : stored.localRevision, deleted: false })
+          uploadedHash: hash, localRevision: localText === merged ? change.revision : stored.localRevision, deleted: false },
+        { type: 'day-changed', dayId: id, item: result.ref, revision: result.revision })
         try {
           await assertDayUnchanged(target, id, change.revision)
           // The upload checkpoint already includes this exact baseline,
@@ -368,7 +373,10 @@ export const createDailySync = <File extends DailyRemoteFile>(
         applied = true
       }
       await checkpoint(target, { ...stored, item: remote ? remote.ref : stored.item, eTag: remote?.revision ?? stored.eTag,
-        baseline: merged, uploadedHash: await hashSyncContent(merged), localRevision: appliedRevision, deleted: false })
+        baseline: merged, uploadedHash: await hashSyncContent(merged), localRevision: appliedRevision, deleted: false },
+      // This device's own upload, found in the cloud after its reply was lost.
+      remote && stored.pending && (recoveredUpload || stored.pending.applied)
+        ? { type: 'day-changed', dayId: id, item: remote.ref, revision: remote.revision } : undefined)
       return { uploaded, applied }
     }
     throw new Error(`${label} ${id}: other writers are still updating this day. Sync will retry.`)

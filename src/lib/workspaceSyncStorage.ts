@@ -10,6 +10,7 @@ import { createImportExport, createRollbackBackups } from './importExport'
 import * as legacyEditorSaves from './pendingEditorSaves'
 import { createSettingsRepository } from './settingsRepository'
 import { markSyncLocalDirtyInDatabase } from './syncDirty'
+import { emitDailyEventQueued } from './workspaceEvents'
 
 const workspaces = new Map<string, ReturnType<typeof bindWorkspaceStorage>>()
 
@@ -26,6 +27,7 @@ const bindWorkspaceStorage = (workspaceId: string) => {
   const state = createDailySyncState(database, settings, editor.getPendingEditorDayIds, {
     markOtherProvidersDirty: markSyncLocalDirtyInDatabase,
     onProgress: (target) => progressListeners.forEach((listener) => listener(target)),
+    onEventQueued: () => emitDailyEventQueued(workspaceId),
   })
 
   return {

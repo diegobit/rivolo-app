@@ -56,6 +56,34 @@ async function insideViewport(page: Page, target: Locator, minimum = 0) {
   expect(box!.height).toBeGreaterThanOrEqual(minimum)
 }
 
+test('keeps a letter typed while the text before it is being saved', async ({ page }) => {
+  await start(page)
+  await waitForPersistedContent(page, ({ days }) => days.length === 1)
+  // Every text the editor shows once the letter is typed.
+  const shown = await note(page).evaluateHandle((editor) => {
+    const texts: string[] = []
+    const put = IDBObjectStore.prototype.put
+    IDBObjectStore.prototype.put = function (...args) {
+      IDBObjectStore.prototype.put = put
+      queueMicrotask(() => {
+        document.execCommand('insertText', false, 'B')
+        new MutationObserver(() => { texts.push(editor.textContent!) }).observe(editor, { childList: true, characterData: true, subtree: true })
+      })
+      return put.apply(this, args)
+    }
+    return texts
+  })
+  await note(page).press('A')
+  await expect(note(page)).toHaveText('AB')
+  await waitForPersistedContent(page, ({ days }) => days.some((day) => day.content_md === 'AB'))
+  // Nothing on screen announces that the editor has settled.
+  await page.waitForTimeout(3_000)
+  await page.keyboard.insertText('C')
+  await expect(note(page)).toHaveText('ABC')
+  await waitForPersistedContent(page, ({ days }) => days.some((day) => day.content_md === 'ABC'))
+  expect((await shown.jsonValue()).filter((text) => !text.startsWith('AB'))).toEqual([])
+})
+
 test('J1: edit, flush through navigation, reopen, and search literal Unicode text', async ({ page }) => {
   await start(page)
   await note(page).fill('Meet @Renée #café for 100% planning\n[ ] buy tea')

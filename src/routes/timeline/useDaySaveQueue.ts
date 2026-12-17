@@ -78,9 +78,11 @@ export const useDaySaveQueue = ({ workspace = legacyWorkspace, canSync, updateDa
     daySaveTokensRef.current.delete(dayId)
   }, [])
 
-  const setPendingSaveContent = useCallback((dayId: string, content: string) => {
+  // editorBase is the text the editor showed before this change. The stored day
+  // may already hold a download the editor has not shown.
+  const setPendingSaveContent = useCallback((dayId: string, content: string, editorBase: string) => {
     noteEditorChange()
-    const generation = registerPendingDayDraft(dayId, content, commitDayDraftInDatabase)
+    const generation = registerPendingDayDraft(dayId, content, commitDayDraftInDatabase, editorBase)
     pendingSaveContentRef.current.set(dayId, { content, generation })
   }, [noteEditorChange, registerPendingDayDraft])
 
@@ -135,9 +137,9 @@ export const useDaySaveQueue = ({ workspace = legacyWorkspace, canSync, updateDa
   )
 
   const scheduleSave = useCallback(
-    (dayId: string, content: string) => {
+    (dayId: string, content: string, editorBase: string) => {
       noteEditorChange()
-      const generation = registerPendingDayDraft(dayId, content, commitDayDraftInDatabase)
+      const generation = registerPendingDayDraft(dayId, content, commitDayDraftInDatabase, editorBase)
       pendingSaveContentRef.current.set(dayId, { content, generation })
       const existing = saveTimeouts.current.get(dayId)
       if (existing) {
@@ -174,10 +176,10 @@ export const useDaySaveQueue = ({ workspace = legacyWorkspace, canSync, updateDa
   }, [flushPendingDaySave])
 
   const saveDayImmediately = useCallback(
-    (dayId: string, content: string) => {
+    (dayId: string, content: string, editorBase: string) => {
       noteEditorChange()
       clearPendingSaveTimeout(dayId)
-      const generation = registerPendingDayDraft(dayId, content, commitDayDraftInDatabase)
+      const generation = registerPendingDayDraft(dayId, content, commitDayDraftInDatabase, editorBase)
       pendingSaveContentRef.current.set(dayId, { content, generation })
       return enqueueDaySave(dayId, content, generation)
     },

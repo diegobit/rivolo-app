@@ -32,8 +32,8 @@ export type WorkspaceLiveRelaySubscription = {
   onReady: () => void
 }
 
-// Downstream live-update relays (for example AIT's workspaceRelays.ts) attach
-// here without changing auto-sync itself.
+// Live updates attach here (see store/workspaceRelays.ts) without changing
+// auto-sync itself.
 export type WorkspaceLiveRelayHook = (
   subscription: WorkspaceLiveRelaySubscription,
 ) => (() => void) | void
@@ -97,9 +97,13 @@ export const useAutoSync = (
     return () => { mounted.current = false; clearTimeout(retryTimer.current) }
   }, [])
   const lastAutoSyncAt = useRef(0)
+  // When the daily notebook shown now was last checked in full. Pulls of
+  // announced days do not count. Replaced, not reset, so a pull still running
+  // for an earlier notebook cannot mark this one as checked.
+  const lastFullPull = useRef({ at: 0 })
   // One reconciliation loop per workspace: a request for the shown workspace
   // is never consumed by the loop of the one just left.
-  const autoSyncRuns = useRef(new Map<string, { requested: boolean }>())
+  const autoSyncRuns = useRef(new Map<string, { requested: AutoSyncReason | null }>())
   const backgroundedAt = useRef<number | null>(null)
 
   useEffect(() => {
@@ -113,6 +117,7 @@ export const useAutoSync = (
   useEffect(() => {
     retryAt.current = 0
     failures.current = 0
+    lastFullPull.current = { at: 0 }
     clearTimeout(retryTimer.current)
   }, [provider, status.targetName, status.connected, workspaceId])
 
@@ -133,6 +138,8 @@ export const useAutoSync = (
       if (statusWorkspaceIdRef.current !== null && statusWorkspaceIdRef.current !== workspace.id) return
       if (!currentStatus.connected || !currentStatus.targetName) return
       if (getTabSyncBlockReason()) return
+      // The pass that was running when this notice arrived already pulled it.
+      if (reason === 'remote-event' && !pendingDays.current.size && !pendingInventory.current) return
 
       const now = Date.now()
       const daily = Boolean(currentStatus.daily)
@@ -141,7 +148,9 @@ export const useAutoSync = (
       // While a draft is still unsaved, the timer only checks locally whether
       // typing has paused. It checks the cloud again once the draft is saved.
       if (daily && reason === 'draft-wait' && workspace.editor.getPendingEditorDayIds().size) { scheduleRetry(1000, 'draft-wait'); return }
-      if (reason === 'interval' && now - lastAutoSyncAt.current < AUTO_SYNC_INTERVAL_MS) {
+      const fullPull = lastFullPull.current
+      const intervalDue = now - (daily ? fullPull.at : lastAutoSyncAt.current) >= AUTO_SYNC_INTERVAL_MS
+      if (reason === 'interval' && !intervalDue) {
         return
       }
 
@@ -198,7 +207,9 @@ export const useAutoSync = (
       console.info('[Sync] auto-pull:trigger', { reason })
       try {
         const dayIds = reason === 'remote-event' || reason === 'queued' || reason === 'draft-wait' ? [...pendingDays.current] : []
-        const full = !dayIds.length || pendingInventory.current
+        // A due full check joins this pass: its own timer may have fired while
+        // another pass ran, which leaves only a 'queued' request behind.
+        const full = !dayIds.length || pendingInventory.current || (daily && intervalDue)
         // Claim the notices before the request: one that arrives while it runs
         // stays queued for the next pass instead of being cleared with these.
         const inventory = pendingInventory.current
@@ -212,6 +223,7 @@ export const useAutoSync = (
             ...(pushFailed ? { skipDirty: true } : {}),
             ...(daily && !full ? { dayIds } : {}),
           })
+          if (full) fullPull.at = now
         } catch (error) {
           if (!stillShown()) {
             // The notices belong to the workspace just left; it pulls them itself.
@@ -250,19 +262,19 @@ export const useAutoSync = (
     async (reason: AutoSyncReason) => {
       const running = autoSyncRuns.current.get(workspace.id)
       if (running) {
-        running.requested = true
+        running.requested = reason === 'remote-event' ? running.requested ?? reason : 'queued'
         return
       }
 
-      const run = { requested: false }
+      const run: { requested: AutoSyncReason | null } = { requested: null }
       autoSyncRuns.current.set(workspace.id, run)
       try {
-        let nextReason = reason
-        do {
-          run.requested = false
-          await reconcileOnce(nextReason)
-          nextReason = 'queued'
-        } while (run.requested && isActiveWorkspace(workspace.id))
+        let next: AutoSyncReason | null = reason
+        while (next) {
+          run.requested = null
+          await reconcileOnce(next)
+          next = isActiveWorkspace(workspace.id) ? run.requested : null
+        }
       } finally {
         autoSyncRuns.current.delete(workspace.id)
       }
