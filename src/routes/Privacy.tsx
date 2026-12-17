@@ -3,7 +3,7 @@ export default function Privacy() {
     <div className="space-y-4">
       <header className="px-3 pt-1">
         <h1 className="text-2xl font-bold tracking-normal text-slate-700">Privacy</h1>
-        <p className="mt-1 text-xs text-slate-500">Effective date: July 4, 2026</p>
+        <p className="mt-1 text-xs text-slate-500">Effective date: December 17, 2026</p>
       </header>
 
       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm text-sm leading-relaxed text-slate-600">
