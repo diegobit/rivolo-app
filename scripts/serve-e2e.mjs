@@ -197,6 +197,9 @@ const send = async (response, res) => {
 const handle = async (req, res, next) => {
   const url = new URL(req.url, origin)
   if (!url.pathname.startsWith('/api/') && !url.pathname.startsWith('/__fixtures/') && url.pathname !== '/mcp') return next()
+  // Playwright's API client can reuse an idle socket just as the server closes
+  // it during a long UI step. Tell HTTP/1 clients to reconnect on the next call.
+  if (req.httpVersionMajor === 1) res.shouldKeepAlive = false
   try {
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
