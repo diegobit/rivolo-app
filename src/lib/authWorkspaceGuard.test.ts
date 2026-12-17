@@ -45,6 +45,29 @@ describe('OAuth completion rejects deleted workspaces', () => {
     expect(state.updateDropboxState).not.toHaveBeenCalled()
   })
 
+  it('does not persist Dropbox credentials for a workspace deleted during the exchange', async () => {
+    await set('rivolo.workspaces.v2', {
+      version: 2, revision: 1, settingsHostId: 'legacy',
+      workspaces: [legacyWorkspace, { ...legacyWorkspace, id: deletedWorkspaceId, key: 'team', name: 'Team' }],
+    })
+    window.sessionStorage.setItem('dropbox.oauth', JSON.stringify({
+      state: 'late-state', codeVerifier: 'verifier', workspaceId: deletedWorkspaceId,
+    }))
+    const fetchMock = vi.fn(async () => {
+      await setRegistryWithoutDeleted()
+      return Response.json({ accessToken: 'access', accountId: 'team', expiresAt: Date.now() + 3_600_000 })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const state = {
+      getDropboxState: vi.fn(async () => ({ connected: false, accountId: null })),
+      updateDropboxState: vi.fn(async () => ({})),
+    }
+    await expect(createDropboxAuth(state as never, deletedWorkspaceId).completeDropboxAuth('late-code', 'late-state'))
+      .rejects.toThrow('This workspace was deleted. Dropbox was not connected.')
+    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(state.updateDropboxState).not.toHaveBeenCalled()
+  })
+
   it('does not exchange or persist Google Drive credentials for a deleted workspace', async () => {
     await setRegistryWithoutDeleted()
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
