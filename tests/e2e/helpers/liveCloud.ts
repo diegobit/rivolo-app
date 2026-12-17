@@ -6,6 +6,7 @@ import { createGraphServer } from '../../../src/test/helpers/graphServer'
 import { connectDropbox } from './dropbox'
 import { connectGoogleDrive, routeGoogleSignIn } from './googleDrive'
 import { connectOneDrive, routeOneDrive } from './oneDrive'
+import { pressBetweenSyncs } from './syncControls'
 
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>
 export type LiveProvider = 'onedrive' | 'dropbox' | 'google-drive'
@@ -69,7 +70,7 @@ export async function createLiveCloud(provider: LiveProvider, { agents = false }
       await page.getByRole('button', { name: /^Google Drive / }).click()
       await connectGoogleDrive(page)
     }
-    await page.getByRole('button', { name: 'Upgrade to daily sync' }).click()
+    await pressBetweenSyncs(page.getByRole('button', { name: 'Upgrade to daily sync' }))
     await expect(page.getByText('Daily sync is on. Each day has its own Markdown file.')).toBeVisible()
   }
 
