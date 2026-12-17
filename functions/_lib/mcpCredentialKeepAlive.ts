@@ -1,9 +1,9 @@
 import { ProviderProfileRepository, type Provider } from './providerProfiles'
 
-// Some providers expire refresh tokens that sit idle for long periods (Google
-// OAuth refresh tokens can lapse after months without use). Agents that call the
-// hosted MCP only now and then would otherwise lose access, so the scheduled job
-// refreshes stored credentials for notebooks an agent still uses.
+// Some providers expire refresh tokens that sit idle for long periods: Google's
+// can lapse after months without use, Microsoft's after 90 days. Agents that
+// call the hosted MCP only now and then would otherwise lose access, so the
+// scheduled job refreshes stored credentials for notebooks an agent still uses.
 //
 // Only profiles an agent still uses are kept alive: the stored credential can
 // reach the user's whole cloud account, and expiry is what retires abandoned
@@ -36,7 +36,7 @@ export type ProviderCredentialRefresher =
     ) => Promise<ProviderRefreshResult>)
 
 const DAY_MS = 24 * 60 * 60 * 1000
-const SUPPORTED_PROVIDERS: readonly Provider[] = ['dropbox', 'google-drive']
+const SUPPORTED_PROVIDERS: readonly Provider[] = ['dropbox', 'google-drive', 'onedrive']
 
 const refresherFor = (
   refresher: ProviderCredentialRefresher,

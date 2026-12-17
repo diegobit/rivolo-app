@@ -34,7 +34,9 @@ describe('Dropbox reconnect', () => {
     { accountId: 'dbid:A', disconnect: true, lookup: 503 },
     { accountId: 'dbid:B', disconnect: false, lookup: 503 },
     { accountId: 'dbid:B', disconnect: false, lookup: 200 },
-  ])('selects $accountId after disconnect=$disconnect and lookup=$lookup', async ({ accountId, disconnect, lookup }) => {
+    // The profile answers for someone else: the sign-in keeps its own identity.
+    { accountId: 'dbid:B', disconnect: false, lookup: 200, profile: 'dbid:C' },
+  ])('selects $accountId after disconnect=$disconnect, lookup=$lookup and profile=$profile', async ({ accountId, disconnect, lookup, profile = accountId }) => {
     const storage = await createStorage()
     try {
       vi.stubGlobal('sessionStorage', window.sessionStorage)
@@ -53,7 +55,7 @@ describe('Dropbox reconnect', () => {
           case '/api/dropbox/exchange': return exchange()
           case 'https://api.dropboxapi.com/oauth2/token': return Response.json({ ...grant, account_id: accountId })
           case 'https://api.dropboxapi.com/2/users/get_current_account':
-            return Response.json({ account_id: accountId, email, name: { display_name: 'B' } }, { status: lookup })
+            return Response.json({ account_id: profile, email, name: { display_name: 'B' } }, { status: lookup })
           case 'https://api.dropboxapi.com/2/files/get_metadata':
             return Response.json({ error_summary: 'path/not_found/' }, { status: 409 })
           default: throw new Error('Unexpected request ' + url)
@@ -67,9 +69,10 @@ describe('Dropbox reconnect', () => {
         expect(await getDropboxDailyTarget()).toEqual(target)
       } else {
         expect(await getDropboxDailyTarget()).toBeNull()
+        const labelled = lookup === 200 && profile === accountId
         expect(await getDropboxState()).toMatchObject({
-          accountName: lookup === 200 ? 'B' : null,
-          accountEmail: lookup === 200 ? email : null,
+          accountName: labelled ? 'B' : null,
+          accountEmail: labelled ? email : null,
         })
         expect(await pushToDropbox()).toMatchObject({ status: 'blocked', reason: 'remote_missing' })
         expect(requests).not.toContain('https://content.dropboxapi.com/2/files/upload')

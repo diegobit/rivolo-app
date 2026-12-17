@@ -5,12 +5,13 @@ import { lazy } from './lazy'
 // sign-in, notebook preparation or workspace guard must stop the whole pass.
 export class DailyPushError extends Error {}
 
-export const SYNC_PROVIDER_IDS = ['dropbox', 'google-drive'] as const
+export const SYNC_PROVIDER_IDS = ['dropbox', 'google-drive', 'onedrive'] as const
 export type SyncProviderId = (typeof SYNC_PROVIDER_IDS)[number]
 
 export const SYNC_PROVIDER_LABELS: Record<SyncProviderId, string> = {
   dropbox: 'Dropbox',
   'google-drive': 'Google Drive',
+  onedrive: 'OneDrive',
 }
 
 export const isSyncProviderId = (value: unknown): value is SyncProviderId =>

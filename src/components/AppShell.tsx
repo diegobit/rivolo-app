@@ -25,6 +25,7 @@ import { pushToSyncAndRefresh } from '../store/syncActions'
 import { useSettingsStore } from '../store/useSettingsStore'
 import { useDaysStore } from '../store/useDaysStore'
 import { useSyncStore } from '../store/useSyncStore'
+import { useShowAuthors } from './timeline/useDayAttribution'
 import { useUIStore } from '../store/useUIStore'
 
 const mobileHeaderIconFrame =
@@ -63,6 +64,7 @@ export default function AppShell() {
   const syncAttention = useSyncStore((state) => state.syncAttention)
   const persistFailureMessage = useDatabasePersistFailure()
   const activeProvider = useSyncStore((state) => state.activeProvider)
+  const showAuthors = useShowAuthors() && activeProvider === 'onedrive'
   const mode = useUIStore((state) => state.mode)
   const setMode = useUIStore((state) => state.setMode)
   const chatPanelOpen = useUIStore((state) => state.chatPanelOpen)
@@ -610,6 +612,7 @@ export default function AppShell() {
       className="app-shell-root min-h-full text-[var(--theme-text)]"
       data-desktop-card-open={isDesktopChatMode || isDesktopSearchCardOpen ? 'true' : 'false'}
       data-desktop-panel-expanded={desktopPanelExpanded ? 'true' : 'false'}
+      data-line-authors={showAuthors ? 'true' : 'false'}
       data-mobile-home={isMobileHome ? 'true' : 'false'}
       data-page={isSettings ? 'settings' : undefined}
       data-mode={mode}

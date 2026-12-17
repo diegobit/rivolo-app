@@ -1,6 +1,7 @@
+import { ONEDRIVE_FOLDER_ADDRESS } from './oneDriveOAuth'
 import { decryptToken, encryptToken } from './tokenCookie'
 
-export type Provider = 'dropbox' | 'google-drive'
+export type Provider = 'dropbox' | 'google-drive' | 'onedrive'
 
 export type DropboxTarget = {
   path: string
@@ -10,6 +11,13 @@ export type GoogleDriveTarget = {
   fileId: string
   folderId: string | null
   fileName: string
+}
+
+// A daily notebook folder by its Microsoft Graph address, which stays the same
+// when the folder is renamed. A OneDrive profile never points at a single file.
+export type OneDriveTarget = {
+  folder: string
+  folderName: string
 }
 
 type ProviderProfileInputBase = {
@@ -28,6 +36,7 @@ export type ProviderProfileInput = ProviderProfileInputBase &
         provider: 'google-drive'
         target: Omit<GoogleDriveTarget, 'folderId'> & { folderId?: string | null }
       }
+    | { provider: 'onedrive'; target: OneDriveTarget }
   )
 
 type ProviderProfileMetadataBase = {
@@ -46,12 +55,14 @@ export type ProviderProfileMetadata = ProviderProfileMetadataBase &
   (
     | { provider: 'dropbox'; target: DropboxTarget }
     | { provider: 'google-drive'; target: GoogleDriveTarget }
+    | { provider: 'onedrive'; target: OneDriveTarget }
   )
 
 type ValidatedProviderProfileInput = ProviderProfileInputBase &
   (
     | { provider: 'dropbox'; target: DropboxTarget }
     | { provider: 'google-drive'; target: GoogleDriveTarget }
+    | { provider: 'onedrive'; target: OneDriveTarget }
   ) & {
     providerEmail: string | null
     providerName: string | null
@@ -67,6 +78,7 @@ type ProviderProfileRow = {
   google_file_id: string | null
   google_folder_id: string | null
   google_file_name: string | null
+  onedrive_folder_name: string | null
   time_zone: string
   created_at: string
   updated_at: string
@@ -88,6 +100,7 @@ const PROFILE_METADATA_COLUMNS = `
   google_file_id,
   google_folder_id,
   google_file_name,
+  onedrive_folder_name,
   time_zone,
   created_at,
   updated_at,
@@ -106,9 +119,13 @@ const hasControlCharacter = (value: string) =>
 export type ProviderTargetRef =
   | { provider: 'dropbox'; target: Pick<DropboxTarget, 'path'> }
   | { provider: 'google-drive'; target: Pick<GoogleDriveTarget, 'fileId'> }
+  | { provider: 'onedrive'; target: Pick<OneDriveTarget, 'folder'> }
 
 export const providerProfileTargetKey = (profile: ProviderTargetRef) => {
   if (profile.provider === 'dropbox') return profile.target.path.toLowerCase()
+  // Graph spells the same drive in different cases depending on how the folder
+  // was reached.
+  if (profile.provider === 'onedrive') return profile.target.folder.toLowerCase()
   return profile.target.fileId
 }
 
@@ -170,19 +187,27 @@ const validateDropboxPath = (value: unknown) => {
   return path
 }
 
-const validateGoogleFileName = (value: unknown) => {
-  const fileName = requiredText(value, 'target.fileName', 255)
-  if (fileName === '.' || fileName === '..' || /[\\/]/.test(fileName)) {
-    throw new ProviderProfileValidationError('target.fileName is invalid.')
+const validateName = (value: unknown, field: string) => {
+  const name = requiredText(value, field, 255)
+  if (name === '.' || name === '..' || /[\\/]/.test(name)) {
+    throw new ProviderProfileValidationError(`${field} is invalid.`)
   }
-  return fileName
+  return name
+}
+
+const validateOneDriveFolder = (value: unknown) => {
+  const folder = requiredText(value, 'target.folder', 512)
+  if (!ONEDRIVE_FOLDER_ADDRESS.test(folder)) {
+    throw new ProviderProfileValidationError('target.folder must be a OneDrive item address.')
+  }
+  return folder
 }
 
 export const validateProviderProfileInput = (
   input: ProviderProfileInput,
 ): ValidatedProviderProfileInput => {
-  if (!input || (input.provider !== 'dropbox' && input.provider !== 'google-drive')) {
-    throw new ProviderProfileValidationError('provider must be dropbox or google-drive.')
+  if (!input || !['dropbox', 'google-drive', 'onedrive'].includes(input.provider)) {
+    throw new ProviderProfileValidationError('provider must be dropbox, google-drive or onedrive.')
   }
 
   const base = {
@@ -202,13 +227,26 @@ export const validateProviderProfileInput = (
     }
   }
 
+  if (input.provider === 'onedrive') {
+    const folder = validateOneDriveFolder(input.target?.folder)
+    if (base.dailyFolderId && base.dailyFolderId !== folder) {
+      throw new ProviderProfileValidationError('dailyFolderId must be the OneDrive notebook folder.')
+    }
+    return {
+      ...base,
+      dailyFolderId: folder,
+      provider: 'onedrive',
+      target: { folder, folderName: validateName(input.target?.folderName, 'target.folderName') },
+    }
+  }
+
   return {
     ...base,
     provider: 'google-drive',
     target: {
       fileId: requiredText(input.target?.fileId, 'target.fileId', 512),
       folderId: optionalText(input.target?.folderId, 'target.folderId', 512),
-      fileName: validateGoogleFileName(input.target?.fileName),
+      fileName: validateName(input.target?.fileName, 'target.fileName'),
     },
   }
 }
@@ -220,7 +258,8 @@ const validateProfileId = (profileId: string) => {
   return profileId
 }
 
-const toMetadata = (row: ProviderProfileRow): ProviderProfileMetadata => {
+// Shared with workspace connections, whose queries return the same columns.
+export const toProfileMetadata = (row: ProviderProfileRow): ProviderProfileMetadata => {
   const base = {
     profileId: row.profile_id,
     providerAccountId: row.provider_account_id,
@@ -236,6 +275,17 @@ const toMetadata = (row: ProviderProfileRow): ProviderProfileMetadata => {
   if (row.provider === 'dropbox') {
     if (!row.dropbox_path) throw new Error('Dropbox profile has no target path.')
     return { ...base, provider: 'dropbox', target: { path: row.dropbox_path } }
+  }
+
+  if (row.provider === 'onedrive') {
+    if (!row.daily_folder_id || !row.onedrive_folder_name) {
+      throw new Error('OneDrive profile has an incomplete target.')
+    }
+    return {
+      ...base,
+      provider: 'onedrive',
+      target: { folder: row.daily_folder_id, folderName: row.onedrive_folder_name },
+    }
   }
 
   if (!row.google_file_id || !row.google_file_name) {
@@ -273,6 +323,8 @@ export class ProviderProfileRepository {
       profile.provider === 'google-drive' ? profile.target.folderId : null
     const googleFileName =
       profile.provider === 'google-drive' ? profile.target.fileName : null
+    const oneDriveFolderName =
+      profile.provider === 'onedrive' ? profile.target.folderName : null
     const canonicalTargetKey = providerProfileTargetKey(profile)
 
     // Self-heal any pre-0006 Dropbox profile whose non-Latin uppercase path
@@ -315,6 +367,7 @@ export class ProviderProfileRepository {
           google_file_id,
           google_folder_id,
           google_file_name,
+          onedrive_folder_name,
           time_zone,
           encrypted_refresh_token,
           created_at,
@@ -322,7 +375,7 @@ export class ProviderProfileRepository {
           revoked_at,
           daily_folder_id,
           credential_refreshed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
         ON CONFLICT(provider, provider_account_id, target_key) WHERE revoked_at IS NULL DO UPDATE SET
           provider_email = excluded.provider_email,
           provider_name = excluded.provider_name,
@@ -330,6 +383,7 @@ export class ProviderProfileRepository {
           google_file_id = excluded.google_file_id,
           google_folder_id = excluded.google_folder_id,
           google_file_name = excluded.google_file_name,
+          onedrive_folder_name = excluded.onedrive_folder_name,
           credential_refreshed_at = excluded.credential_refreshed_at,
           time_zone = excluded.time_zone,
           encrypted_refresh_token = excluded.encrypted_refresh_token,
@@ -343,6 +397,8 @@ export class ProviderProfileRepository {
             mcp_provider_profiles.daily_folder_id IS NULL
             OR excluded.daily_folder_id IS NULL
             OR mcp_provider_profiles.daily_folder_id IS excluded.daily_folder_id
+            -- target_key already names the OneDrive folder, ignoring case.
+            OR mcp_provider_profiles.provider = 'onedrive'
           )
         RETURNING ${PROFILE_METADATA_COLUMNS}`,
       )
@@ -357,6 +413,7 @@ export class ProviderProfileRepository {
         googleFileId,
         googleFolderId,
         googleFileName,
+        oneDriveFolderName,
         profile.timeZone,
         encryptedRefreshToken,
         timestamp,
@@ -371,7 +428,7 @@ export class ProviderProfileRepository {
         'Disable Agent access in the browser where it is enabled before selecting a different file or folder. Existing agents must reconnect.',
       )
     }
-    return toMetadata(row)
+    return toProfileMetadata(row)
   }
 
   async setDailyFolder(profile: ProviderProfileMetadata, folder: string): Promise<boolean> {
@@ -392,7 +449,7 @@ export class ProviderProfileRepository {
       .bind(validateProfileId(profileId))
       .first<ProviderProfileRow>()
 
-    return row ? toMetadata(row) : null
+    return row ? toProfileMetadata(row) : null
   }
 
   async decryptCredential(profileId: string): Promise<string | null> {

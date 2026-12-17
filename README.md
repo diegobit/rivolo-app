@@ -8,7 +8,7 @@ Rivolo (REE-voh-loh) is the Italian word for "small stream". Every day, you writ
 
 Try it here: [rivolo.app](https://rivolo.app)
 
-Rivolo is a local-first PWA deployed on Cloudflare Pages. Notes, settings, AI requests, and cloud file transfers normally run in the browser. Same-origin Pages Functions exchange and refresh Google Drive and Dropbox OAuth credentials; normal browser sync does not send note contents through Rivolo's backend. AI prompts and relevant notes are sent only when you ask, directly to the provider you select: Gemini, Anthropic, OpenAI, or your own OpenAI-compatible endpoint. Dropbox or Google Drive receives notes only if you enable that sync provider. Custom endpoints must be reachable from the device and allow Rivolo's browser origin, headers, and HTTPS connection; on a phone, `localhost` refers to the phone itself.
+Rivolo is a local-first PWA deployed on Cloudflare Pages. Notes, settings, AI requests, and cloud file transfers normally run in the browser. Same-origin Pages Functions exchange and refresh Google Drive, Dropbox and OneDrive OAuth credentials; normal browser sync does not send note contents through Rivolo's backend. AI prompts and relevant notes are sent only when you ask, directly to the provider you select: Gemini, Anthropic, OpenAI, or your own OpenAI-compatible endpoint. Dropbox, Google Drive or OneDrive receives notes only if you enable that sync provider. Custom endpoints must be reachable from the device and allow Rivolo's browser origin, headers, and HTTPS connection; on a phone, `localhost` refers to the phone itself.
 
 Hosted MCP Agent access is optional and changes that boundary: when a user enables it in Settings, Rivolo stores an encrypted provider credential and target metadata in Cloudflare D1. The authenticated MCP Worker then downloads and, for additive tools, uploads that user's configured cloud Markdown file or daily files. D1 stores credentials, profiles, tokens, and operation metadata—not the notes themselves.
 
@@ -20,7 +20,7 @@ Hosted MCP Agent access is optional and changes that boundary: when a user enabl
 Rivolo supports two MCP modes:
 
 - **Local:** a read-only stdio server that queries a local Rivolo Markdown file or a synced daily notebook folder. Build it with `npm run mcp:build`, then point your MCP client at `dist-mcp/mcp/index.js` with `RIVOLO_NOTES_FILE` set to the file or folder.
-- **Hosted:** a multi-user Streamable HTTP server at `https://mcp.rivolo.app/mcp`. Each user enables Agent access for their active Dropbox or Google Drive profile in Rivolo Settings. Clients authenticate with Rivolo OAuth or a personal access token created in Settings. Hosted writes are additive: append by default, with optional prepend; they never replace or delete a day.
+- **Hosted:** a multi-user Streamable HTTP server at `https://mcp.rivolo.app/mcp`. Each user enables Agent access for their Dropbox, Google Drive or OneDrive notebook in Rivolo Settings. Clients authenticate with Rivolo OAuth or a personal access token created in Settings. Hosted writes are additive: append by default, with optional prepend; they never replace or delete a day.
 
 The hosted server reads only the last cloud-synced state. It exposes the local read tools plus `add_to_day` and `add_to_today`, and uses durable `operation_id` replay protection for writes. See [the MCP guide](mcp/README.md) for tools and local client configuration, and [the OAuth notes](docs/mcp-oauth.md) for the hosted authorization design.
 
@@ -31,7 +31,7 @@ npm install
 npm run dev
 ```
 
-The Vite server is sufficient unless you are testing Google Drive or Dropbox authentication. To run the built app and its Pages Functions together:
+The Vite server is sufficient unless you are testing Google Drive, Dropbox or OneDrive authentication. To run the built app and its Pages Functions together:
 
 ```bash
 npm run build
@@ -51,9 +51,9 @@ While writing a note, type a hashtag prefix such as `#ne` to see matching tags a
 
 ## Cloud sync setup
 
-> Only needed if you run your own copy of Rivolo and want Google Drive or Dropbox sync. The hosted app at [rivolo.app](https://rivolo.app) already has this configured — nothing to do.
+> Only needed if you run your own copy of Rivolo and want Google Drive, Dropbox or OneDrive sync. The hosted app at [rivolo.app](https://rivolo.app) already has Google Drive and Dropbox configured. OneDrive is optional and appears in Settings only where a Microsoft app is configured.
 
-Both providers work the same way. Two kinds of values:
+All providers work the same way. Two kinds of values:
 
 - **Public** (client ids, allowed origins) — kept in `wrangler.toml`, already committed for `localhost` and `rivolo.app`. Swap in your own ids there.
 - **Secret** (client secrets, encryption keys) — never in the repo. Put them in a local `.dev.vars` file for development, and add them as encrypted secrets in the Cloudflare Pages dashboard for production. Start from `.dev.vars.example`. Any long random string works for the encryption keys.
@@ -79,6 +79,40 @@ Create a Dropbox app with `files.content.read` and `files.content.write` access,
 DROPBOX_TOKEN_ENCRYPTION_KEY=...
 ```
 
+### OneDrive (optional)
+
+Without these values, Rivolo hides OneDrive and everything else works as before.
+
+1. In Microsoft Entra, register an app that supports **accounts in any organizational directory and personal Microsoft accounts**.
+2. Add a **Web** platform with the callback `https://<your domain>/auth/onedrive/callback`, plus the `http://localhost:8788` equivalent for development. Every hostname you sign in from needs its own callback.
+3. Add the delegated Microsoft Graph permissions `User.Read`, `Files.ReadWrite.All` and `offline_access`. Shared folders need `Files.ReadWrite.All`. Some organizations require an administrator to approve it.
+4. Create a client secret, and note when it expires.
+
+Set the public values separately for each environment in `wrangler.toml`. `ONEDRIVE_ALLOWED_ORIGINS` is already there; add your client ID beside it:
+
+```toml
+ONEDRIVE_CLIENT_ID = "..."
+```
+
+Keep the other two on the server, as you do for the other providers:
+
+```bash
+ONEDRIVE_CLIENT_SECRET=...
+ONEDRIVE_TOKEN_ENCRYPTION_KEY=...
+```
+
+#### Using a OneDrive folder
+
+A OneDrive notebook is a folder with one Markdown file per day, arranged by year and month. The default is `/Rivolo`. To share a notebook, share the folder with edit access and have each person enter its link in **Settings → Cloud sync → OneDrive**. Each workspace needs its own folder: Rivolo refuses a folder that another workspace on the device uses, or one inside or around it.
+
+Rivolo saves the writer's Microsoft account name and the edit date with each line, in a comment at the end of the day's file. Everyone with access to the folder can see them. Dropbox and Google Drive files do not contain this.
+
+Changes arrive when the app starts, every few minutes while it is open, and when you return to it or reconnect. With [live updates](#live-updates-optional) they also arrive within seconds. If the first sync finds different notes for the same day, Rivolo keeps both copies and asks which to use. A single Markdown file cannot be used as a OneDrive notebook, and Rivolo does not change one if you choose it. Agents can read and add to a OneDrive notebook if the site [allows it](#onedrive-notebooks-for-agents-optional) and you turn on Agent access for that workspace.
+
+#### Turning OneDrive off
+
+To roll back, remove `ONEDRIVE_CLIENT_ID` first. This hides OneDrive for new users and stops token refreshes, so uploads stop once the current access tokens expire, usually within 90 minutes. Then deploy the earlier build. Do not ask people to clear site data: unsent edits and the saved folder stay in the browser's database, and sync continues from them when OneDrive returns. Files already in OneDrive stay there.
+
 ### Upgrade Dropbox or Google Drive to daily sync
 
 Open **Settings → Cloud sync**, select the connected provider, then choose
@@ -103,6 +137,29 @@ before retrying.
 If hosted Agent access is enabled, Rivolo moves its profile to the daily folder
 after the first sync. If that step is interrupted, choose **Move Agent access to
 daily sync** in Settings. Manual export still produces one Markdown notebook.
+
+### Live updates (optional)
+
+Notebooks that sync by day can tell other open devices which day changed, so an edit appears there within seconds. This needs one extra Cloudflare Worker, `workers/daily-events`. Without it, devices find changes when they start, every few minutes, and when you return to them. Single-file notebooks always sync that way.
+
+The Worker passes on the provider's file ID, the day, its revision and the kind of change. For a file that is gone it passes on only the day and a hash that identifies the notice. It never receives note text, author names or provider credentials. Before a device can listen, and before each change is passed on, a Pages Function uses that device's provider access token to check that it can open the notebook folder. The token is not stored. A listener has to pass that check again every 10 minutes.
+
+Production and dev use separate Workers with separate data. For each environment, deploy the Worker before its binding. A Pages deployment fails when its binding names a Worker that does not exist:
+
+```bash
+npx wrangler deploy --config workers/daily-events/wrangler.toml --env dev         # then --env production
+```
+
+Then uncomment the matching `DAILY_EVENTS` binding in `wrangler.toml` and deploy Pages. To announce what agents add as well, uncomment it in `wrangler.mcp.toml` and deploy the MCP Worker. The Function reuses each provider's allowed origins and token encryption key, so there is nothing else to set.
+
+To try it locally, run the Worker and the built app in two terminals:
+
+```bash
+npx wrangler dev --config workers/daily-events/wrangler.toml
+npx wrangler pages dev dist --do DAILY_EVENTS=DailyEvents@rivolo-daily-events-local
+```
+
+To turn live updates off, remove the Pages and MCP Worker bindings and deploy both. Devices go back to checking every few minutes; a device already listening stops within 10 minutes. Changes that were not announced yet stay in each device's database and are announced if live updates return. Delete the Worker only after the binding is gone.
 
 ## Hosted MCP deployment
 
@@ -178,7 +235,7 @@ npx wrangler d1 migrations apply MCP_DB --remote --config wrangler.mcp.toml
 npx wrangler d1 migrations list MCP_DB --remote --config wrangler.mcp.toml
 ```
 
-The initial deployment applies `migrations/0001` through `0004`. Wrangler asks for confirmation and captures a backup before applying migrations. Verify the resulting schema and foreign keys:
+The initial deployment applies every file in `migrations/`. Wrangler asks for confirmation and captures a backup before applying migrations. Verify the resulting schema and foreign keys:
 
 ```bash
 npx wrangler d1 execute MCP_DB --remote --config wrangler.mcp.toml --command "SELECT name, type FROM sqlite_master WHERE name LIKE 'mcp_%' ORDER BY type, name;"
@@ -209,6 +266,10 @@ npx wrangler secret put GOOGLE_CLIENT_SECRET --config wrangler.mcp.toml
 ```
 
 Paste the same first generated value when the Worker prompts for `MCP_PROVIDER_TOKEN_ENCRYPTION_KEY`. The last command prompts for the existing Google OAuth client secret. Cloudflare does not reveal existing secret values, so keep the source value in a password manager or local untracked `.dev.vars` file. Dropbox does not require a client secret.
+
+#### OneDrive notebooks for agents (optional)
+
+Agents cannot use OneDrive until you turn it on for each environment. [The MCP guide](mcp/README.md#onedrive-notebooks) has the order to follow and how to turn it off.
 
 ### 5. Protect the OAuth endpoints
 
@@ -264,6 +325,7 @@ npm test                 # Fast contracts and real storage/handler integration
 npm run lint
 npm run test:e2e         # Build, then Chromium desktop and mobile WebKit journeys
 npm run test:mcp-runtime # Shipped Worker + migrations in local workerd/D1
+npm run test:events-runtime # Live updates: Pages Function + Worker + browser client in local workerd
 ```
 
 `npm run test:e2e:built` reuses an existing build. Browser fixtures use synthetic

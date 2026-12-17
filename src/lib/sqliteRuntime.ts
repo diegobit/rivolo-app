@@ -110,6 +110,9 @@ export const ensureDatabaseSchema = (db: RivoloDatabase) => {
       target TEXT NOT NULL, day_id TEXT NOT NULL, revision INTEGER NOT NULL,
       value TEXT NOT NULL, error TEXT, PRIMARY KEY (target, day_id)
     );
+    CREATE TABLE IF NOT EXISTS onedrive_outbox (
+      context TEXT NOT NULL, item TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (context, item)
+    );
   `)
   // Upgrade early daily-sync databases without discarding their checkpoints.
   if (!queryRows<{ name: string }>(db, 'PRAGMA table_info(onedrive_daily_state)').some((column) => column.name === 'error')) {

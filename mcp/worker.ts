@@ -7,6 +7,7 @@ import { runMcpD1Cleanup } from '../functions/_lib/mcpCleanup.js'
 import { refreshIdleProviderCredentials } from '../functions/_lib/mcpCredentialKeepAlive.js'
 import { refreshDropboxAccessToken } from '../functions/_lib/dropboxOAuth.js'
 import { refreshGoogleAccessToken } from '../functions/_lib/googleOAuth.js'
+import { refreshOneDriveAccessToken } from '../functions/_lib/oneDriveOAuth.js'
 
 const metadataResponse = (env: RemoteMcpEnv) =>
   Response.json(
@@ -18,7 +19,7 @@ const metadataResponse = (env: RemoteMcpEnv) =>
   )
 
 export default {
-  async fetch(request: Request, env: RemoteMcpEnv): Promise<Response> {
+  async fetch(request: Request, env: RemoteMcpEnv, ctx: ExecutionContext): Promise<Response> {
     const { pathname } = new URL(request.url)
     if (
       request.method === 'GET' &&
@@ -29,7 +30,7 @@ export default {
     if (pathname !== '/mcp') {
       return new Response('Not found.', { status: 404 })
     }
-    return handleRemoteMcpRequest(request, env)
+    return handleRemoteMcpRequest(request, env, {}, ctx)
   },
 
   async scheduled(
@@ -47,7 +48,7 @@ export default {
         }),
     )
 
-    const { DROPBOX_CLIENT_ID, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET } = env
+    const { DROPBOX_CLIENT_ID, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, ONEDRIVE_CLIENT_ID, ONEDRIVE_CLIENT_SECRET } = env
     const refreshers = {
       ...(DROPBOX_CLIENT_ID
         ? {
@@ -61,6 +62,15 @@ export default {
               refreshGoogleAccessToken(refreshToken, {
                 GOOGLE_CLIENT_ID,
                 GOOGLE_CLIENT_SECRET,
+              }),
+          }
+        : {}),
+      ...(ONEDRIVE_CLIENT_ID && ONEDRIVE_CLIENT_SECRET
+        ? {
+            onedrive: (refreshToken: string) =>
+              refreshOneDriveAccessToken(refreshToken, {
+                ONEDRIVE_CLIENT_ID,
+                ONEDRIVE_CLIENT_SECRET,
               }),
           }
         : {}),

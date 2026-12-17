@@ -368,7 +368,7 @@ function WorkspaceEditor({
   const inAgentAccess = isWorkspaceInAgentAccess?.(workspace.key) ?? false
   const cloudSyncedClean = Boolean(status?.connected && !status.localDirty)
   const deleteDescription = cloudSyncedClean
-    ? 'Local notes on this device will be removed. Cloud files in Dropbox or Google Drive stay untouched.'
+    ? 'Local notes on this device will be removed. Your cloud files stay untouched.'
     : status?.connected && status.localDirty
       ? "This workspace has unsynced local changes that can't be recovered. Export it from Data first if you need a copy."
       : !status || status.provider

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Day } from '../../lib/dayRepository'
 import { addDays, formatHumanDate, getTodayId, parseDayId } from '../../lib/dates'
 import { isIOS } from '../../lib/device'
@@ -9,6 +9,10 @@ import {
   getMonospaceFontSize,
   getTitleFontFamily,
 } from '../../lib/fonts'
+import { DayBlameDetails } from '../../components/timeline/DayBlame'
+import { useShowAuthors, useWorkspaceDayAttribution, type DayAttributionSource } from '../../components/timeline/useDayAttribution'
+import { authorHue, authorInitials, groupLineAttribution, type BlameGroup } from '../../lib/editor/blameGutter'
+import { useOneDriveWorkspaces } from '../../store/useOneDriveWorkspaces'
 import { getWorkspaceStorage, useWorkspaceStore } from '../../lib/workspaceRuntime'
 import { requestWorkspaceDay } from '../../lib/workspacePresentation'
 import { WORKSPACE_SYNC_COMPLETED_EVENT, type WorkspaceSyncCompletedEvent } from '../../lib/workspaceEvents'
@@ -38,15 +42,59 @@ const dayHeading = (dayId: string, todayId: string) => {
   return { relative, humanDate, datePart, weekdayPart, size: relative === 'Today' ? 'text-[1.8rem]' : relative ? 'text-[1.5rem]' : 'text-[1.3rem]' }
 }
 
-function ReadOnlyDayContent({ day, style }: { day: Day; style: React.CSSProperties }) {
+function ReadOnlyDayContent({ day, style, source }: { day: Day; style: React.CSSProperties; source: DayAttributionSource | null }) {
+  const { attribution } = useWorkspaceDayAttribution(day.dayId, day.contentMd, day.updatedAt, source)
   const lines = useMemo(() => day.contentMd.replace(/\n+$/, '').split('\n'), [day.contentMd])
+  const groups = useMemo(
+    () => new Map(groupLineAttribution(attribution ?? [], day.dayId, lines).map((group) => [group.start, group])),
+    [attribution, day.dayId, lines],
+  )
+  const contentRef = useRef<HTMLDivElement>(null)
+  const [details, setDetails] = useState<{ group: BlameGroup; anchor: HTMLElement; top: number } | null>(null)
+  const toggleDetails = (group: BlameGroup, anchor: HTMLElement) => {
+    const top = anchor.getBoundingClientRect().bottom - contentRef.current!.getBoundingClientRect().top + 4
+    setDetails((current) => current?.group.start === group.start ? null : { group, anchor, top })
+  }
   return (
-    <div className="mt-2" style={style}>
-      {lines.map((line, index) => (
-        <p key={index} className="m-0 whitespace-pre-wrap break-words">
-          {line ? renderSyntaxLine(line, '', `${day.dayId}-${index}`) : <span>&nbsp;</span>}
-        </p>
-      ))}
+    <div
+      ref={contentRef}
+      className={`relative mt-2 ${source ? 'grid grid-cols-[44px_minmax(0,1fr)] sm:grid-cols-[36px_minmax(0,1fr)]' : ''}`}
+      style={style}
+    >
+      {lines.map((line, index) => {
+        const group = groups.get(index)
+        return (
+          <Fragment key={index}>
+            {group && (
+              <div
+                className="relative flex items-start justify-center"
+                style={{ gridColumn: 1, gridRow: `${group.start + 1} / ${group.end + 2}`, '--blame-hue': authorHue(group.author) } as React.CSSProperties}
+              >
+                {group.start !== group.end && (
+                  <span aria-hidden="true" className="absolute bottom-2 top-4 w-0.5 rounded-full bg-[hsl(var(--blame-hue)_var(--theme-blame-saturation)_var(--theme-blame-lightness))]" />
+                )}
+                <button
+                  type="button"
+                  className="z-10 inline-flex min-h-6 w-full items-center justify-center rounded focus-visible:outline-[var(--theme-accent)]"
+                  aria-label={group.author || 'Unknown author'}
+                  title={group.author || 'Unknown author'}
+                  aria-haspopup="dialog"
+                  aria-expanded={details?.group.start === group.start}
+                  onClick={(event) => toggleDetails(group, event.currentTarget)}
+                >
+                  <span className="flex h-5 w-7 items-center justify-center rounded-full bg-[hsl(var(--blame-hue)_var(--theme-blame-saturation)_var(--theme-blame-lightness))] font-sans text-[11px] font-semibold text-[hsl(var(--blame-hue)_45%_var(--theme-blame-text-lightness))]">
+                    {authorInitials(group.author)}
+                  </span>
+                </button>
+              </div>
+            )}
+            <p className="m-0 whitespace-pre-wrap break-words" style={source ? { gridColumn: 2, gridRow: index + 1 } : undefined}>
+              {line ? renderSyntaxLine(line, '', `${day.dayId}-${index}`) : <span>&nbsp;</span>}
+            </p>
+          </Fragment>
+        )
+      })}
+      {source && details && <DayBlameDetails {...details} left={0} onClose={() => setDetails(null)} />}
     </div>
   )
 }
@@ -57,6 +105,8 @@ const joinNames = (names: string[]) =>
 // A read projection of every notebook. It never writes: no editor mounts, and
 // opening a day switches to its own workspace first.
 export default function AllWorkspacesTimeline() {
+  const showAuthors = useShowAuthors()
+  const authorSources = useOneDriveWorkspaces()
   const registry = useWorkspaceStore((state) => state.registry)
   const selectView = useWorkspaceStore((state) => state.selectView)
   const fontPreference = useSettingsStore((state) => state.fontPreference)
@@ -240,7 +290,7 @@ export default function AllWorkspacesTimeline() {
                 onClick={() => void openSource(workspaceId, day.dayId)}
               />
             </div>
-            <ReadOnlyDayContent day={day} style={textStyle} />
+            <ReadOnlyDayContent day={day} style={textStyle} source={showAuthors ? authorSources.find((source) => source.workspaceId === workspaceId) ?? null : null} />
           </article>
         )
       })}

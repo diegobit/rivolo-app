@@ -2,15 +2,12 @@ import { useEffect, useState } from 'react'
 import type { ImportRollbackBackup } from '../../lib/importExport'
 import { claimPrimaryTabForSync } from '../../lib/tabSyncCoordinator'
 import { buttonPrimary, buttonSecondary } from '../../lib/ui'
-import type { SyncProviderId } from '../../lib/syncState'
 import { getWorkspaceStorage } from '../../lib/workspaceRuntime'
 import AccordionRow from './AccordionRow'
 
-export type CloudVersionHistory = {
-  provider: SyncProviderId
-  fileName: string
-  url: string
-}
+export type CloudVersionHistory =
+  | { provider: 'dropbox' | 'google-drive'; fileName: string; url: string }
+  | { provider: 'onedrive' }
 
 type DataSectionProps = {
   // The notebook whose backups this panel lists and restores; Settings
@@ -138,7 +135,9 @@ export default function DataSection({
 
             {cloudHistory && (
               <p className="text-xs text-slate-500">
-                {cloudHistory.provider === 'dropbox' ? (
+                {cloudHistory.provider === 'onedrive' ? (
+                  'OneDrive also keeps older versions of each day. Open a file’s version history in OneDrive to see them.'
+                ) : cloudHistory.provider === 'dropbox' ? (
                   <>
                     Dropbox also keeps older versions of {cloudHistory.fileName} for at least 30
                     days:{' '}

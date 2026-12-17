@@ -464,4 +464,98 @@ describe('useAutoSync tab coordination', () => {
       vi.restoreAllMocks()
     }
   })
+
+  it('pulls announced days once, without checking the whole notebook again', async () => {
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+    let subscription: WorkspaceLiveRelaySubscription | null = null
+    setWorkspaceLiveRelayHook((next) => { subscription = next })
+    const { unmount } = renderHook(() => useAutoSync(daily, 'dropbox', 'legacy'))
+    try {
+      await waitFor(() => expect(syncActions.pullFromSyncAndRefresh).toHaveBeenCalledOnce())
+      await act(async () => {})
+      syncActions.pullFromSyncAndRefresh.mockClear()
+      const announce = (...dayIds: string[]) => act(async () => {
+        for (const dayId of dayIds) subscription!.onEvent({ type: 'day-changed', dayId })
+      })
+      const pulled = () => syncActions.pullFromSyncAndRefresh.mock.calls.map(([options]) => options.dayIds)
+      await announce('2026-10-01', '2026-10-02')
+      expect(pulled()).toEqual([['2026-10-01', '2026-10-02']])
+
+      let finish!: (result: { status: string }) => void
+      syncActions.pullFromSyncAndRefresh.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+      await announce('2026-10-03')
+      await announce('2026-10-04')
+      await act(async () => { finish({ status: 'pulled' }) })
+      expect(pulled().slice(1)).toEqual([['2026-10-03'], ['2026-10-04']])
+    } finally {
+      unmount()
+      setWorkspaceLiveRelayHook(null)
+      vi.restoreAllMocks()
+    }
+  })
+
+  describe('the full check beside announced days', () => {
+    const MINUTE = 60_000
+    const full = { force: false, workspaceId: 'legacy' }
+    let announce: (dayId: string) => Promise<void>
+    let unmount: () => void
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    const pulls = () => syncActions.pullFromSyncAndRefresh.mock.calls.map(([options]) => options.dayIds ?? 'all')
+
+    beforeEach(async () => {
+      vi.useFakeTimers()
+      vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+      vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true)
+      let subscription: WorkspaceLiveRelaySubscription | null = null
+      setWorkspaceLiveRelayHook((next) => { subscription = next })
+      announce = (dayId) => act(async () => { subscription!.onEvent({ type: 'day-changed', dayId }) })
+      unmount = renderHook(() => useAutoSync(daily, 'dropbox', 'legacy')).unmount
+      await advance(0)
+      expect(pulls()).toEqual(['all'])
+      syncActions.pullFromSyncAndRefresh.mockClear()
+    })
+    afterEach(() => { unmount(); setWorkspaceLiveRelayHook(null); vi.restoreAllMocks() })
+
+    it('still finds a file edited outside Rivolo while notices keep arriving', async () => {
+      // 2026-09-09 changed in the cloud and nothing announces it.
+      let seen = false
+      syncActions.pullFromSyncAndRefresh.mockImplementation(async ({ dayIds }: { dayIds?: string[] }) => {
+        seen ||= !dayIds || dayIds.includes('2026-09-09')
+        return { status: 'pulled' }
+      })
+      for (let minute = 1; minute <= 2; minute++) { await advance(MINUTE); await announce('2026-10-01') }
+      expect(pulls()).toEqual([['2026-10-01'], ['2026-10-01']])
+      expect(seen).toBe(false)
+      await advance(MINUTE)
+      expect(seen).toBe(true)
+      expect(syncActions.pullFromSyncAndRefresh).toHaveBeenLastCalledWith(full)
+      await announce('2026-10-01')
+      expect(pulls().slice(2)).toEqual(['all', ['2026-10-01']])
+    })
+
+    it('joins the pass that follows when it comes due while a day is being pulled', async () => {
+      await advance(3 * MINUTE - 1_000)
+      let finish!: (result: { status: string }) => void
+      syncActions.pullFromSyncAndRefresh.mockReturnValueOnce(new Promise((resolve) => { finish = resolve }))
+      await announce('2026-10-01')
+      await advance(1_000)
+      await announce('2026-10-02')
+      expect(pulls()).toEqual([['2026-10-01']])
+      await act(async () => { finish({ status: 'pulled' }) })
+      expect(pulls()).toEqual([['2026-10-01'], 'all'])
+      // The full check covered the waiting day too.
+      await advance(MINUTE)
+      expect(pulls()).toHaveLength(2)
+    })
+
+    it('stays due after it fails, also when the retry has a day to pull', async () => {
+      syncActions.pullFromSyncAndRefresh.mockRejectedValueOnce(new Error('Network failed'))
+      await advance(3 * MINUTE)
+      await announce('2026-10-01')
+      expect(pulls()).toEqual(['all'])
+      await advance(10_000)
+      expect(pulls()).toEqual(['all', 'all'])
+    })
+  })
 })

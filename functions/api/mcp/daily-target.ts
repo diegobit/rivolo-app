@@ -67,6 +67,10 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       return jsonResponse({ enabled: true, mode: 'profile', profile: updatedProfile })
     }
 
+    // A OneDrive profile is created on its daily folder and never moves.
+    if (profile.provider === 'onedrive') {
+      return jsonResponse({ message: 'Agent access is not enabled for this provider.' }, 403)
+    }
     if (profile.dailyFolderId === folder) return respondWithUpdated(profile)
     const repository = mcpProfileRepository(env)
     const refreshToken = await repository.decryptCredential(profile.profileId)

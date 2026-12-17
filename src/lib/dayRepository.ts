@@ -100,6 +100,7 @@ type DayDatabase = Pick<DatabaseRuntime,
   | 'markNewDayForRecovery'
   | 'queryAll'
   | 'queryOne'
+  | 'refreshPendingDayDraft'
   | 'registerDayDraftRecoveryHandler'
   | 'runAtomicDatabaseMutation'
 >
@@ -118,6 +119,7 @@ export const createDayRepository = (database: DayDatabase) => {
     markNewDayForRecovery,
     queryAll,
     queryOne,
+    refreshPendingDayDraft,
     registerDayDraftRecoveryHandler,
     runAtomicDatabaseMutation,
   } = database
@@ -136,6 +138,18 @@ export const createDayRepository = (database: DayDatabase) => {
 
       const existing = readDayFromDatabase(db, draft.dayId)
       if (existing?.contentMd === draft.contentMd) {
+        completedDayIds.push(draft.dayId)
+        continue
+      }
+
+      // The stored day is exactly what this edit was typed on, as when the
+      // download the draft was merged with was lost together with the page.
+      if (existing && draft.editorContentMd !== undefined && existing.contentMd === draft.editorBaseMd) {
+        if (existing.contentMd !== draft.editorContentMd) {
+          writeDayContentInDatabase(db, draft.dayId, draft.editorContentMd)
+          changed = true
+          appliedDayIds.push(draft.dayId)
+        }
         completedDayIds.push(draft.dayId)
         continue
       }
@@ -266,13 +280,14 @@ export const createDayRepository = (database: DayDatabase) => {
       let contentToWrite = contentMd
       const titleToWrite = humanTitle
       if (options.draftGeneration !== undefined) {
+        refreshPendingDayDraft(db, dayId)
         const pending = getPendingDayDraft(dayId)
-        if (
-          isDayDraftGenerationStale(dayId, options.draftGeneration) ||
-          getCommittedDayDraftGeneration(dayId) >= options.draftGeneration
-        ) {
+        // A sync checkpoint or a hidden page may have written this draft before
+        // its own save ran. It is saved, unless newer typing is still waiting.
+        if (!pending && getCommittedDayDraftGeneration(dayId) >= options.draftGeneration) {
           return { day: readDayFromDatabase(db, dayId), changed: false }
         }
+        if (isDayDraftGenerationStale(dayId, options.draftGeneration)) return { day: null, changed: false }
         if (pending && pending.generation >= options.draftGeneration) {
           contentToWrite = pending.contentMd
           committedGeneration = pending.generation
@@ -287,7 +302,7 @@ export const createDayRepository = (database: DayDatabase) => {
         if (committedGeneration !== null) acknowledgePendingDayDraft(dayId, committedGeneration)
       },
     })
-    return result.changed ? result.day : null
+    return result.day
   }
 
   const moveDay = async (fromDayId: string, toDayId: string) => {

@@ -1,228 +1,15 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { closeStorage, createStorage, reopenStorage, type Storage } from '../test/helpers/storage'
+import { createDailyCloud, day, today, yesterday } from '../test/helpers/dailyCloud'
 
 vi.mock('./dropboxAuth', () => ({ authorizedDropboxFetch: (url: string, init?: RequestInit) => fetch(url, init) }))
 vi.mock('./googleDriveAuth', () => ({ authorizedGoogleDriveFetch: (url: string, init?: RequestInit) => fetch(url, init) }))
 
-const today = '2026-11-18'
-const yesterday = '2026-11-17'
-const day = (id: string, body: string) => `<!-- day:${id} -->\nNotebook\n---\n\n${body}`
-const legacy = `${day(today, 'First')}\n\n${day(yesterday, 'History')}`
-const json = (body: unknown, status = 200) => Response.json(body, { status })
-
-type RecordFile = {
-  id: string
-  name: string
-  parent?: string
-  path?: string
-  properties?: Record<string, string>
-  revisions: { id: string; text: string; modifiedTime: string }[]
-  trashed?: boolean
-}
+// Dropbox or Drive with its requests recorded.
 const makeCloud = (provider: 'dropbox' | 'google-drive') => {
-  let tick = 0
-  let race = false
-  let loseReply = false
-  let hideAfterLostReply = false
-  let rejectWrite = false
-  let hideSearch = false
-  let hideDirect = false
-  let raceDelete = false
-  let loseTrash = false
-  let advanceHead = false
-  let rejectRetention = false
-  let folderReplyLost = false
-  let nextReservation = 0
-  let incomplete = false
-  const files: RecordFile[] = []
-  const updates: string[] = []
-  const create = (name: string, parent?: string, path?: string, properties?: Record<string, string>, id = `id:${files.length}`) => {
-    const file = { id, name, parent, path, properties, revisions: [] }
-    files.push(file)
-    return file
-  }
-  const revise = (file: RecordFile, text: string) => {
-    const revision = { id: `rev-${++tick}`, text, modifiedTime: new Date(tick * 1000).toISOString() }
-    file.revisions.push(revision)
-    return revision
-  }
-  const root = create('rivolo')
-  const original = create('inbox.md', root.id, '/inbox.md', { rivoloSync: 'primary' })
-  revise(original, legacy)
-  const version = (file: RecordFile) => file.revisions.at(-1)?.id
-  const dropboxMeta = (file: RecordFile) => ({
-    '.tag': file.revisions.length ? 'file' : 'folder', id: file.id,
-    path_display: file.path, path_lower: file.path?.toLowerCase(), rev: version(file), server_modified: file.revisions.at(-1)?.modifiedTime,
-  })
-  const driveMeta = (file: RecordFile) => ({
-    id: file.id, name: file.name, parents: file.parent ? [file.parent] : [],
-    mimeType: file.revisions.length ? 'text/markdown' : 'application/vnd.google-apps.folder',
-    version: version(file), headRevisionId: version(file), modifiedTime: file.revisions.at(-1)?.modifiedTime, trashed: file.trashed,
-    appProperties: file.properties,
-  })
-  const find = (ref: string) => {
-    const parent = files.find((file) => ref.startsWith(file.id + '/'))
-    const path = parent ? parent.path + ref.slice(parent.id.length) : ref
-    return files.find((file) => !file.trashed && (file.id === ref || file.path === path))
-  }
-  const fetch = vi.fn(async (input: RequestInfo | URL, init: RequestInit = {}) => {
-    const url = new URL(String(input))
-    const method = init.method ?? 'GET'
-    if (provider === 'dropbox') {
-      const action = url.pathname.split('/').at(-1)
-      const body = (action === 'upload' || action === 'download')
-        ? JSON.parse(new Headers(init.headers).get('Dropbox-API-Arg')!)
-        : JSON.parse(String(init.body))
-      const file = find(body.path)
-      const missing = () => json({ error_summary: 'path/not_found/' }, 409)
-      if (action === 'get_metadata') return file ? json(dropboxMeta(file)) : missing()
-      if (action === 'create_folder_v2') return json({ metadata: dropboxMeta(create(body.path.split('/').at(-1), undefined, body.path)) })
-      if (action === 'list_folder') return json({
-        entries: files.filter((candidate) => !candidate.trashed && candidate.path?.startsWith(file!.path + '/')).map(dropboxMeta),
-        has_more: false, cursor: 'done',
-      })
-      if (action === 'download') {
-        const revision = files.flatMap((item) => item.revisions).find((item) => `rev:${item.id}` === body.path)
-        return revision ? new Response(revision.text) : missing()
-      }
-      if (action === 'upload') {
-        if (race && file) {
-          race = false
-          revise(file, day(today, 'Other device\n\nFirst'))
-        }
-        if (file && version(file) !== body.mode.update) return json({ error_summary: 'path/conflict/file/' }, 409)
-        const written = file ?? create(body.path.split('/').at(-1), undefined, body.path)
-        revise(written, String(init.body))
-        updates.push(written.name)
-        if (loseReply) { loseReply = false; throw new TypeError('Lost upload reply') }
-        return json(dropboxMeta(written))
-      }
-      if (action === 'delete_v2' && file && version(file) === body.parent_rev) {
-        file.trashed = true
-        return json({ metadata: dropboxMeta(file) })
-      }
-      throw new Error(`Unhandled Dropbox operation ${action}`)
-    }
-
-    const [, , , , ref, revisions, revisionId] = url.pathname.replace('/upload', '').split('/')
-    if (ref === 'generateIds') return json({ ids: [`reserved-${++nextReservation}`] })
-    const decoded = ref ? decodeURIComponent(ref) : undefined
-    const file = decoded ? files.find((item) => item.id === decoded) : undefined
-    if (revisions === 'revisions' && file) {
-      if (!revisionId) {
-        const listed = json({ revisions: file.revisions })
-        if (advanceHead && file.revisions.length >= 3) {
-          advanceHead = false
-          const content = file.revisions.at(-1)!.text.trimEnd()
-          revise(file, `${content}\n\nFollow-up`)
-        }
-        return listed
-      }
-      const revision = file.revisions.find((item) => item.id === revisionId)
-      if (method === 'PATCH') {
-        if (rejectRetention) {
-          rejectRetention = false
-          return json({}, 503)
-        }
-        expect(JSON.parse(String(init.body))).toEqual({ keepForever: true })
-        return json(revision)
-      }
-      return new Response(revision?.text)
-    }
-    if (method === 'GET' && hideDirect && decoded?.startsWith('reserved-')) return json({}, 404)
-    if (method === 'GET' && file) return url.searchParams.get('alt') === 'media'
-      ? new Response(file.revisions.at(-1)?.text) : json(driveMeta(file))
-    if (method === 'GET' && ref) return json({}, 404)
-    if (method === 'GET') {
-      const q = url.searchParams.get('q') ?? ''
-      const parent = q.match(/'([^']+)' in parents/)?.[1]
-      const dayId = q.match(/key='rivoloDay' and value='([^']+)'/)?.[1]
-      if (hideSearch && (q.includes('rivoloDailySource') || q.includes('rivoloNotebook'))) return json({ files: [] })
-      if (incomplete && q.includes('rivoloNotebook')) return json({ files: [], incompleteSearch: true })
-      return json({ files: files.filter((item) => !item.trashed && item.parent === parent &&
-        (q.includes('rivoloDailySource') ? item.properties?.rivoloDailySource
-          : q.includes('rivoloNotebook') ? item.properties?.rivoloNotebook && (!dayId || item.properties.rivoloDay === dayId)
-            : item.properties?.rivoloSync === 'primary')).map(driveMeta) })
-    }
-    if (method === 'PATCH' && file && url.searchParams.has('uploadType')) {
-      if (rejectWrite) { rejectWrite = false; throw new TypeError('Request never reached Drive') }
-      if (race) {
-        race = false
-        revise(file, day(today, 'Other device\n\nFirst'))
-      }
-      revise(file, String(init.body))
-      updates.push(file.name)
-      if (loseReply) {
-      loseReply = false
-      if (hideAfterLostReply) hideDirect = true
-      throw new TypeError('Lost upload reply')
-    }
-      return json(driveMeta(file))
-    }
-    if (method === 'PATCH' && file) {
-      const update = JSON.parse(String(init.body))
-      if (update.appProperties) file.properties = { ...file.properties, ...update.appProperties }
-      if (update.trashed && raceDelete) {
-        raceDelete = false
-        revise(file, day(today, 'Arrived during trash'))
-      }
-      if (typeof update.trashed === 'boolean') file.trashed = update.trashed
-      if (update.trashed && loseTrash) { loseTrash = false; throw new TypeError('Lost trash reply') }
-      return json(driveMeta(file))
-    }
-    if (method === 'POST' && url.searchParams.has('uploadType')) {
-      const lines = String(init.body).split('\r\n')
-      const meta = JSON.parse(lines[3])
-      if (files.some((file) => file.id === meta.id)) return json({}, 409)
-      const file = create(meta.name, meta.parents[0], undefined, meta.appProperties, meta.id)
-      revise(file, lines.slice(7, -2).join('\r\n'))
-      updates.push(file.name)
-      if (loseReply) {
-      loseReply = false
-      if (hideAfterLostReply) hideDirect = true
-      throw new TypeError('Lost upload reply')
-    }
-      return json(driveMeta(file))
-    }
-    if (method === 'POST') {
-      const { id, name, parents, appProperties } = JSON.parse(String(init.body))
-      if (files.some((file) => file.id === id)) return json({}, 409)
-      const folder = create(name, parents[0], undefined, appProperties, id)
-      if (folderReplyLost) {
-        folderReplyLost = false
-        hideDirect = true
-        throw new TypeError('Lost folder reply')
-      }
-      return json(driveMeta(folder))
-    }
-    throw new Error(`Unhandled Drive operation ${method} ${url}`)
-  })
-  return {
-    fetch, root, original, updates,
-    changeOriginal: (content: string) => revise(original, content),
-    race: () => { race = true },
-    loseReply: (hideResult = false) => { loseReply = true; hideAfterLostReply = hideResult },
-    rejectWrite: () => { rejectWrite = true },
-    lag: (search: boolean, direct = false) => { hideSearch = search; hideDirect = direct },
-    loseFolder: () => { folderReplyLost = true },
-    folders: () => files.filter((file) => file.properties?.rivoloDailySource).length,
-    raceDelete: () => { raceDelete = true },
-    loseTrash: () => { loseTrash = true },
-    advanceHead: () => { advanceHead = true },
-    rejectRetention: () => { rejectRetention = true },
-    trashDay: (id: string) => { files.find((file) => file.name === `${id}.md`)!.trashed = true },
-    trashFolders: () => { for (const file of files) if (file.properties?.rivoloDailySource) file.trashed = true },
-    reviseDay: (id: string, text: string) => revise(files.find((file) => file.name === `${id}.md`)!, text),
-    incomplete: () => { incomplete = true },
-    duplicate: (dayId: string, text: string) => {
-      const existing = files.find((file) => file.name === `${dayId}.md`)!
-      revise(create(existing.name, existing.parent, existing.path, existing.properties), text)
-    },
-    copies: (dayId: string) => files.filter((file) => !file.trashed && file.name === `${dayId}.md`).map((file) => file.revisions.at(-1)?.text),
-    modifiedAt: (id: string) => Date.parse(files.find((file) => file.name === `${id}.md`)!.revisions.at(-1)!.modifiedTime),
-    current: (id: string) => files.find((file) => !file.trashed && file.name === `${id}.md`)?.revisions.at(-1)?.text,
-  }
+  const cloud = createDailyCloud(provider)
+  return { ...cloud, fetch: vi.fn(cloud.fetch) }
 }
 
 let storage: Storage
@@ -581,6 +368,15 @@ it.each(['dropbox', 'google-drive'] as const)('preserves post-cutover legacy edi
 // The shared engine owns forced replacement and file identity across deletion.
 // Exercise both daily protocols with the real journal and persisted backups.
 describe.each(['dropbox', 'google-drive'] as const)('%s daily recovery', (provider) => {
+  type Call = [input: RequestInfo | URL, init?: RequestInit]
+  const isListing = ([input]: Call) => {
+    const q = new URL(String(input)).searchParams.get('q')
+    return provider === 'dropbox' ? String(input).endsWith('/list_folder')
+      : Boolean(q?.includes('rivoloNotebook') && !q.includes('rivoloDay'))
+  }
+  const looksUpDay = (id: string) => ([input, init]: Call) => provider === 'dropbox'
+    ? String(init?.body).includes(id) : new URL(String(input)).searchParams.get('q')?.includes(id)
+  const isUpload = ([input]: Call) => String(input).includes(provider === 'dropbox' ? '/files/upload' : 'uploadType=')
   const start = async (archive?: string) => {
     const cloud = makeCloud(provider)
     if (archive) cloud.changeOriginal(archive)
@@ -605,14 +401,20 @@ describe.each(['dropbox', 'google-drive'] as const)('%s daily recovery', (provid
     expect(cloud.fetch).toHaveBeenCalledTimes(2)
     expect((await storage.repository.getDay(ids[0]))?.contentMd).toBe('Before')
 
+    // A few notices go straight to their own files, even after a listing.
+    cloud.fetch.mockClear()
+    const smallBatch = ids.slice(1, 4)
+    await sync.pullFromSync({ dayIds: smallBatch })
+    for (const id of smallBatch) expect(cloud.fetch.mock.calls.some(looksUpDay(id))).toBe(true)
+    expect(cloud.fetch.mock.calls.some(isListing)).toBe(false)
+
     cloud.reviseDay(ids[1], day(ids[1], 'Changed'))
     cloud.trashDay(ids[2])
     cloud.fetch.mockClear()
     await sync.pullFromSync({ dayIds })
     expect((await storage.repository.getDay(ids[1]))?.contentMd).toBe('Changed')
     expect(await storage.repository.getDay(ids[2])).toBeFalsy()
-    expect(cloud.fetch.mock.calls.some(([input, init]) => provider === 'dropbox'
-      ? String(init?.body).includes(ids[2]) : new URL(String(input)).searchParams.get('q')?.includes(ids[2]))).toBe(true)
+    expect(cloud.fetch.mock.calls.some(looksUpDay(ids[2]))).toBe(true)
     expect((await storage.repository.getDay(ids[0]))?.contentMd).toBe('Before')
   })
 
@@ -638,6 +440,44 @@ describe.each(['dropbox', 'google-drive'] as const)('%s daily recovery', (provid
     await sync.pushToSync(true)
     expect((await storage.repository.getDay(today))?.contentMd).toBe('First')
     expect(cloud.current(today)).toContain('First')
+  })
+
+  it('asks again when keeping this device’s copy failed, even after a restart', async () => {
+    const { cloud } = await start()
+    await storage.repository.saveDay(today, 'This device', 'Notebook')
+    cloud.reviseDay(today, day(today, 'Other device'))
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).includes('/upload')) throw new TypeError('Connection lost')
+      return cloud.fetch(input, init)
+    })
+    await expect((await import('./sync')).pushToSync(true)).rejects.toThrow('Connection lost')
+    storage = await reopenStorage(storage)
+    vi.stubGlobal('fetch', cloud.fetch)
+    const sync = await import('./sync')
+    await expect(sync.pushToSync()).rejects.toThrow('did not finish')
+    await expect(sync.pullFromSync({ dayIds: [today] })).rejects.toThrow('did not finish')
+    expect((await storage.repository.getDay(today))?.contentMd).toBe('This device')
+    expect(cloud.current(today)).toContain('Other device')
+
+    await sync.pushToSync(true)
+    expect(cloud.current(today)).toBe(`<!-- day:${today} -->\nNotebook\n--------\n\nThis device`)
+    await expect(sync.pushToSync()).resolves.toEqual({ status: 'clean' })
+  })
+
+  it('never discards a copy saved while this device’s copy uploads', async () => {
+    const { cloud, sync } = await start()
+    await storage.repository.saveDay(today, 'This device', 'Notebook')
+    cloud.race()
+    await sync.pushToSync(true).catch((error: Error) => expect(error.message).toContain('did not finish'))
+    expect(cloud.current(today)).toContain('Other device')
+    expect((await storage.repository.getDay(today))?.contentMd).toContain('This device')
+  })
+
+  it('writes the plain notebook Markdown, without line authors', async () => {
+    const { cloud, sync } = await start()
+    await storage.repository.saveDay(today, 'First\n\nMine', 'Notebook')
+    await sync.pushToSync()
+    expect(cloud.current(today)).toBe(`<!-- day:${today} -->\nNotebook\n--------\n\nFirst\n\nMine`)
   })
 
   it('preserves new and edited days saved during a forced download', async () => {
@@ -672,6 +512,102 @@ describe.each(['dropbox', 'google-drive'] as const)('%s daily recovery', (provid
     await sync.pushToSync()
     expect(cloud.current(today)).toContain('New file by Bob')
     expect((await storage.repository.getDay(today))?.contentMd).toBe('New file by Bob')
+  })
+
+  it('keeps days typed or saved while a forced download is still listing the notebook', async () => {
+    const { cloud, sync } = await start()
+    const other = '2026-10-04'
+    const { registerPendingEditorSaves } = await import('./pendingEditorSaves')
+    const unregister = registerPendingEditorSaves(() => [yesterday])
+    cloud.reviseDay(today, day(today, 'Updated cloud'))
+    cloud.reviseDay(yesterday, day(yesterday, 'Must not replace the draft'))
+    let saved = false
+    vi.stubGlobal('fetch', async (...call: Call) => {
+      if (!saved && isListing(call)) {
+        saved = true
+        unregister() // Only the draft snapshot from the start of the pull can protect yesterday now.
+        await storage.repository.saveDay(other, 'New during listing', 'Notebook')
+      }
+      return cloud.fetch(...call)
+    })
+    try {
+      const result = await sync.pullFromSync({ force: true })
+      expect(new Set(result.deferredDayIds)).toEqual(new Set([yesterday, other]))
+    } finally { unregister() }
+    expect((await storage.repository.getDay(yesterday))?.contentMd).toBe('History')
+    expect((await storage.repository.getDay(other))?.contentMd).toBe('New during listing')
+    expect((await storage.repository.getDay(today))?.contentMd).toBe('Updated cloud')
+    expect(await sync.getActiveProviderStatus()).toMatchObject({ offlineReady: false })
+  })
+
+  it('downloads clean days after a failed push without retrying or losing the pending ones', async () => {
+    const { cloud, sync } = await start()
+    const { DailyPushError } = await import('./syncState')
+    const other = '2026-11-16'
+    await storage.repository.saveDay(other, 'Third', 'Notebook')
+    await sync.pushToSync()
+    // Keeping this device's copy of an unedited day is pending work too.
+    cloud.reviseDay(other, day(other, 'Cloud copy not chosen'))
+    const offline = async (...call: Call) => isUpload(call) ? new Response('{}', { status: 503 }) : cloud.fetch(...call)
+    vi.stubGlobal('fetch', offline)
+    await expect(sync.pushToSync(true)).rejects.toBeInstanceOf(DailyPushError)
+    await storage.repository.saveDay(today, 'Still pending', 'Notebook')
+    await expect(sync.pushToSync()).rejects.toBeInstanceOf(DailyPushError)
+
+    cloud.reviseDay(yesterday, day(yesterday, 'Independent update'))
+    const uploads: string[] = []
+    vi.stubGlobal('fetch', async (...call: Call) => {
+      if (isUpload(call)) uploads.push(String(call[0]))
+      return offline(...call)
+    })
+    expect(await sync.pullFromSync({ skipDirty: true })).toMatchObject({ status: 'pulled' })
+    expect(uploads).toEqual([])
+    expect((await storage.repository.getDay(yesterday))?.contentMd).toBe('Independent update')
+    expect((await storage.repository.getDay(today))?.contentMd).toBe('Still pending')
+    expect((await storage.repository.getDay(other))?.contentMd).toBe('Third')
+    expect(await sync.getActiveProviderStatus()).toMatchObject({ localDirty: true, offlineReady: false })
+
+    // A catch-up download that fails itself is still reported.
+    cloud.reviseDay(yesterday, 'No day marker')
+    await expect(sync.pullFromSync({ skipDirty: true })).rejects.toThrow('valid day marker')
+
+    // The pending edit survives a restart and reaches the cloud once it can.
+    storage = await reopenStorage(storage)
+    vi.stubGlobal('fetch', cloud.fetch)
+    await (await import('./sync')).pushToSync()
+    expect(cloud.current(today)).toContain('Still pending')
+  })
+
+  it('writes a plain upload checkpoint once and still stores the revision applied by a merge', async () => {
+    const { cloud, sync } = await start()
+    const putsDuring = async (run: () => Promise<unknown>) => {
+      await storage.db.flushDatabaseSave()
+      const put = vi.spyOn(IDBObjectStore.prototype, 'put')
+      try { await run(); return put.mock.calls.length } finally { put.mockRestore() }
+    }
+    await storage.repository.saveDay(today, 'First\n\nMine', 'Notebook')
+    const plain = await putsDuring(() => sync.pushToSync())
+    // Pending upload, checkpoint and summary. Drive also records its revision race.
+    expect(plain).toBe(provider === 'dropbox' ? 3 : 4)
+
+    await storage.repository.saveDay(today, 'First\n\nMine\n\nMore', 'Notebook')
+    cloud.reviseDay(today, day(today, 'Theirs\n\nFirst\n\nMine'))
+    expect(await putsDuring(() => sync.pushToSync())).toBeGreaterThan(plain)
+    storage = await reopenStorage(storage)
+    expect((await storage.repository.getDay(today))?.contentMd).toBe('Theirs\n\nFirst\n\nMine\n\nMore')
+    const reopened = await import('./sync')
+    expect(await reopened.getActiveProviderStatus()).toMatchObject({ localDirty: false })
+    expect(await reopened.pullFromSync()).toMatchObject({ status: 'noop' })
+  })
+
+  it('does not delete a file that replaced the synced one', async () => {
+    const { cloud, sync } = await start()
+    cloud.trashDay(today)
+    cloud.duplicate(today, day(today, 'Replacement by Bob'))
+    await storage.repository.deleteDay(today)
+    await sync.pushToSync()
+    expect(cloud.current(today)).toContain('Replacement by Bob')
+    expect((await storage.repository.getDay(today))?.contentMd).toBe('Replacement by Bob')
   })
 })
 

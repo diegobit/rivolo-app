@@ -4,6 +4,9 @@
 export type ProviderAccessTokenGrant = {
   accessToken: string
   expiresInSeconds: number
+  // Set when the refresh also replaced the stored refresh token: the key later
+  // requests will look up.
+  nextKey?: string
 }
 
 export type ProviderAccessToken = {
@@ -27,8 +30,9 @@ const sha256Hex = async (value: string) => {
   ).join('')
 }
 
-// A rotated or replaced refresh token produces a new key, so it never reuses
-// an access token minted from the previous credential.
+// A replaced refresh token produces a new key, so it never reuses an access
+// token minted from another credential. A refresh that rotates its own token can
+// name the next key, or every request would refresh again.
 export const providerAccessTokenKey = async (
   profileId: string,
   refreshToken: string,
@@ -61,8 +65,10 @@ export const createProviderAccessTokenCache = ({
         expiresAt: now() + grant.expiresInSeconds * 1000 - EXPIRY_MARGIN_MS,
       }
       if (token.expiresAt > now()) {
-        entries.delete(key)
-        entries.set(key, token)
+        for (const name of grant.nextKey ? [key, grant.nextKey] : [key]) {
+          entries.delete(name)
+          entries.set(name, token)
+        }
         while (entries.size > maxEntries) {
           const oldest = entries.keys().next().value
           if (oldest === undefined) break
@@ -74,7 +80,10 @@ export const createProviderAccessTokenCache = ({
 
     // Drop a token the provider rejected, unless a newer one replaced it.
     reject(key: string, accessToken: string) {
-      if (entries.get(key)?.accessToken === accessToken) entries.delete(key)
+      if (entries.get(key)?.accessToken !== accessToken) return
+      for (const [name, entry] of entries) {
+        if (entry.accessToken === accessToken) entries.delete(name)
+      }
     },
   }
 }

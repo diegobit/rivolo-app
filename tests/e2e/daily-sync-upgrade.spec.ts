@@ -1,5 +1,6 @@
 import { expect, test } from 'playwright/test'
 import { connectDropbox } from './helpers/dropbox'
+import { pressBetweenSyncs } from './helpers/syncControls'
 
 test.use({ serviceWorkers: 'block' })
 
@@ -57,7 +58,7 @@ test('Dropbox upgrade keeps the original and enables daily sync', async ({ page 
   await expect(upgrade).toBeEnabled()
   await upgrade.scrollIntoViewIfNeeded()
   await capture('before')
-  await upgrade.click()
+  await pressBetweenSyncs(upgrade)
   const status = page.getByText('Daily sync is on. Each day has its own Markdown file.')
   await expect(status).toBeVisible()
   await expect.poll(() => entries.find((item) => item.path.endsWith('/2026-11-18.md'))?.content).toContain('Keep this note')

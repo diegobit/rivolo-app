@@ -1,5 +1,6 @@
 import { test, expect, type Page } from 'playwright/test'
 import { connectDropbox } from './helpers/dropbox'
+import { pressBetweenSyncs } from './helpers/syncControls'
 
 // A refused token refresh disconnects the provider without deselecting it and
 // records no lasting error. Only Dropbox's HTTP and the refused refresh are
@@ -25,7 +26,7 @@ test('a lost sign-in warns on the Timeline until the provider reconnects', async
   await page.route('**/api/dropbox/token', (route) =>
     route.fulfill({ status: 401, json: { error: 'Sign in to Dropbox again.', code: 'AUTH_RECONNECT' } }))
   await page.reload()
-  await page.getByRole('button', { name: 'Push to Dropbox', exact: true }).click()
+  await pressBetweenSyncs(page.getByRole('button', { name: 'Push to Dropbox', exact: true }))
   await expect(page.locator('#settings-sync').getByText('Not connected', { exact: true }).first()).toBeVisible()
 
   await page.goto('/')

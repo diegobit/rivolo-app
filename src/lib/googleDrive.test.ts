@@ -125,3 +125,39 @@ it('paces ambiguous history checks and keeps later edits dirty until the upload 
     time.mockRestore()
   }
 })
+
+// Drive can answer an identical upload with the head it already had. Only the
+// stored bytes tell that apart from an upload that another writer replaced.
+it.each([true, false])('checks the cloud text when Drive reuses the revision (text matches=%s)', async (matches) => {
+  await storage.repository.saveDay('2026-06-21', 'local upload')
+  const { adapter, cloud, fetchMock } = await createCloud('google-drive', storage)
+  cloud.headAfter = cloud.headBefore
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) =>
+    !matches && String(input).includes('alt=media') ? new Response('someone else’s text') : fetchMock(input, init))
+  const result = await adapter.push()
+  if (matches) expect(result).toEqual({ status: 'pushed' })
+  else expect(result).toMatchObject({ attention: expect.stringContaining('compare both copies') })
+  expect(await adapter.getStatus()).toMatchObject({ localDirty: !matches, lastRemoteVersion: matches ? '2' : '1' })
+  expect(cloud.uploads).toHaveLength(1)
+})
+
+it('refuses to upload when Drive does not report the current revision', async () => {
+  await storage.repository.saveDay('2026-06-21', 'local upload')
+  const { adapter, cloud } = await createCloud('google-drive', storage)
+  cloud.headBefore = undefined
+  await expect(adapter.push()).rejects.toThrow('could not verify the current revision')
+  expect(cloud.uploads).toEqual([])
+  expect(await adapter.getStatus()).toMatchObject({ localDirty: true })
+})
+
+it('does not finish an upload check with another account', async () => {
+  await storage.repository.saveDay('2026-06-21', 'local upload')
+  const { adapter, cloud, state } = await createCloud('google-drive', storage)
+  const missing = cloud.revisions.pop()!
+  expect(await adapter.push()).toHaveProperty('attention')
+  cloud.revisions.push(missing)
+  await state({ accountId: 'someone-else' })
+  await expect(adapter.push()).rejects.toThrow('account used for the pending upload')
+  expect(await adapter.getStatus()).toMatchObject({ localDirty: true, lastRemoteVersion: '1' })
+  expect(cloud.uploads).toHaveLength(1)
+})

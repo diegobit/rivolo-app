@@ -1,5 +1,7 @@
 import { expect, test, type Page } from 'playwright/test'
 import { connectDropbox } from './helpers/dropbox'
+import { connectGoogleDrive, routeGoogleSignIn } from './helpers/googleDrive'
+import { pressBetweenSyncs } from './helpers/syncControls'
 
 test.use({ serviceWorkers: 'block' })
 
@@ -48,24 +50,7 @@ async function callMcp(page: Page, token: string, method: string, params?: Recor
 }
 
 async function routeGoogleDrive(page: Page) {
-  await page.context().route('https://accounts.google.com/gsi/client', (route) =>
-    route.fulfill({
-      contentType: 'application/javascript',
-      body: `window.google = {
-        accounts: {
-          oauth2: {
-            initCodeClient: function (config) {
-              return {
-                requestCode: function () {
-                  setTimeout(function () { config.callback({ code: 'fixture-google-code' }) }, 0)
-                },
-              }
-            },
-          },
-        },
-      }`,
-    }),
-  )
+  await routeGoogleSignIn(page)
 
   const folder = {
     id: 'gdrive-fixture-folder',
@@ -174,7 +159,7 @@ async function setDropboxPath(page: Page, path: string) {
   const input = page.getByLabel('Dropbox path', { exact: true })
   if ((await input.inputValue()) !== path) {
     await input.fill(path)
-    await page.getByRole('button', { name: 'Save', exact: true }).click()
+    await pressBetweenSyncs(page.getByRole('button', { name: 'Save', exact: true }))
     await expect(input).toHaveValue(path)
   }
 }
@@ -185,18 +170,12 @@ async function connectGoogleDriveOnSelectedWorkspace(page: Page) {
   )
   await page.getByRole('button', { name: /^Google Drive / }).click()
   expect((await configResponse).status()).toBe(200)
-  await expect
-    .poll(() => page.evaluate(() => Boolean(window.google?.accounts?.oauth2)))
-    .toBe(true)
   const exchanged = page.waitForResponse((response) =>
     response.url().endsWith('/api/google-drive/exchange'),
   )
-  await page.getByRole('button', { name: 'Connect Google Drive', exact: true }).click()
+  await connectGoogleDrive(page)
   expect((await exchanged).status()).toBe(200)
-  await expect(
-    page.getByText('Google Drive connected and activated.', { exact: true }),
-  ).toBeVisible()
-  await page.getByRole('button', { name: 'Push to Google Drive', exact: true }).click()
+  await pressBetweenSyncs(page.getByRole('button', { name: 'Push to Google Drive', exact: true }))
   await expect(page.getByText('Uploaded to Google Drive.', { exact: true })).toBeVisible()
 }
 
@@ -215,8 +194,8 @@ test('custom workspaces: enable one MCP connection, create a token, remove one w
 
   await openAssistant(page)
   const agentSection = page.locator('#settings-agent-access')
-  await expect(agentSection.getByLabel('Include Journal in Agent access')).toBeChecked()
-  await expect(agentSection.getByLabel('Include Studio in Agent access')).toBeChecked()
+  await expect(agentSection.getByLabel('Include Journal in Agent access')).not.toBeChecked()
+  await expect(agentSection.getByLabel('Include Studio in Agent access')).not.toBeChecked()
 
   const journalRow = agentSection
     .getByLabel('Include Journal in Agent access')
@@ -231,6 +210,8 @@ test('custom workspaces: enable one MCP connection, create a token, remove one w
   await expect(agentSection.getByText(/Dropbox · Browser Fixture · fixture@example\.test/)).toBeVisible()
   await expect(agentSection.getByText(/Google Drive · Google Fixture · google@example\.test/)).toBeVisible()
 
+  await agentSection.getByLabel('Include Journal in Agent access').check()
+  await agentSection.getByLabel('Include Studio in Agent access').check()
   await agentSection.getByRole('button', { name: 'Enable Agent access', exact: true }).click()
   await expect(agentSection.getByText('Journal & Studio', { exact: true })).toBeVisible()
   await expect(agentSection.getByRole('checkbox')).toHaveCount(0)
@@ -355,6 +336,8 @@ test('deleting a workspace included in Agent access removes its member cleanly',
 
   await openAssistant(page)
   const agentSection = page.locator('#settings-agent-access')
+  await agentSection.getByLabel('Include Journal in Agent access').check()
+  await agentSection.getByLabel('Include Studio in Agent access').check()
   await agentSection.getByRole('button', { name: 'Enable Agent access', exact: true }).click()
   await expect(agentSection.getByText('Journal & Studio', { exact: true })).toBeVisible()
 

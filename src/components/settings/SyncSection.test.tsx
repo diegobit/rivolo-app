@@ -22,6 +22,7 @@ const notConnectedSummary: SyncProviderSummary = {
 const bothConnected = {
   dropbox: connectedSummary,
   'google-drive': connectedSummary,
+  onedrive: notConnectedSummary,
 }
 
 const baseProps = {
@@ -85,8 +86,8 @@ const openSyncRow = async (id: string) => {
 }
 
 describe('SyncSection', () => {
-  it('starts with both provider rows collapsed when no sync provider is active', () => {
-    render(<SyncSection {...baseProps} activeProvider={null} />)
+  it('offers only the configured providers, with their rows collapsed', () => {
+    render(<SyncSection {...baseProps} activeProvider={null} providers={['dropbox', 'google-drive']} />)
 
     const rowHeaders = screen
       .getAllByRole('button')
@@ -399,6 +400,7 @@ describe('SyncSection', () => {
         summaries={{
           dropbox: notConnectedSummary,
           'google-drive': notConnectedSummary,
+          onedrive: notConnectedSummary,
         }}
       />,
     )
@@ -474,5 +476,35 @@ describe('SyncSection', () => {
       />,
     )
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+  })
+
+  it('explains who sees author names and why the OneDrive folder cannot be used', async () => {
+    const onSaveTarget = vi.fn()
+    render(
+      <SyncSection
+        {...baseProps}
+        activeProvider="onedrive"
+        provider="onedrive"
+        daily
+        summaries={{ ...bothConnected, onedrive: { ...connectedSummary, target: '/Rivolo' } }}
+        targetDraft="/Team"
+        targetDirty
+        targetMessage="Personal already syncs with this OneDrive folder."
+        onSaveTarget={onSaveTarget}
+      />,
+    )
+    await openSyncRow('onedrive')
+    expect(screen.getByText(/Everyone with access to the folder can see them/)).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'OneDrive folder path or sharing link' }))
+      .toHaveAccessibleDescription('Personal already syncs with this OneDrive folder.')
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(onSaveTarget).toHaveBeenCalledOnce()
+  })
+
+  it('lets an expired OneDrive sign-in be reconnected or removed', async () => {
+    render(<SyncSection {...baseProps} activeProvider="onedrive" provider="onedrive" />)
+    await openSyncRow('onedrive')
+    expect(screen.getByRole('button', { name: 'Connect OneDrive' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Disconnect OneDrive' })).toBeEnabled()
   })
 })

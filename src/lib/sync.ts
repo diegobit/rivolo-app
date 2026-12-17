@@ -1,5 +1,6 @@
 import { dropboxProvider } from './dropbox'
 import { googleDriveProvider } from './googleDrive'
+import { oneDriveProvider } from './oneDrive'
 import { getSyncState, updateSyncState } from './syncState'
 import { lazy } from './lazy'
 import type { SyncProviderId } from './syncState'
@@ -191,6 +192,7 @@ export const {
   providers: {
     dropbox: dropboxProvider,
     'google-drive': googleDriveProvider,
+    onedrive: oneDriveProvider,
   },
   getSyncState: lazy(() => getSyncState),
   updateSyncState: lazy(() => updateSyncState),

@@ -2,6 +2,7 @@ import {
   ProviderProfileRepository,
   ProviderProfileValidationError,
   providerProfileTargetKey,
+  toProfileMetadata,
   validateProviderProfileInput,
   type Provider,
   type ProviderProfileInput,
@@ -80,6 +81,7 @@ type MemberProfileRow = {
   google_file_id: string | null
   google_folder_id: string | null
   google_file_name: string | null
+  onedrive_folder_name: string | null
   time_zone: string
   created_at: string
   updated_at: string
@@ -111,6 +113,7 @@ type SetupTargetRow = {
   google_file_id: string | null
   google_folder_id: string | null
   google_file_name: string | null
+  onedrive_folder_name: string | null
   daily_folder_id: string | null
   time_zone: string
   encrypted_refresh_token: string
@@ -263,37 +266,6 @@ const constantTimeEqual = (left: string, right: string) => {
   return diff === 0
 }
 
-const rowToProfileMetadata = (row: MemberProfileRow): ProviderProfileMetadata => {
-  const base = {
-    profileId: row.profile_id,
-    providerAccountId: row.provider_account_id,
-    providerEmail: row.provider_email,
-    providerName: row.provider_name,
-    timeZone: row.time_zone,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-    revokedAt: row.revoked_at,
-    ...(row.daily_folder_id ? { dailyFolderId: row.daily_folder_id } : {}),
-  }
-
-  if (row.provider === 'dropbox') {
-    if (!row.dropbox_path) throw new Error('Dropbox profile has no target path.')
-    return { ...base, provider: 'dropbox', target: { path: row.dropbox_path } }
-  }
-  if (!row.google_file_id || !row.google_file_name) {
-    throw new Error('Google Drive profile has an incomplete target.')
-  }
-  return {
-    ...base,
-    provider: 'google-drive',
-    target: {
-      fileId: row.google_file_id,
-      folderId: row.google_folder_id,
-      fileName: row.google_file_name,
-    },
-  }
-}
-
 export const connectionApprovalTarget = (connection: McpConnectionMetadata): string => {
   const members = [...connection.members]
     .sort(compareWorkspaceDescriptors)
@@ -370,6 +342,7 @@ export class McpConnectionRepository {
           profile.google_file_id,
           profile.google_folder_id,
           profile.google_file_name,
+          profile.onedrive_folder_name,
           profile.time_zone,
           profile.created_at,
           profile.updated_at,
@@ -391,7 +364,7 @@ export class McpConnectionRepository {
       workspaceKey: row.workspace_key,
       workspaceLabel: row.workspace_label,
       displayOrder: row.display_order,
-      profile: rowToProfileMetadata(row),
+      profile: toProfileMetadata(row),
     }))
     if (members.length === 0) return null
 
@@ -433,6 +406,7 @@ export class McpConnectionRepository {
           profile.google_file_id,
           profile.google_folder_id,
           profile.google_file_name,
+          profile.onedrive_folder_name,
           profile.time_zone,
           profile.created_at,
           profile.updated_at,
@@ -460,7 +434,7 @@ export class McpConnectionRepository {
         workspaceKey: row.workspace_key,
         workspaceLabel: row.workspace_label,
         displayOrder: row.display_order,
-        profile: rowToProfileMetadata(row),
+        profile: toProfileMetadata(row),
         providerRefreshToken: decrypted,
       })
     }
@@ -670,9 +644,8 @@ export class McpSetupTransactionRepository {
         target_key: string
       }>()
     const duplicate = (stagedTargets.results ?? []).some((row) => {
-      if (row.provider !== validated.provider) return false
-      if (row.provider_account_id !== validated.providerAccountId) return false
-      return row.target_key === targetKey
+      if (row.provider !== validated.provider || row.target_key !== targetKey) return false
+      return validated.provider === 'onedrive' || row.provider_account_id === validated.providerAccountId
     })
     if (duplicate) {
       throw new McpSetupError(
@@ -687,6 +660,7 @@ export class McpSetupTransactionRepository {
     const googleFileId = validated.provider === 'google-drive' ? validated.target.fileId : null
     const googleFolderId = validated.provider === 'google-drive' ? validated.target.folderId : null
     const googleFileName = validated.provider === 'google-drive' ? validated.target.fileName : null
+    const oneDriveFolderName = validated.provider === 'onedrive' ? validated.target.folderName : null
     const verifiedAt = this.now().toISOString()
 
     const staged = await this.db
@@ -705,13 +679,14 @@ export class McpSetupTransactionRepository {
           google_file_id,
           google_folder_id,
           google_file_name,
+          onedrive_folder_name,
           daily_folder_id,
           time_zone,
           encrypted_refresh_token,
           verified_at
         )
         SELECT
-          transaction_id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+          transaction_id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
         FROM mcp_setup_transactions
         WHERE transaction_id = ?
           AND consumed_at IS NULL
@@ -721,7 +696,7 @@ export class McpSetupTransactionRepository {
             WHERE other.transaction_id = mcp_setup_transactions.transaction_id
               AND other.workspace_key <> ?
               AND other.provider = ?
-              AND other.provider_account_id = ?
+              AND (other.provider = 'onedrive' OR other.provider_account_id = ?)
               AND other.target_key = ?
           )
         ON CONFLICT(transaction_id, workspace_key) DO UPDATE SET
@@ -736,6 +711,7 @@ export class McpSetupTransactionRepository {
           google_file_id = excluded.google_file_id,
           google_folder_id = excluded.google_folder_id,
           google_file_name = excluded.google_file_name,
+          onedrive_folder_name = excluded.onedrive_folder_name,
           daily_folder_id = excluded.daily_folder_id,
           time_zone = excluded.time_zone,
           encrypted_refresh_token = excluded.encrypted_refresh_token,
@@ -754,6 +730,7 @@ export class McpSetupTransactionRepository {
         googleFileId,
         googleFolderId,
         googleFileName,
+        oneDriveFolderName,
         validated.dailyFolderId ?? null,
         validated.timeZone,
         encryptedRefreshToken,
@@ -793,9 +770,8 @@ export class McpSetupTransactionRepository {
           target_key: string
         }>()
       const duplicateAfter = (stagedAfter.results ?? []).some((row) => {
-        if (row.provider !== validated.provider) return false
-        if (row.provider_account_id !== validated.providerAccountId) return false
-        return row.target_key === targetKey
+        if (row.provider !== validated.provider || row.target_key !== targetKey) return false
+        return validated.provider === 'onedrive' || row.provider_account_id === validated.providerAccountId
       })
       if (duplicateAfter) {
         throw new McpSetupError(
@@ -826,6 +802,8 @@ export class McpSetupTransactionRepository {
     browserToken: string
     existingConnectionId?: string | null
     existingProfileId?: string | null
+    // Whether the deployment still gives agents new OneDrive access.
+    allowOneDrive?: boolean
   }): Promise<{ connection: McpConnectionMetadata; alreadyCommitted: boolean }> {
     if (!UUID.test(params.transactionId) || !BROWSER_TOKEN_PATTERN.test(params.browserToken)) {
       throw new McpSetupError(401, 'SETUP_EXPIRED', 'Agent access setup expired. Start again.')
@@ -885,6 +863,7 @@ export class McpSetupTransactionRepository {
         input: ReturnType<typeof validateProviderProfileInput>
         targetKey: string
         canonicalId: string
+        requiredFolder: string | null
         encryptedRefreshToken: string
         candidateProfileId: string
         stagedVerifiedAt: string
@@ -928,6 +907,8 @@ export class McpSetupTransactionRepository {
           input,
           targetKey,
           canonicalId: `${input.provider}\0${input.providerAccountId}\0${targetKey}`,
+          // target_key already names the OneDrive folder, ignoring case.
+          requiredFolder: input.provider === 'onedrive' ? null : input.dailyFolderId ?? null,
           encryptedRefreshToken: await encryptToken(input.refreshToken, this.encryptionSecret),
           candidateProfileId: this.createId(),
           stagedVerifiedAt: row.verified_at,
@@ -935,8 +916,21 @@ export class McpSetupTransactionRepository {
         })
       }
 
-      const preparedCanonicalIds = new Set(prepared.map((item) => item.canonicalId))
-      if (preparedCanonicalIds.size !== prepared.length) {
+      // The setting may have been turned off after this target was staged. A setup
+      // that already finished was answered above.
+      if (!params.allowOneDrive && prepared.some((item) => item.input.provider === 'onedrive')) {
+        throw new McpSetupError(
+          503,
+          'NOT_CONFIGURED',
+          'Agent access to OneDrive is not available on this deployment.',
+        )
+      }
+
+      // Two accounts can open the same shared OneDrive folder, so the account
+      // does not make it a different notebook.
+      const preparedNotebooks = new Set(prepared.map((item) =>
+        item.input.provider === 'onedrive' ? `onedrive\0${item.targetKey}` : item.canonicalId))
+      if (preparedNotebooks.size !== prepared.length) {
         throw new McpSetupError(
           409,
           'DUPLICATE_TARGET',
@@ -1015,6 +1009,8 @@ export class McpSetupTransactionRepository {
           item.input.provider === 'google-drive' ? item.input.target.folderId : null
         const googleFileName =
           item.input.provider === 'google-drive' ? item.input.target.fileName : null
+        const oneDriveFolderName =
+          item.input.provider === 'onedrive' ? item.input.target.folderName : null
 
         statements.push(
           this.db
@@ -1030,6 +1026,7 @@ export class McpSetupTransactionRepository {
                 google_file_id,
                 google_folder_id,
                 google_file_name,
+                onedrive_folder_name,
                 time_zone,
                 encrypted_refresh_token,
                 created_at,
@@ -1039,7 +1036,7 @@ export class McpSetupTransactionRepository {
                 credential_refreshed_at
               )
               SELECT
-                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?
+                ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?
               FROM mcp_setup_transactions
               WHERE transaction_id = ? AND consumed_at IS NULL AND expires_at > ?
               ON CONFLICT(provider, provider_account_id, target_key) WHERE revoked_at IS NULL DO UPDATE SET
@@ -1049,6 +1046,7 @@ export class McpSetupTransactionRepository {
                 google_file_id = excluded.google_file_id,
                 google_folder_id = excluded.google_folder_id,
                 google_file_name = excluded.google_file_name,
+                onedrive_folder_name = excluded.onedrive_folder_name,
                 credential_refreshed_at = excluded.credential_refreshed_at,
                 time_zone = excluded.time_zone,
                 encrypted_refresh_token = excluded.encrypted_refresh_token,
@@ -1062,6 +1060,8 @@ export class McpSetupTransactionRepository {
                   mcp_provider_profiles.daily_folder_id IS NULL
                   OR excluded.daily_folder_id IS NULL
                   OR mcp_provider_profiles.daily_folder_id IS excluded.daily_folder_id
+                  -- target_key already names the OneDrive folder, ignoring case.
+                  OR mcp_provider_profiles.provider = 'onedrive'
                 )`,
             )
             .bind(
@@ -1075,6 +1075,7 @@ export class McpSetupTransactionRepository {
               googleFileId,
               googleFolderId,
               googleFileName,
+              oneDriveFolderName,
               item.input.timeZone,
               item.encryptedRefreshToken,
               nowIso,
@@ -1172,8 +1173,8 @@ export class McpSetupTransactionRepository {
                 item.input.provider,
                 item.input.providerAccountId,
                 item.targetKey,
-                item.input.dailyFolderId ?? null,
-                item.input.dailyFolderId ?? null,
+                item.requiredFolder,
+                item.requiredFolder,
                 nowIso,
                 tx.transaction_id,
                 nowIso,
@@ -1234,8 +1235,8 @@ export class McpSetupTransactionRepository {
         item.input.provider,
         item.input.providerAccountId,
         item.targetKey,
-        item.input.dailyFolderId ?? null,
-        item.input.dailyFolderId ?? null,
+        item.requiredFolder,
+        item.requiredFolder,
       ])
 
       const stagedSnapshotChecksSql = prepared
@@ -1438,6 +1439,16 @@ const stagedRowToProfileInput = (
   if (row.provider === 'dropbox') {
     if (!row.dropbox_path) throw new Error('Staged Dropbox target is incomplete.')
     return { ...base, provider: 'dropbox', target: { path: row.dropbox_path } }
+  }
+  if (row.provider === 'onedrive') {
+    if (!row.daily_folder_id || !row.onedrive_folder_name) {
+      throw new Error('Staged OneDrive target is incomplete.')
+    }
+    return {
+      ...base,
+      provider: 'onedrive',
+      target: { folder: row.daily_folder_id, folderName: row.onedrive_folder_name },
+    }
   }
   if (!row.google_file_id || !row.google_file_name) {
     throw new Error('Staged Google Drive target is incomplete.')

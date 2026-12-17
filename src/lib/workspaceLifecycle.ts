@@ -5,9 +5,16 @@ const deletingWorkspaces = new Set<string>()
 const deletedWorkspaces = new Set<string>()
 type CancelHook = (workspaceId: string) => Promise<void> | void
 let cancelHook: CancelHook | null = null
+const cancelListeners = new Set<(workspaceId: string) => void>()
 
 export const setWorkspaceSyncCancelHook = (hook: CancelHook | null) => {
   cancelHook = hook
+}
+
+// Also told when a workspace starts being deleted or was removed elsewhere.
+export const subscribeWorkspaceSyncCancelled = (listener: (workspaceId: string) => void) => {
+  cancelListeners.add(listener)
+  return () => { cancelListeners.delete(listener) }
 }
 
 export const isWorkspaceDeleting = (workspaceId: string) =>
@@ -15,6 +22,7 @@ export const isWorkspaceDeleting = (workspaceId: string) =>
 
 export const cancelWorkspaceSyncOperations = async (workspaceId: string) => {
   deletingWorkspaces.add(workspaceId)
+  for (const listener of cancelListeners) listener(workspaceId)
   await cancelHook?.(workspaceId)
 }
 

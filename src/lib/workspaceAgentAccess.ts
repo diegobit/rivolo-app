@@ -40,9 +40,21 @@ const formatAccount = (email: string | null, name: string | null) => {
   return email ?? name ?? null
 }
 
+// Why a connected OneDrive notebook cannot be shared with agents yet. `offered`
+// is whether this deployment allows it, or null until the server has answered.
+export const oneDriveAgentAccessBlock = (folderId: string | null, offered: boolean | null) =>
+  offered === null
+    ? 'Checking whether Agent access is available for OneDrive.'
+    : !offered
+      ? 'Agent access to OneDrive is not available on this site yet.'
+      : !folderId
+        ? 'Sync OneDrive once so Rivolo can prepare the daily notebook folder.'
+        : null
+
 export const loadWorkspaceAgentCandidate = async (
   workspace: WorkspaceRecord,
   displayOrder: number,
+  oneDriveAgentAccess: boolean | null = null,
 ): Promise<WorkspaceAgentCandidate> => {
   const providers = getWorkspaceProviders(workspace.id)
   const provider = await providers.sync.getActiveProviderId()
@@ -110,6 +122,30 @@ export const loadWorkspaceAgentCandidate = async (
     }
   }
 
+  if (provider === 'onedrive') {
+    const state = await providers.oneDriveState.getOneDriveState()
+    const { connected, folderId, accountId } = state
+    const notReadyReason = connected
+      ? oneDriveAgentAccessBlock(accountId && folderId, oneDriveAgentAccess)
+      : `Reconnect OneDrive before including ${workspace.name}.`
+    return {
+      ...base,
+      provider,
+      connected,
+      accountId: state.accountId,
+      accountLabel: formatAccount(state.accountEmail, state.accountName),
+      targetLabel: state.filePath,
+      daily: true,
+      dailyFolderId: folderId,
+      offlineReady: Boolean(status.offlineReady),
+      localDirty: Boolean(status.localDirty),
+      // Kept when new access is off, so an existing grant still matches.
+      enableTarget: connected && folderId && accountId ? { provider: 'onedrive', folder: folderId, accountId } : null,
+      ready: notReadyReason === null,
+      notReadyReason,
+    }
+  }
+
   const state = await providers.googleDriveState.getGoogleDriveState()
   const savedName = state.fileName?.trim() || DEFAULT_GOOGLE_DRIVE_FILE_NAME
   const daily = Boolean(status.daily)
@@ -149,10 +185,11 @@ export const loadWorkspaceAgentCandidate = async (
 
 export const loadWorkspaceAgentCandidates = async (
   registry: WorkspaceRegistry,
+  oneDriveAgentAccess: boolean | null = null,
 ): Promise<WorkspaceAgentCandidate[]> =>
   Promise.all(
     registry.workspaces.map((workspace, displayOrder) =>
-      loadWorkspaceAgentCandidate(workspace, displayOrder),
+      loadWorkspaceAgentCandidate(workspace, displayOrder, oneDriveAgentAccess),
     ),
   )
 
@@ -184,6 +221,10 @@ export const profileMatchesCandidate = (
           profile.dailyFolderId === candidate.enableTarget.dailyFolderId,
       )
     )
+  }
+  if (profile.provider === 'onedrive' && candidate.enableTarget.provider === 'onedrive') {
+    // Graph spells the same drive in different cases.
+    return profile.target.folder.toLowerCase() === candidate.enableTarget.folder.toLowerCase()
   }
   return false
 }

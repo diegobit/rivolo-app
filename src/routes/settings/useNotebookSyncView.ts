@@ -3,14 +3,17 @@ import type { SyncProviderId, SyncStatus } from '../../lib/sync'
 import { getWorkspaceProviders, isActiveWorkspace } from '../../lib/workspaceRuntime'
 import { readDropboxView, useDropboxStore, type DropboxView } from '../../store/useDropboxStore'
 import { readGoogleDriveView, useGoogleDriveStore, type GoogleDriveView } from '../../store/useGoogleDriveStore'
+import { readOneDriveView, useOneDriveStore, type OneDriveView } from '../../store/useOneDriveStore'
 import { useSyncStore } from '../../store/useSyncStore'
+import { refreshWorkspaceRelay } from '../../store/workspaceRelays'
 
 // Every notebook reports sync progress through these, shown or not.
-export const NOTEBOOK_PROGRESS_EVENTS = ['rivolo:dropbox-progress', 'rivolo:google-drive-progress'] as const
+export const NOTEBOOK_PROGRESS_EVENTS = ['rivolo:dropbox-progress', 'rivolo:google-drive-progress', 'rivolo:onedrive-progress'] as const
 
 export type NotebookSyncView = {
   dropbox: DropboxView
   googleDrive: GoogleDriveView
+  oneDrive: OneDriveView
   activeProvider: SyncProviderId | null
   status: SyncStatus
 }
@@ -19,13 +22,14 @@ export type NotebookSyncView = {
 // Timeline shows it.
 export const readNotebookSyncView = async (workspaceId: string): Promise<NotebookSyncView> => {
   const { sync } = getWorkspaceProviders(workspaceId)
-  const [dropbox, googleDrive, activeProvider, status] = await Promise.all([
+  const [dropbox, googleDrive, oneDrive, activeProvider, status] = await Promise.all([
     readDropboxView(workspaceId),
     readGoogleDriveView(workspaceId),
+    readOneDriveView(workspaceId),
     sync.getActiveProviderId(),
     sync.getActiveProviderStatus(),
   ])
-  return { dropbox, googleDrive, activeProvider, status }
+  return { dropbox, googleDrive, oneDrive, activeProvider, status }
 }
 
 // The visible stores describe the notebook the Timeline shows. After a change
@@ -35,6 +39,7 @@ const reloadShownStores = async (workspaceId: string) => {
   await Promise.all([
     useDropboxStore.getState().loadState(),
     useGoogleDriveStore.getState().loadState(),
+    useOneDriveStore.getState().loadState(),
   ])
   await useSyncStore.getState().loadState()
 }
@@ -65,6 +70,8 @@ export const useNotebookSyncView = (workspaceId: string, onChange?: () => void) 
   }, [])
 
   const refresh = useCallback(async () => {
+    // A notebook disconnected or pointed elsewhere stops hearing the old one.
+    void refreshWorkspaceRelay(workspaceId)
     await reloadShownStores(workspaceId)
     await reload()
   }, [reload, workspaceId])
@@ -80,6 +87,7 @@ export const useNotebookSyncView = (workspaceId: string, onChange?: () => void) 
       useSyncStore.subscribe(read),
       useDropboxStore.subscribe(read),
       useGoogleDriveStore.subscribe(read),
+      useOneDriveStore.subscribe(read),
     ]
     for (const event of NOTEBOOK_PROGRESS_EVENTS) window.addEventListener(event, read)
     return () => {

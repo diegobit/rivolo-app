@@ -38,12 +38,17 @@ class SqliteStatement {
 export class SqliteD1 {
   readonly database = new DatabaseSync(':memory:')
 
-  constructor() {
+  // `selected` stops at an older schema; `migrate` then applies the rest.
+  constructor(selected: (migration: string) => boolean = () => true) {
     this.database.exec('PRAGMA foreign_keys = ON')
-    for (const migration of readdirSync(migrations).filter(name => name.endsWith('.sql')).sort()) {
+    this.migrate(selected)
+    openDatabases.add(this)
+  }
+
+  migrate(selected: (migration: string) => boolean) {
+    for (const migration of readdirSync(migrations).filter(name => name.endsWith('.sql') && selected(name)).sort()) {
       this.database.exec(readFileSync(`${migrations}/${migration}`, 'utf8'))
     }
-    openDatabases.add(this)
   }
 
   prepare(sql: string) {

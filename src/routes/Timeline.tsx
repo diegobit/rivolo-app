@@ -805,9 +805,6 @@ export default function Timeline() {
           minHeight: '30px',
           padding: '0',
         },
-        '.cm-gutters': {
-          display: 'none',
-        },
         '.cm-cursor, .cm-dropCursor': {
           borderLeft: '2px solid var(--theme-accent)',
           borderRadius: '2px',
@@ -1285,7 +1282,7 @@ export default function Timeline() {
       const content = view?.state.doc.toString() ?? ''
 
       if (view) {
-        setPendingSaveContent(dayId, content)
+        setPendingSaveContent(dayId, content, content)
       }
 
       await flushPendingDaySave(dayId)
@@ -1327,7 +1324,7 @@ export default function Timeline() {
   )
 
   const handleEditorChange = useCallback(
-    (dayId: string, value: string) => {
+    (dayId: string, value: string, previousValue: string) => {
       if (value.trim() && createdDayIdsRef.current.has(dayId)) {
         createdDayIdsRef.current.delete(dayId)
       }
@@ -1339,7 +1336,7 @@ export default function Timeline() {
       pinDayForEditorMount(dayId, 'edit', false)
 
       setSearchResults((state) => patchResultDayContent(state, dayId, value))
-      scheduleSave(dayId, value)
+      scheduleSave(dayId, value, previousValue)
     },
     [highlightedQuote, pinDayForEditorMount, scheduleSave, setSearchResults],
   )
@@ -1419,13 +1416,23 @@ export default function Timeline() {
         if (timelineUnmounted.current) return
       }
       if (position) {
-        requestAnimationFrame(() => requestAnimationFrame(() => {
+        // Editors mount a few frames after their days load. Until then the page
+        // can be too short to reach the position, so retry while it is cut off.
+        let expectedY = scrollYAtRestore
+        let attempts = 0
+        const restore = () => {
           // A person who already scrolled keeps their position.
-          if (timelineUnmounted.current || window.scrollY !== scrollYAtRestore) return
+          if (timelineUnmounted.current || window.scrollY !== expectedY) return
           const node = dayRefs.current.get(dayId)
-          if (node) window.scrollBy(0, node.getBoundingClientRect().top - position.offset)
-          else window.scrollTo(0, position.y)
-        }))
+          const distance = () => node
+            ? node.getBoundingClientRect().top - position.offset
+            : position.y - window.scrollY
+          window.scrollBy(0, distance())
+          expectedY = window.scrollY
+          attempts += 1
+          if (Math.abs(distance()) > 1 && attempts < 30) requestAnimationFrame(restore)
+        }
+        requestAnimationFrame(() => requestAnimationFrame(restore))
         return
       }
       pinDayForEditorMount(dayId, 'citation')
@@ -1488,7 +1495,7 @@ export default function Timeline() {
           scrollIntoView: true,
         })
         patchDayContent(todayId, nextContent)
-        scheduleSave(todayId, nextContent)
+        scheduleSave(todayId, nextContent, content)
       } else {
         view.dispatch({ selection: EditorSelection.single(targetPosition), scrollIntoView: true })
       }
@@ -1503,7 +1510,7 @@ export default function Timeline() {
         if (today?.contentMd && !today.contentMd.endsWith('\n')) {
           const nextContent = `${today.contentMd}\n`
           patchDayContent(todayId, nextContent)
-          scheduleSave(todayId, nextContent)
+          scheduleSave(todayId, nextContent, today.contentMd)
         }
         requestDayEditorMount(todayId, 'end')
       }
@@ -1986,6 +1993,7 @@ export default function Timeline() {
     (dayId: string, blockIndex: number, sourceLineIndex: number, action: TodoAction = 'complete') => {
       const currentResults = searchResultsRef.current
       let nextContentToSave: string | null = null
+      let shownContent = ''
       let hasChanges = false
 
       const nextResults = currentResults.map((result) => {
@@ -2012,6 +2020,7 @@ export default function Timeline() {
         }
 
         nextContentToSave = nextContent
+        shownContent = result.day.contentMd
         hasChanges = true
 
         return {
@@ -2032,7 +2041,7 @@ export default function Timeline() {
       searchResultsRef.current = nextResults
       setSearchResults(nextResults)
       patchDayContent(dayId, nextContentToSave)
-      void saveDayImmediately(dayId, nextContentToSave)
+      void saveDayImmediately(dayId, nextContentToSave, shownContent)
     },
     [patchDayContent, saveDayImmediately],
   )
