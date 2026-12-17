@@ -1,6 +1,7 @@
 import { expect, test, type Page } from 'playwright/test'
 import { connectDropbox } from './helpers/dropbox'
-import { routeGoogleSignIn } from './helpers/googleDrive'
+import { connectGoogleDrive, routeGoogleSignIn } from './helpers/googleDrive'
+import { pressBetweenSyncs } from './helpers/syncControls'
 
 test.use({ serviceWorkers: 'block' })
 
@@ -158,7 +159,7 @@ async function setDropboxPath(page: Page, path: string) {
   const input = page.getByLabel('Dropbox path', { exact: true })
   if ((await input.inputValue()) !== path) {
     await input.fill(path)
-    await page.getByRole('button', { name: 'Save', exact: true }).click()
+    await pressBetweenSyncs(page.getByRole('button', { name: 'Save', exact: true }))
     await expect(input).toHaveValue(path)
   }
 }
@@ -169,18 +170,12 @@ async function connectGoogleDriveOnSelectedWorkspace(page: Page) {
   )
   await page.getByRole('button', { name: /^Google Drive / }).click()
   expect((await configResponse).status()).toBe(200)
-  await expect
-    .poll(() => page.evaluate(() => Boolean(window.google?.accounts?.oauth2)))
-    .toBe(true)
   const exchanged = page.waitForResponse((response) =>
     response.url().endsWith('/api/google-drive/exchange'),
   )
-  await page.getByRole('button', { name: 'Connect Google Drive', exact: true }).click()
+  await connectGoogleDrive(page)
   expect((await exchanged).status()).toBe(200)
-  await expect(
-    page.getByText('Google Drive connected and activated.', { exact: true }),
-  ).toBeVisible()
-  await page.getByRole('button', { name: 'Push to Google Drive', exact: true }).click()
+  await pressBetweenSyncs(page.getByRole('button', { name: 'Push to Google Drive', exact: true }))
   await expect(page.getByText('Uploaded to Google Drive.', { exact: true })).toBeVisible()
 }
 

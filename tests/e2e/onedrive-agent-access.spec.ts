@@ -4,6 +4,7 @@ import { today as dayId } from '../../src/test/helpers/dailyCloud'
 import { connectDropbox } from './helpers/dropbox'
 import { createLiveCloud } from './helpers/liveCloud'
 import { connectOneDrive, openProvider, routeOneDrive } from './helpers/oneDrive'
+import { pressBetweenSyncs } from './helpers/syncControls'
 
 test.use({ serviceWorkers: 'block' })
 test.setTimeout(90_000)
@@ -77,12 +78,12 @@ test('an agent adds to the OneDrive notebook a person has open, until its folder
     await target.fill('/Other')
     const asked: string[] = []
     page.once('dialog', (dialog) => { asked.push(dialog.message()); void dialog.dismiss() })
-    await page.getByRole('button', { name: 'Disable Agent access & save', exact: true }).click()
+    await pressBetweenSyncs(page.getByRole('button', { name: 'Disable Agent access & save', exact: true }))
     await expect.poll(() => asked.length).toBe(1)
     expect(asked[0]).toContain('Agent access')
     expect((await callTool(page, token, 'get_day', { day_id: dayId })).failed).toBe(false)
     page.once('dialog', (dialog) => dialog.accept())
-    await page.getByRole('button', { name: 'Disable Agent access & save', exact: true }).click()
+    await pressBetweenSyncs(page.getByRole('button', { name: 'Disable Agent access & save', exact: true }))
     await expect.poll(async () => (await callTool(page, token, 'get_day', { day_id: dayId })).status).toBe(401)
     await openAssistant(page)
     await expect(section(page).getByText('Disabled', { exact: true })).toBeVisible()
@@ -99,7 +100,7 @@ test('agents reach OneDrive beside another workspace only once it is chosen, unt
     await connectDropbox(page, undefined, `onedrive&${cloud.fixture}`)
     // The path the simulated Dropbox reports for this file.
     await page.getByLabel('Dropbox path', { exact: true }).fill('/rivolo/inbox.md')
-    await page.getByRole('button', { name: 'Save', exact: true }).click()
+    await pressBetweenSyncs(page.getByRole('button', { name: 'Save', exact: true }))
     await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeDisabled()
     await page.goto('/settings?tab=workspaces')
     await page.getByRole('button', { name: 'Add workspace', exact: true }).click()
@@ -114,7 +115,7 @@ test('agents reach OneDrive beside another workspace only once it is chosen, unt
     await expect(section(page).getByLabel('Include Studio in Agent access')).toBeDisabled()
     await section(page).getByText('Open sync', { exact: true }).click()
     await openProvider(page, 'OneDrive')
-    await page.getByRole('button', { name: 'Pull from OneDrive', exact: true }).click()
+    await pressBetweenSyncs(page.getByRole('button', { name: 'Pull from OneDrive', exact: true }))
     await expect(page.getByRole('button', { name: 'Pull from OneDrive', exact: true })).toBeEnabled()
 
     await openAssistant(page)

@@ -1,6 +1,7 @@
 import { test, expect } from 'playwright/test'
 import { downloadArchive } from './helpers/archive'
 import { connectDropbox } from './helpers/dropbox'
+import { pressBetweenSyncs } from './helpers/syncControls'
 
 // Route only the external cloud. Replacement, rollback snapshots and restore
 // run through the actual UI, sync provider, SQLite WASM and IndexedDB.
@@ -16,18 +17,18 @@ test('J3: reject malformed cloud replacement, replace valid notes, and restore t
   await connectDropbox(page, remote)
   const before = await downloadArchive(page)
   expect(before).toContain('Local café — keep exactly\n[ ] unsynced task')
-  await page.getByRole('button', { name: 'Pull from Dropbox', exact: true }).click()
+  await pressBetweenSyncs(page.getByRole('button', { name: 'Pull from Dropbox', exact: true }))
   await expect(page.getByRole('button', { name: 'Force pull (overwrite local)', exact: true })).toBeVisible()
   remote.content = 'Malformed cloud body without a day marker'
   remote.rev = 'cloud-rev-invalid'
-  await page.getByRole('button', { name: 'Force pull (overwrite local)', exact: true }).click()
-  await page.getByRole('button', { name: 'Confirm force pull', exact: true }).click()
+  await pressBetweenSyncs(page.getByRole('button', { name: 'Force pull (overwrite local)', exact: true }))
+  await pressBetweenSyncs(page.getByRole('button', { name: 'Confirm force pull', exact: true }))
   await expect(page.getByText(/no (?:valid days|day markers)/i).first()).toBeVisible()
   expect(await downloadArchive(page)).toBe(before)
   remote.content = '<!-- day:2024-01-04 -->\nJanuary 4\n---\n\nCloud replacement\n'
   remote.rev = 'cloud-rev-2'
-  await page.getByRole('button', { name: 'Force pull (overwrite local)', exact: true }).click()
-  await page.getByRole('button', { name: 'Confirm force pull', exact: true }).click()
+  await pressBetweenSyncs(page.getByRole('button', { name: 'Force pull (overwrite local)', exact: true }))
+  await pressBetweenSyncs(page.getByRole('button', { name: 'Confirm force pull', exact: true }))
   await expect(page.getByRole('status').filter({ hasText: 'Pulled and imported.' })).toBeVisible()
   const replaced = await downloadArchive(page)
   expect(replaced).toContain('Cloud replacement')

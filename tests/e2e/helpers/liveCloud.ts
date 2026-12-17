@@ -4,8 +4,9 @@ import { expect, type Page } from 'playwright/test'
 import { createDailyCloud } from '../../../src/test/helpers/dailyCloud'
 import { createGraphServer } from '../../../src/test/helpers/graphServer'
 import { connectDropbox } from './dropbox'
-import { routeGoogleSignIn } from './googleDrive'
+import { connectGoogleDrive, routeGoogleSignIn } from './googleDrive'
 import { connectOneDrive, routeOneDrive } from './oneDrive'
+import { pressBetweenSyncs } from './syncControls'
 
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>
 export type LiveProvider = 'onedrive' | 'dropbox' | 'google-drive'
@@ -67,11 +68,9 @@ export async function createLiveCloud(provider: LiveProvider, { agents = false }
       await route(/https:\/\/www\.googleapis\.com\//)
       await page.goto('/settings?tab=workspaces#settings-sync')
       await page.getByRole('button', { name: /^Google Drive / }).click()
-      await expect.poll(() => page.evaluate(() => 'google' in window)).toBe(true)
-      await page.getByRole('button', { name: 'Connect Google Drive', exact: true }).click()
-      await expect(page.getByText('Google Drive connected and activated.', { exact: true })).toBeVisible()
+      await connectGoogleDrive(page)
     }
-    await page.getByRole('button', { name: 'Upgrade to daily sync' }).click()
+    await pressBetweenSyncs(page.getByRole('button', { name: 'Upgrade to daily sync' }))
     await expect(page.getByText('Daily sync is on. Each day has its own Markdown file.')).toBeVisible()
   }
 
