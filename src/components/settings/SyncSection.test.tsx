@@ -507,4 +507,60 @@ describe('SyncSection', () => {
     expect(screen.getByRole('button', { name: 'Connect OneDrive' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Disconnect OneDrive' })).toBeEnabled()
   })
+
+  it('shows Move Agent access to daily sync only on an active, connected, daily non-OneDrive provider', async () => {
+    const onMigrateAgent = vi.fn().mockResolvedValue(undefined)
+    const { rerender } = render(
+      <SyncSection
+        {...baseProps}
+        activeProvider="onedrive"
+        provider="dropbox"
+        daily
+        summaries={{ ...bothConnected, onedrive: { ...connectedSummary, target: '/Rivolo' } }}
+        onMigrateAgent={onMigrateAgent}
+      />,
+    )
+
+    await openSyncRow('dropbox')
+    expect(screen.queryByRole('button', { name: 'Move Agent access to daily sync' })).not.toBeInTheDocument()
+
+    rerender(
+      <SyncSection
+        {...baseProps}
+        activeProvider="onedrive"
+        provider="onedrive"
+        daily
+        summaries={{ ...bothConnected, onedrive: { ...connectedSummary, target: '/Rivolo' } }}
+        onMigrateAgent={onMigrateAgent}
+      />,
+    )
+    await openSyncRow('onedrive')
+    expect(screen.queryByRole('button', { name: 'Move Agent access to daily sync' })).not.toBeInTheDocument()
+
+    rerender(
+      <SyncSection
+        {...baseProps}
+        activeProvider="dropbox"
+        provider="dropbox"
+        daily={false}
+        summaries={bothConnected}
+        onMigrateAgent={onMigrateAgent}
+      />,
+    )
+    await openSyncRow('dropbox')
+    expect(screen.queryByRole('button', { name: 'Move Agent access to daily sync' })).not.toBeInTheDocument()
+
+    rerender(
+      <SyncSection
+        {...baseProps}
+        activeProvider="dropbox"
+        provider="dropbox"
+        daily
+        summaries={bothConnected}
+        onMigrateAgent={onMigrateAgent}
+      />,
+    )
+    await userEvent.click(screen.getByRole('button', { name: 'Move Agent access to daily sync' }))
+    expect(onMigrateAgent).toHaveBeenCalledOnce()
+  })
 })

@@ -373,7 +373,7 @@ export default function SyncSection({
                   </>
                 )}
 
-                {onMigrateAgent && (
+                {onMigrateAgent && isActive && summary.connected && daily && !isOneDrive && (
                   <button type="button" className={`${buttonSecondary} min-h-11`}
                     onClick={onMigrateAgent} disabled={providerMutationDisabled || !online}>
                     Move Agent access to daily sync
