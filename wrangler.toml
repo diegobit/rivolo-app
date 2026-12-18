@@ -28,9 +28,9 @@ GOOGLE_ALLOWED_ORIGINS = "https://rivolo.app"
 DROPBOX_CLIENT_ID = "u97wik4j3zxkssp"
 DROPBOX_ALLOWED_ORIGINS = "https://rivolo.app"
 ONEDRIVE_ALLOWED_ORIGINS = "https://rivolo.app"
-# Optional: lets people give agents their OneDrive notebook. First apply migration
-# 0007 and deploy an MCP Worker with the OneDrive ID and secret. See mcp/README.md.
-# ONEDRIVE_AGENT_ACCESS = "true"
+# Lets people give agents their OneDrive notebook. Requires migration 0007 and
+# an MCP Worker deployed with the OneDrive ID and secret. See mcp/README.md.
+ONEDRIVE_AGENT_ACCESS = "true"
 MCP_OAUTH_ISSUER_URL = "https://rivolo.app/api/mcp/oauth"
 MCP_RESOURCE_URL = "https://mcp.rivolo.app/mcp"
 VITE_MCP_ENDPOINT = "https://mcp.rivolo.app/mcp"
@@ -41,12 +41,11 @@ database_name = "rivolo-mcp"
 database_id = "3e6d7acf-18f7-4b22-aed2-cee616d791a4"
 migrations_dir = "migrations"
 
-# Live updates (optional). Deploy workers/daily-events with `--env production` first:
-# Pages cannot deploy with a binding to a Worker that does not exist.
-# [[env.production.durable_objects.bindings]]
-# name = "DAILY_EVENTS"
-# class_name = "DailyEvents"
-# script_name = "rivolo-daily-events"
+# Live updates. Requires workers/daily-events deployed with `--env production`.
+[[env.production.durable_objects.bindings]]
+name = "DAILY_EVENTS"
+class_name = "DailyEvents"
+script_name = "rivolo-daily-events"
 
 # Pages previews use the dev database, never the production database.
 [env.preview.vars]
@@ -68,9 +67,8 @@ database_name = "rivolo-mcp-dev"
 database_id = "c5596649-3ab7-46db-8947-54135c085c3b"
 migrations_dir = "migrations"
 
-# Live updates (optional). Deploy workers/daily-events with `--env dev` first:
-# Pages cannot deploy with a binding to a Worker that does not exist.
-# [[env.preview.durable_objects.bindings]]
-# name = "DAILY_EVENTS"
-# class_name = "DailyEvents"
-# script_name = "rivolo-daily-events-dev"
+# Live updates. Requires workers/daily-events deployed with `--env dev`.
+[[env.preview.durable_objects.bindings]]
+name = "DAILY_EVENTS"
+class_name = "DailyEvents"
+script_name = "rivolo-daily-events-dev"

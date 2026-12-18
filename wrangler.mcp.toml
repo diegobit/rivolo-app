@@ -15,20 +15,18 @@ migrations_dir = "migrations"
 [vars]
 GOOGLE_CLIENT_ID = "535138004412-dme8a9sitbamhg00jiln5eang5b7nf8s.apps.googleusercontent.com"
 DROPBOX_CLIENT_ID = "u97wik4j3zxkssp"
-# Optional: the same Microsoft app as Pages. Also needs the ONEDRIVE_CLIENT_SECRET secret.
-# ONEDRIVE_CLIENT_ID = "..."
+ONEDRIVE_CLIENT_ID = "2d570a69-8e4a-43a4-8dc8-c1ec5f6cc572"
 # ChatGPT's connector can send this origin; the worker otherwise rejects the
 # request with 403 before authentication, so no OAuth challenge is returned.
 MCP_ALLOWED_ORIGINS = "https://mcp.rivolo.app,https://chatgpt.com"
 MCP_OAUTH_ISSUER_URL = "https://rivolo.app/api/mcp/oauth"
 MCP_RESOURCE_URL = "https://mcp.rivolo.app/mcp"
 
-# Live updates (optional). Deploy workers/daily-events with `--env production` first:
-# a Worker cannot deploy with a binding to a Worker that does not exist.
-# [[durable_objects.bindings]]
-# name = "DAILY_EVENTS"
-# class_name = "DailyEvents"
-# script_name = "rivolo-daily-events"
+# Live updates. Requires workers/daily-events deployed with `--env production`.
+[[durable_objects.bindings]]
+name = "DAILY_EVENTS"
+class_name = "DailyEvents"
+script_name = "rivolo-daily-events"
 
 # Isolated dev Worker; production remains the top-level configuration.
 [env.dev]
@@ -55,9 +53,8 @@ database_name = "rivolo-mcp-dev"
 database_id = "c5596649-3ab7-46db-8947-54135c085c3b"
 migrations_dir = "migrations"
 
-# Live updates (optional). Deploy workers/daily-events with `--env dev` first:
-# a Worker cannot deploy with a binding to a Worker that does not exist.
-# [[env.dev.durable_objects.bindings]]
-# name = "DAILY_EVENTS"
-# class_name = "DailyEvents"
-# script_name = "rivolo-daily-events-dev"
+# Live updates. Requires workers/daily-events deployed with `--env dev`.
+[[env.dev.durable_objects.bindings]]
+name = "DAILY_EVENTS"
+class_name = "DailyEvents"
+script_name = "rivolo-daily-events-dev"
