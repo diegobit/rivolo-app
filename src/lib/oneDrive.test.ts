@@ -50,7 +50,7 @@ describe('uploading', () => {
     await saveDay('First edit', previous)
     await saveDay('Second edit')
     const request = graph.fetch.getMockImplementation()!
-    graph.fetch.mockImplementation((url, init) => String(url).endsWith('/createUploadSession')
+    graph.fetch.mockImplementation((url, init) => String(url).endsWith('/createUploadSession') && String(url).includes('/file-')
       ? Promise.resolve(Response.json({ error: { code: 'invalidRequest', message: 'private path' } }, { status: 400 }))
       : request(url, init))
     await expect((await sync()).pushToSync()).rejects.toMatchObject({
@@ -61,6 +61,28 @@ describe('uploading', () => {
     await expect((await sync()).pushToSync()).resolves.toEqual({ status: 'pushed' })
     expect(cloud(previous)).toContain('First edit')
     expect(cloud()).toContain('Second edit')
+  })
+
+  it.each([true, false])('checks content writes after a rejected personal session (conditions honored: %s)', async (honored) => {
+    await synced({ [previous]: 'Yesterday', [id]: 'Before' })
+    await saveDay('First edit', previous)
+    await saveDay('Second edit')
+    if (!honored) graph.ignoreConditions()
+    const request = graph.fetch.getMockImplementation()!
+    graph.fetch.mockImplementation((url, init) => String(url).endsWith('/createUploadSession')
+      ? Promise.resolve(Response.json({ error: { code: 'invalidRequest' } }, { status: 400 }))
+      : request(url, init))
+    if (honored) {
+      await expect((await sync()).pushToSync()).resolves.toEqual({ status: 'pushed' })
+      expect(cloud(previous)).toContain('First edit')
+      expect(cloud()).toContain('Second edit')
+    } else {
+      await expect((await sync()).pushToSync()).rejects.toThrow('did not verify conditional file writes')
+      expect(graph.counters.commits).toEqual([])
+      expect(await dirty()).toBe(true)
+    }
+    expect(graphCalls().filter(call => call.endsWith('/createUploadSession'))).toHaveLength(1)
+    expect(probes()).toEqual([])
   })
 
   it('sends only the edited day, commits it conditionally, and keeps trailing blank lines', async () => {

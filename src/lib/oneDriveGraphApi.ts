@@ -50,6 +50,7 @@ export class GraphError extends Error {
   readonly status: number
   constructor(message: string, status: number) { super(message); this.status = status }
 }
+class SessionRejected extends GraphError {}
 // The drive did not hold an upload back until the commit. It may have created
 // the file already, under the ID its reply names.
 export class UndeferredUpload extends Error {
@@ -130,7 +131,8 @@ export const createOneDriveGraph = (options: OneDriveGraphOptions) => {
           : init.method === 'POST' ? 'create a folder'
           : path.endsWith('/children') ? 'list a folder'
           : url.includes('$select=driveType') ? 'check the drive type' : 'read item details'
-        throw new GraphError(`OneDrive could not ${operation} (400${detail}).`, 400)
+        const Failure = path.endsWith('/createUploadSession') ? SessionRejected : GraphError
+        throw new Failure(`OneDrive could not ${operation} (400${detail}).`, 400)
       }
       throw new GraphError(response.status === 403 ? 'OneDrive access denied. Ask the owner for edit access to the notebook folder.' :
         response.status === 429 ? 'OneDrive is busy. Sync will retry later.' : `OneDrive request failed (${response.status}). Retry or check folder access.`, response.status)
@@ -227,7 +229,8 @@ export const createOneDriveGraph = (options: OneDriveGraphOptions) => {
     const response = await graphRequest(address, { method: 'PUT', headers: { 'Content-Type': 'text/markdown; charset=utf-8', ...condition }, body: content })
     return await response!.json() as DriveItem
   }
-  const unsupported = () => new Error('This OneDrive/SharePoint drive did not verify conditional file writes. Notes were not uploaded. Retry or check the account’s Graph support.')
+  class UnsupportedConditions extends Error {}
+  const unsupported = () => new UnsupportedConditions('This OneDrive/SharePoint drive did not verify conditional file writes. Notes were not uploaded. Retry or check the account’s Graph support.')
   const probeName = () => `.rivolo-condition-${crypto.randomUUID()}.txt`
   const verifyContentConditions = async (parent: string, key: string, guard: () => Promise<void>) => {
     if (verifiedContentConditions.has(key)) return
@@ -265,10 +268,8 @@ export const createOneDriveGraph = (options: OneDriveGraphOptions) => {
     verifiedContentConditions.add(key)
   }
 
-  const uploadBusinessDay = async (parent: string, id: string, current: DriveItem | null, content: string, guard: () => Promise<void>, probeGuard: () => Promise<void>, key: string) => {
-    // Graph's deferred sourceUrl commit is personal-only. Business uses the
-    // small-file endpoint after checking actual server conditional behavior on
-    // a disposable probe, including a stale update and duplicate creation.
+  const uploadContentDay = async (parent: string, id: string, current: DriveItem | null, content: string, guard: () => Promise<void>, probeGuard: () => Promise<void>, key: string) => {
+    // Verify the content endpoint independently of deferred commits.
     await verifyContentConditions(parent, key, probeGuard)
     if (new TextEncoder().encode(content).byteLength > 250 * 1024 * 1024) throw new Error('This daily file exceeds Microsoft Graph’s 250 MB conditional content upload limit for this drive.')
     await guard()
@@ -367,6 +368,8 @@ export const createOneDriveGraph = (options: OneDriveGraphOptions) => {
     verifiedContentConditions.add(key)
   }
 
+  // A single sync may try hundreds of days on the same drive.
+  const failedChecks = new Map<string, { until: number; error: Error }>()
   const uploadDay = async (parent: string, dayId: string, current: DriveItem | null, content: string, beforeCommit: () => Promise<void>, beforeProbe = beforeCommit) => {
     const drive = parent.match(/^\/drives\/([^/]+)\/items\//)?.[1]
     if (!drive) throw new Error('Invalid OneDrive upload parent.')
@@ -378,8 +381,28 @@ export const createOneDriveGraph = (options: OneDriveGraphOptions) => {
       if (!['personal', 'business', 'documentLibrary'].includes(type)) throw new Error('OneDrive drive type could not be verified before upload.')
       driveTypes.set(key, type)
     }
-    if (type !== 'personal') return uploadBusinessDay(parent, dayId, current, content, beforeCommit, beforeProbe, key)
-    await verifyDeferredConditions(parent, key, beforeProbe)
+    const failed = failedChecks.get(key)
+    if (failed && failed.until > Date.now()) throw failed.error
+    failedChecks.delete(key)
+    const contentKey = 'content:' + key
+    const uploadContent = () => uploadContentDay(parent, dayId, current, content, beforeCommit, beforeProbe, contentKey)
+    if (type !== 'personal' || verifiedContentConditions.has(contentKey)) return uploadContent()
+    try {
+      await verifyDeferredConditions(parent, key, beforeProbe)
+    } catch (error) {
+      // Only a rejected disposable session can select the alternate endpoint.
+      // Never replay a note upload or bypass a failed precondition check.
+      if (!(error instanceof SessionRejected)) throw error
+      try {
+        return await uploadContent()
+      } catch (failure) {
+        if (!verifiedContentConditions.has(contentKey) && (failure instanceof UnsupportedConditions ||
+            (failure instanceof GraphError && failure.status === 400))) {
+          failedChecks.set(key, { until: Date.now() + 60_000, error: failure })
+        }
+        throw failure
+      }
+    }
     const uploaded = await deferredUpload(parent, `${dayId}.md`, current, content, beforeCommit)
     if (!uploaded.file || !uploaded.eTag || uploaded.name !== `${dayId}.md`) throw new Error('OneDrive returned an invalid daily upload result.')
     itemAddress(uploaded)
