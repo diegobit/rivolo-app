@@ -387,7 +387,9 @@ export const createDailySync = <File extends DailyRemoteFile>(
     const dirty = await listDirtyDays(target)
     const errors = await listDailyErrors(target)
     await driver.updateSummary(dirty.length > 0)
-    return errors.join(' ')
+    const counts = new Map<string, number>()
+    for (const error of errors) counts.set(error, (counts.get(error) ?? 0) + 1)
+    return Array.from(counts, ([message, count]) => count > 1 ? `${count} days: ${message}` : message).join(' ')
   }
   const pushDailyNotebook = async (target: NotebookTarget, force = false): Promise<SyncPushResult> => {
     const deferred = deferredFor(target)

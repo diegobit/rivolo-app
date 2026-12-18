@@ -117,6 +117,21 @@ export const createOneDriveGraph = (options: OneDriveGraphOptions) => {
         const retry = response.headers.get('Retry-After')
         retryAfterAt = Date.now() + (retry && Number.isFinite(Number(retry)) ? Math.max(1, Number(retry)) * 1000 : Math.max(60_000, Date.parse(retry ?? '') - Date.now() || 0))
       }
+      if (response.status === 400) {
+        // Graph messages and URLs can contain private paths or upload credentials.
+        const body = await response.json().catch(() => null) as { error?: { code?: unknown } } | null
+        const code = body?.error?.code
+        const detail = typeof code === 'string' && /^[a-zA-Z][a-zA-Z0-9._-]{0,63}$/.test(code) ? `, ${code}` : ''
+        const path = url.split('?')[0]
+        const operation = path.endsWith('/createUploadSession') ? 'start an upload'
+          : path.endsWith('/content') ? 'write file contents'
+          : init.method === 'PUT' ? 'commit an upload'
+          : init.method === 'DELETE' ? 'delete a file'
+          : init.method === 'POST' ? 'create a folder'
+          : path.endsWith('/children') ? 'list a folder'
+          : url.includes('$select=driveType') ? 'check the drive type' : 'read item details'
+        throw new GraphError(`OneDrive could not ${operation} (400${detail}).`, 400)
+      }
       throw new GraphError(response.status === 403 ? 'OneDrive access denied. Ask the owner for edit access to the notebook folder.' :
         response.status === 429 ? 'OneDrive is busy. Sync will retry later.' : `OneDrive request failed (${response.status}). Retry or check folder access.`, response.status)
     }

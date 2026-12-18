@@ -45,6 +45,24 @@ beforeEach(async () => {
 afterEach(() => closeStorage(storage))
 
 describe('uploading', () => {
+  it('groups rejected uploads by operation and code and keeps the edits for retry', async () => {
+    await synced({ [previous]: 'Yesterday', [id]: 'Before' })
+    await saveDay('First edit', previous)
+    await saveDay('Second edit')
+    const request = graph.fetch.getMockImplementation()!
+    graph.fetch.mockImplementation((url, init) => String(url).endsWith('/createUploadSession')
+      ? Promise.resolve(Response.json({ error: { code: 'invalidRequest', message: 'private path' } }, { status: 400 }))
+      : request(url, init))
+    await expect((await sync()).pushToSync()).rejects.toMatchObject({
+      message: '2 days: OneDrive could not start an upload (400, invalidRequest).',
+    })
+    expect(await dirty()).toBe(true)
+    graph.fetch.mockImplementation(request)
+    await expect((await sync()).pushToSync()).resolves.toEqual({ status: 'pushed' })
+    expect(cloud(previous)).toContain('First edit')
+    expect(cloud()).toContain('Second edit')
+  })
+
   it('sends only the edited day, commits it conditionally, and keeps trailing blank lines', async () => {
     await synced({ [previous]: 'Yesterday', [id]: 'Before' })
     await saveDay('Caffè ☕\n\n\n')
