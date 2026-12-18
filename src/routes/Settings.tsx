@@ -491,7 +491,7 @@ function LoadedNotebookSettings({
   const finishAgentUpgrade = async () => {
     const { activeProvider: active, status } = await readNotebookSyncView(settingsWorkspaceId)
     if (!active || active === 'onedrive' || active !== selectedSyncProvider ||
-      !status.daily || !status.notebookChannel) return
+      !status.daily || !status.notebookChannel) return false
     if (status.localDirty || !status.offlineReady) throw new Error('Finish syncing your days before moving Agent access.')
     await moveAgentAccessToDailyNotebook({
       provider: active,
@@ -499,6 +499,7 @@ function LoadedNotebookSettings({
       ...(workspaceKey ? { workspaceKey } : {}),
     })
     await agentAccess.load()
+    return true
   }
 
   const handleDailyUpgrade = async () => {
@@ -523,7 +524,12 @@ function LoadedNotebookSettings({
 
   const handleAgentUpgrade = async () => {
     try {
-      await finishAgentUpgrade()
+      const moved = await finishAgentUpgrade()
+      if (!moved) {
+        await refresh()
+        setSyncStatus('Agent access could not be updated because this provider is no longer active for daily sync.')
+        return
+      }
       setSyncStatus('Agent access now uses the daily notebook.')
     } catch (error) {
       setSyncStatus(error instanceof Error ? error.message : 'Agent access could not be updated.')
@@ -580,6 +586,18 @@ function LoadedNotebookSettings({
     return () => window.cancelAnimationFrame(frame)
   }, [location.hash, location.key, syncOpenRequest])
 
+  const selectedProviderIsActive = activeProvider === selectedSyncProvider
+  const selectedProviderDaily = selectedProviderIsActive && activeSyncStatus.daily
+  const canMigrateAgentToDaily = Boolean(
+    selectedProviderDaily &&
+    selectedSummary.connected &&
+    selectedSyncProvider !== 'onedrive' &&
+    activeSyncStatus.notebookChannel &&
+    agentAccessBoundToSelectedProvider &&
+    activeMember &&
+    !activeMember.dailyFolderId,
+  )
+
   return (
     <>
       <div id="settings-sync" className="scroll-mt-24 space-y-3">
@@ -597,11 +615,10 @@ function LoadedNotebookSettings({
           syncBusy={syncing}
           status={syncStatus}
           advanced
-          daily={activeProvider === selectedSyncProvider && activeSyncStatus.daily}
+          daily={selectedProviderDaily}
           openRequest={syncOpenRequest}
           onMigrate={whileRunning(handleDailyUpgrade)}
-          onMigrateAgent={activeSyncStatus.daily && agentAccessBoundToSelectedProvider &&
-            activeMember && !activeMember.dailyFolderId ? handleAgentUpgrade : undefined}
+          onMigrateAgent={canMigrateAgentToDaily ? whileRunning(handleAgentUpgrade) : undefined}
           showForcePull={pullRefused || selectedAttention?.operation === 'pull'}
           showForcePush={pushBlocked || selectedAttention?.operation === 'push'}
           onProviderChange={(nextProvider) => {
