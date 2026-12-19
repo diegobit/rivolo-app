@@ -157,8 +157,8 @@ try {
   const workspacesPayload = JSON.parse((await workspacesCall.json()).result.content[0].text)
   assert.deepEqual(workspacesPayload, {
     workspaces: [
-      { workspace: 'personal', label: 'Personal', provider: 'dropbox', daily: false },
-      { workspace: 'work', label: 'Work', provider: 'dropbox', daily: false },
+      { workspace: 'personal', label: 'Personal', provider: 'dropbox', daily: false, time_zone: 'Europe/Rome' },
+      { workspace: 'work', label: 'Work', provider: 'dropbox', daily: false, time_zone: 'Europe/Rome' },
     ],
   })
   const missingWsWrite = await call('tools/call', combinedToken, { name: 'add_to_day', arguments: { day_id: '2026-10-05', content_md: 'No dest', operation_id: 'runtime-op-1' } })

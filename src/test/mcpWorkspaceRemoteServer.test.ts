@@ -252,12 +252,14 @@ describe('Remote MCP multi-workspace routing', () => {
           label: 'Work Notes',
           provider: 'google-drive',
           daily: false,
+          time_zone: 'Pacific/Kiritimati',
         },
         {
           workspace: 'personal',
           label: 'Personal Journal',
           provider: 'dropbox',
           daily: false,
+          time_zone: 'America/Los_Angeles',
         },
       ],
     })
@@ -453,7 +455,13 @@ describe('Remote MCP multi-workspace routing', () => {
     )
     expect(listed).toEqual({
       workspaces: [
-        { workspace: 'journal', label: 'Journal', provider: 'dropbox', daily: false },
+        {
+          workspace: 'journal',
+          label: 'Journal',
+          provider: 'dropbox',
+          daily: false,
+          time_zone: 'America/Los_Angeles',
+        },
       ],
     })
 
@@ -525,6 +533,19 @@ describe('Remote MCP multi-workspace routing', () => {
     const tools = await mcpCall(env, token, 'tools/list', undefined, providerFetch)
     const toolList = tools.body.result?.tools ?? []
     expect(toolList.map((tool) => tool.name)).not.toContain('list_workspaces')
+    expect(toolList.map((tool) => tool.name)).toContain('get_notebook')
+    const notebook = await mcpCall(
+      env,
+      token,
+      'tools/call',
+      { name: 'get_notebook', arguments: {} },
+      providerFetch,
+    )
+    expect(JSON.parse(notebook.body.result?.content?.[0]?.text ?? '{}')).toEqual({
+      provider: 'dropbox',
+      daily: false,
+      time_zone: 'Europe/Rome',
+    })
     const getDay = toolList.find((tool) => tool.name === 'get_day')
     expect(getDay?.inputSchema?.properties).not.toHaveProperty('workspace')
     expect(getDay?.inputSchema?.required).toEqual(['day_id'])

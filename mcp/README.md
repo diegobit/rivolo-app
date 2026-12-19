@@ -73,11 +73,14 @@ never revives old tokens.
 
 On hosted workspace connections, `list_workspaces` reports the active
 notebooks with their workspace key, label, provider and daily flag in display
-order. Read tools accept `workspace` with an active workspace key or `"all"`
-and label results, and `get_day`, `add_to_day` and `add_to_today` require an
+order, plus the notebook's IANA `time_zone` when it is known. Read tools
+accept `workspace` with an active workspace key or `"all"` and label results,
+and `get_day`, `add_to_day` and `add_to_today` require an
 explicit `workspace` whenever two notebooks are enabled (a single-notebook
 connection defaults to its sole workspace). Single-notebook legacy profiles
-keep their existing tool behavior unchanged.
+keep their existing tool behavior and add one read-only tool, `get_notebook`,
+which reports the provider, daily flag and `time_zone` so clients can resolve
+today's date the way the app does.
 
 Upgrading a Dropbox or Google Drive notebook in Settings moves its Agent
 profile after the daily files sync and preserves existing OAuth grants and
