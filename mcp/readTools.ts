@@ -625,6 +625,27 @@ const mergeTokenSummaries = (
     .sort((a, b) => b.count - a.count || a.token.localeCompare(b.token))
 }
 
+export type NotebookInfo = {
+  provider: 'dropbox' | 'google-drive' | 'onedrive'
+  daily: boolean
+  time_zone?: string
+}
+
+// Single-notebook (profile) tokens have no list_workspaces, so this is how a
+// client learns the notebook's time zone and resolves "today" the way the app does.
+export const registerNotebookInfoTool = (server: McpServer, info: NotebookInfo) => {
+  server.registerTool(
+    'get_notebook',
+    {
+      title: 'Get Notebook',
+      description:
+        "Describe the connected Rivolo notebook: its storage provider, whether it uses daily files, and the IANA time zone that defines today's date.",
+      annotations: { readOnlyHint: true },
+    },
+    async () => runTool(() => jsonResult(info)),
+  )
+}
+
 export const registerWorkspaceReadTools = (
   server: McpServer,
   runtime: WorkspaceReadRuntime,

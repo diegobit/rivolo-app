@@ -483,7 +483,7 @@ describe('Rivolo CLI integration against hosted MCP Worker', () => {
     expect(JSON.parse(dayRes.stderr).error.code).toBe('provider_reconnect')
   })
 
-  it('supports legacy single-profile tokens, rejects explicit --workspace, and refuses silent local timezone fallback for today', async () => {
+  it('supports legacy single-profile tokens, rejects explicit --workspace, and resolves today in the notebook time zone', async () => {
     const db = new SqliteD1()
     const env: RemoteMcpEnv = {
       MCP_DB: db as unknown as D1Database,
@@ -507,12 +507,20 @@ describe('Rivolo CLI integration against hosted MCP Worker', () => {
     const { token } = await tokens.create(legacyProfile.profileId, 'Legacy CLI')
     const endpoint = await startLocalWorker(env, providerFetch)
 
+    // 2026-10-04T22:30:00Z is still Oct 4 in UTC but already Oct 5 in Europe/Rome.
+    const lateEvening = () => new Date('2026-10-04T22:30:00Z')
     const todayRes = await invoke(['today', '--json'], {
       endpoint,
       env: { RIVOLO_TOKEN: token },
+      now: lateEvening,
     })
-    expect(todayRes.exitCode).toBe(EXIT_CODE.TOOL)
-    expect(JSON.parse(todayRes.stderr).error.hint).toContain('rivolo day YYYY-MM-DD')
+    expect(todayRes.exitCode).toBe(EXIT_CODE.OK)
+    expect(JSON.parse(todayRes.stdout)).toMatchObject({
+      day_id: '2026-10-05',
+      time_zone: 'Europe/Rome',
+      found: true,
+    })
+    expect(JSON.parse(todayRes.stdout).day.content_md).toContain('Buy milk')
 
     const explicitWsRes = await invoke(['day', '2026-10-05', '--workspace', 'personal', '--json'], {
       endpoint,
@@ -530,8 +538,10 @@ describe('Rivolo CLI integration against hosted MCP Worker', () => {
     const addRes = await invoke(['add', '- Legacy undated note', '--json'], {
       endpoint,
       env: { RIVOLO_TOKEN: token },
+      now: lateEvening,
     })
     expect(addRes.exitCode).toBe(EXIT_CODE.OK)
+    expect(JSON.parse(addRes.stdout).day_id).toBe('2026-10-05')
     expect(state.personal).toContain('- Legacy undated note')
   })
 

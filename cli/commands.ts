@@ -51,6 +51,17 @@ const listWorkspaces = async (client: RivoloClient): Promise<WorkspaceDescriptor
   return Array.isArray(payload.workspaces) ? payload.workspaces : []
 }
 
+// Single-notebook tokens have no list_workspaces. Newer Workers expose the
+// notebook time zone through get_notebook instead; older ones return undefined.
+const getLegacyNotebookTimeZone = async (
+  client: RivoloClient,
+  caps: RivoloCapabilities,
+): Promise<string | undefined> => {
+  if (!caps.tools.has('get_notebook')) return undefined
+  const payload = await client.callTool<{ time_zone?: unknown }>('get_notebook', {})
+  return typeof payload.time_zone === 'string' && payload.time_zone ? payload.time_zone : undefined
+}
+
 const assertCanRead = (caps: RivoloCapabilities) => {
   if (!caps.canRead) {
     throw new CliError({
@@ -399,13 +410,40 @@ export const executeCommand = async (
 
           if (!caps.hasListWorkspaces) {
             rejectExplicitWorkspaceOnLegacy(command.workspace)
-            throw new CliError({
-              exitCode: EXIT_CODE.TOOL,
-              code: 'tool_error',
-              message:
-                'Cannot determine today\'s date because this legacy token does not expose a notebook time zone.',
-              hint: 'Use `rivolo day YYYY-MM-DD` with an explicit date, or create a workspace token in Rivolo Settings.',
+            const timeZone = await getLegacyNotebookTimeZone(client, caps)
+            if (!timeZone) {
+              throw new CliError({
+                exitCode: EXIT_CODE.TOOL,
+                code: 'tool_error',
+                message:
+                  'Cannot determine today\'s date because this single-notebook token does not expose a notebook time zone.',
+                hint: 'Use `rivolo day YYYY-MM-DD` with an explicit date.',
+              })
+            }
+            let resolved: { day_id: string; time_zone: string }
+            try {
+              resolved = resolveDayIdInTimeZone(timeZone, now())
+            } catch (error) {
+              throw new CliError({
+                exitCode: EXIT_CODE.TOOL,
+                code: 'tool_error',
+                message: `The notebook reported an invalid time zone (${timeZone}).`,
+                hint: 'Use `rivolo day YYYY-MM-DD` with an explicit date.',
+                cause: error,
+              })
+            }
+            const payload = await client.callTool<GetDayPayload>('get_day', {
+              day_id: resolved.day_id,
             })
+            return {
+              kind: 'day',
+              requestedToday: true,
+              day_id: payload.day?.day_id ?? payload.day_id ?? resolved.day_id,
+              time_zone: resolved.time_zone,
+              found: payload.found,
+              day: payload.day,
+              warnings: [...warnings, ...(payload.warnings ?? [])],
+            }
           }
 
           const workspaces = await listWorkspaces(client)
@@ -598,10 +636,25 @@ export const executeCommand = async (
 
             if (!caps.hasListWorkspaces) {
               rejectExplicitWorkspaceOnLegacy(command.workspace)
+              // Pin today's date when the Worker exposes the notebook time zone, so a
+              // retry across midnight replays the same day_id.
+              let pinnedDay: { day_id: string; time_zone: string } | undefined
+              if (!command.dayId) {
+                const timeZone = await getLegacyNotebookTimeZone(client, caps)
+                if (timeZone) {
+                  try {
+                    pinnedDay = resolveDayIdInTimeZone(timeZone, now())
+                  } catch {
+                    pinnedDay = undefined
+                  }
+                }
+              }
+              const dayId = command.dayId ?? pinnedDay?.day_id
               prep = {
-                dayId: command.dayId,
-                toolName: command.dayId ? 'add_to_day' : 'add_to_today',
-                allowAutoRetry: Boolean(command.dayId),
+                dayId,
+                ...(pinnedDay ? { timeZone: pinnedDay.time_zone } : {}),
+                toolName: dayId ? 'add_to_day' : 'add_to_today',
+                allowAutoRetry: Boolean(dayId),
               }
             } else {
               const workspaces = await listWorkspaces(client)
