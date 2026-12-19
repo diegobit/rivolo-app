@@ -31,6 +31,7 @@ export type WorkspaceReadDescriptor = {
   label: string
   provider: 'dropbox' | 'google-drive' | 'onedrive'
   daily: boolean
+  time_zone?: string
 }
 
 export type WorkspaceReadOptions = DayFilterOptions & {

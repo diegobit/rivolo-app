@@ -1,7 +1,7 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
-import { isValidDayId } from '../src/lib/dates.js'
+import { isValidDayId, resolveDayIdInTimeZone, type ResolvedZonedDay } from '../src/lib/dates.js'
 import {
   MAX_NOTE_WRITE_CHARS,
   type AddToDayInput,
@@ -83,10 +83,7 @@ export type AddToDayWriter<Result extends AddToDayWriterOutput = AddToDayWriterR
   input: AddToDayInput,
 ) => MaybePromise<Result>
 
-export type ResolvedZonedDay = {
-  day_id: string
-  time_zone: string
-}
+export { resolveDayIdInTimeZone, type ResolvedZonedDay }
 
 const jsonResult = (value: unknown): CallToolResult => ({
   content: [
@@ -112,46 +109,6 @@ const runTool = async (handler: () => MaybePromise<CallToolResult>) => {
     return await handler()
   } catch (error) {
     return errorResult(error)
-  }
-}
-
-export const resolveDayIdInTimeZone = (timeZone: string): ResolvedZonedDay => {
-  const requestedTimeZone = timeZone.trim()
-  if (!requestedTimeZone) {
-    throw new Error('A valid IANA time zone is required.')
-  }
-
-  let formatter: Intl.DateTimeFormat
-  try {
-    formatter = new Intl.DateTimeFormat('en-CA', {
-      calendar: 'gregory',
-      numberingSystem: 'latn',
-      timeZone: requestedTimeZone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-    })
-  } catch {
-    throw new Error(`Invalid IANA time zone: ${requestedTimeZone}.`)
-  }
-
-  const parts = new Map(
-    formatter
-      .formatToParts(new Date())
-      .filter((part) => part.type === 'year' || part.type === 'month' || part.type === 'day')
-      .map((part) => [part.type, part.value]),
-  )
-  const year = parts.get('year')
-  const month = parts.get('month')
-  const day = parts.get('day')
-
-  if (!year || !month || !day) {
-    throw new Error(`Could not resolve a calendar date in ${requestedTimeZone}.`)
-  }
-
-  return {
-    day_id: `${year}-${month}-${day}`,
-    time_zone: formatter.resolvedOptions().timeZone,
   }
 }
 

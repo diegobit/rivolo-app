@@ -252,12 +252,14 @@ describe('Remote MCP multi-workspace routing', () => {
           label: 'Work Notes',
           provider: 'google-drive',
           daily: false,
+          time_zone: 'Pacific/Kiritimati',
         },
         {
           workspace: 'personal',
           label: 'Personal Journal',
           provider: 'dropbox',
           daily: false,
+          time_zone: 'America/Los_Angeles',
         },
       ],
     })
@@ -453,7 +455,13 @@ describe('Remote MCP multi-workspace routing', () => {
     )
     expect(listed).toEqual({
       workspaces: [
-        { workspace: 'journal', label: 'Journal', provider: 'dropbox', daily: false },
+        {
+          workspace: 'journal',
+          label: 'Journal',
+          provider: 'dropbox',
+          daily: false,
+          time_zone: 'America/Los_Angeles',
+        },
       ],
     })
 

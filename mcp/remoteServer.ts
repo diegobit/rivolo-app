@@ -548,6 +548,7 @@ const descriptorForMember = (
     label: member.workspaceLabel,
     provider: profile.provider,
     daily: Boolean(profile.dailyFolderId),
+    ...(profile.timeZone ? { time_zone: profile.timeZone } : {}),
   }
 }
 
