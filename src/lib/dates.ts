@@ -99,3 +99,51 @@ export const formatTimeAgo = (timestamp: number, now = Date.now()) => {
   if (days < 7) return `${days}d ago`
   return new Date(timestamp).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 }
+
+export type ResolvedZonedDay = {
+  day_id: string
+  time_zone: string
+}
+
+export const resolveDayIdInTimeZone = (
+  timeZone: string,
+  now: Date = new Date(),
+): ResolvedZonedDay => {
+  const requestedTimeZone = timeZone.trim()
+  if (!requestedTimeZone) {
+    throw new Error('A valid IANA time zone is required.')
+  }
+
+  let formatter: Intl.DateTimeFormat
+  try {
+    formatter = new Intl.DateTimeFormat('en-CA', {
+      calendar: 'gregory',
+      numberingSystem: 'latn',
+      timeZone: requestedTimeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    })
+  } catch {
+    throw new Error(`Invalid IANA time zone: ${requestedTimeZone}.`)
+  }
+
+  const parts = new Map(
+    formatter
+      .formatToParts(now)
+      .filter((part) => part.type === 'year' || part.type === 'month' || part.type === 'day')
+      .map((part) => [part.type, part.value]),
+  )
+  const year = parts.get('year')
+  const month = parts.get('month')
+  const day = parts.get('day')
+
+  if (!year || !month || !day) {
+    throw new Error(`Could not resolve a calendar date in ${requestedTimeZone}.`)
+  }
+
+  return {
+    day_id: `${year}-${month}-${day}`,
+    time_zone: formatter.resolvedOptions().timeZone,
+  }
+}

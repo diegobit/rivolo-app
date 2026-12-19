@@ -9,6 +9,7 @@ lerna-debug.log*
 
 node_modules
 dist
+dist-cli
 dist-mcp
 dist-mcp-worker
 dist-ssr

@@ -1,0 +1,57 @@
+name: CLI Binary Release
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'cli-v*'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux-x64
+          - os: macos-15
+            target: darwin-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Typecheck CLI
+        run: npm run cli:build
+      - name: Package standalone binary
+        run: npm run cli:package
+      - name: Smoke-test standalone binary without Node on PATH
+        run: npm run test:cli-smoke
+      - name: Rename release artifact and write checksum
+        shell: bash
+        run: |
+          rm -f dist-cli/*.sha256
+          mv dist-cli/rivolo "dist-cli/rivolo-${{ matrix.target }}"
+          node -e '
+            const fs = require("node:fs");
+            const crypto = require("node:crypto");
+            const name = "rivolo-${{ matrix.target }}";
+            const hash = crypto.createHash("sha256").update(fs.readFileSync("dist-cli/" + name)).digest("hex");
+            fs.writeFileSync("dist-cli/" + name + ".sha256", `${hash}  ${name}\n`, "utf8");
+          '
+          cat "dist-cli/rivolo-${{ matrix.target }}.sha256"
+          ls -lh dist-cli/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rivolo-cli-${{ matrix.target }}
+          path: |
+            dist-cli/rivolo-${{ matrix.target }}
+            dist-cli/*.sha256
+          retention-days: 30

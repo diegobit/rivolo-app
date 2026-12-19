@@ -51,6 +51,7 @@ import {
 import { ProviderWriteNotAppliedError } from './providerWriteErrors.js'
 import { createDropboxNotesAdapter } from './providers/dropboxNotes.js'
 import {
+  registerNotebookInfoTool,
   registerReadTools,
   registerWorkspaceReadTools,
   type LoadNotes,
@@ -548,6 +549,7 @@ const descriptorForMember = (
     label: member.workspaceLabel,
     provider: profile.provider,
     daily: Boolean(profile.dailyFolderId),
+    ...(profile.timeZone ? { time_zone: profile.timeZone } : {}),
   }
 }
 
@@ -650,7 +652,14 @@ export const handleRemoteMcpRequest = async (
 
     if (principal.mode === 'profile') {
       const runtime = createNotesRuntime(principal, context)
-      if (canRead) registerReadTools(server, runtime.loadNotes as LoadNotes)
+      if (canRead) {
+        registerReadTools(server, runtime.loadNotes as LoadNotes)
+        registerNotebookInfoTool(server, {
+          provider: principal.profile.provider,
+          daily: Boolean(principal.profile.dailyFolderId),
+          ...(principal.profile.timeZone ? { time_zone: principal.profile.timeZone } : {}),
+        })
+      }
       if (canWrite) {
         registerWriteTools(
           server,
