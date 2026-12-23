@@ -1,3 +1,12 @@
+type FastDiff = {
+  middle(a0: number, a1: number, b0: number, b1: number, limit: number): [number, number, number] | null | undefined
+  scores(a0: number, a1: number, b0: number, b1: number, reverse: boolean): Uint32Array | undefined
+}
+export type DiffFactory = (a: Int32Array, b: Int32Array) => FastDiff | null
+const minCells = 65_536
+let factory: DiffFactory | undefined
+export function installDiff(fn: DiffFactory) { factory = fn }
+
 // Longest common subsequence of lines, in linear auxiliary memory. Myers'
 // middle snake keeps the cost proportional to the number of changed lines;
 // heavily rewritten ranges fall back to a Hirschberg split, which is bounded
@@ -12,6 +21,14 @@ export const matchingLines = (baseLines: string[], nextLines: string[]): [number
   })
   const base = intern(baseLines)
   const next = intern(nextLines)
+  // Copy the IDs at most once, after trimming unchanged lines. Cache a
+  // declined allocation too, so recursion never retries a failed grow.
+  let fast: FastDiff | null | undefined
+  const accelerator = (cells: number) => {
+    if (cells < minCells || !factory) return
+    if (fast === undefined) fast = factory(base, next)
+    return fast
+  }
   const anchors: [number, number][] = []
 
   // Returns the middle run of matches [a, b, length] on a shortest edit path,
@@ -22,6 +39,9 @@ export const matchingLines = (baseLines: string[], nextLines: string[]): [number
     const delta = n - m
     const odd = (delta & 1) === 1
     const limit = Math.min(Math.ceil((n + m) / 2), Math.ceil(Math.sqrt(n * m) / 2))
+    const match = accelerator(n * m)?.middle(a0, a1, b0, b1, limit)
+    // null means the search exhausted its budget. Only undefined needs a retry.
+    if (match !== undefined) return match
     const offset = limit + 1
     const forward = new Int32Array(2 * limit + 3)
     const backward = new Int32Array(2 * limit + 3)
@@ -55,6 +75,8 @@ export const matchingLines = (baseLines: string[], nextLines: string[]): [number
   }
 
   const scores = (a0: number, a1: number, b0: number, b1: number, reverse: boolean) => {
+    const result = accelerator((a1 - a0) * (b1 - b0))?.scores(a0, a1, b0, b1, reverse)
+    if (result) return result
     const row = new Uint32Array(b1 - b0 + 1)
     for (let i = 0; i < a1 - a0; i++) {
       let previous = 0
