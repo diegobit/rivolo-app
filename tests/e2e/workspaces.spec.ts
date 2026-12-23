@@ -125,7 +125,7 @@ test('workspaces keep independent notes and drafts, toggle by shortcut, and All 
 
   // Switch before the editor blurs: the workspace leave hook still saves the draft.
   if (!isNarrow(page)) {
-    await page.keyboard.press('Control+Shift+s')
+    await page.keyboard.press('ControlOrMeta+Shift+s')
   } else {
     await switchWithChooser(page, 'Studio')
   }
@@ -142,10 +142,10 @@ test('workspaces keep independent notes and drafts, toggle by shortcut, and All 
   await expect(note(page)).not.toContainText('UNIQUE Studio marker')
   if (!isNarrow(page)) {
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(200)
-    await page.keyboard.press('Control+Shift+s')
+    await page.keyboard.press('ControlOrMeta+Shift+s')
     await expect(chooserTrigger(page)).toHaveAccessibleName('Change workspace · Studio')
     await expect(note(page)).toContainText('UNIQUE Studio marker')
-    await page.keyboard.press('Control+Shift+s')
+    await page.keyboard.press('ControlOrMeta+Shift+s')
     await expect(chooserTrigger(page)).toHaveAccessibleName('Change workspace · Personal')
   }
 
